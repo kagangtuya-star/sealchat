@@ -192,7 +192,9 @@ watch(sections, (list) => {
   if (!list.some((s) => s.id === sectionId.value)) sectionId.value = list[0]?.id || '';
 });
 
-const win = useLogMessageWindow(projectId, querySection);
+const win = useLogMessageWindow(projectId, querySection, {
+  checkRange: (pid, id) => checkLogSourceRange(pid, id, draftCtl.draftVersion.value),
+});
 // 采纳草稿版本不代表已刷新消息窗口：排除集通知可能比更新的纯草稿通知晚到。
 let messageReloadedThrough = draftCtl.draftVersion.value;
 let pendingMessageReloadVersion = 0;
@@ -238,6 +240,21 @@ const onNearEnd = () => {
   if (!querySection.value || querySection.value.id !== currentSection.value?.id
     || !win.nextCursor.value || win.loading.value || win.error.value) return;
   void win.loadMore();
+};
+
+const canExtendSourceRange = computed(() => caps.value.manageSources && !draftCtl.paused.value
+  && draftCtl.status.value !== 'conflict' && !!querySection.value
+  && querySection.value.id === currentSection.value?.id
+  && JSON.stringify(querySection.value.source) === JSON.stringify(currentSection.value.source));
+const extendSourceRange = () => {
+  const sec = querySection.value;
+  const latest = win.outsideRange.value?.latestTime;
+  if (!canExtendSourceRange.value || !sec || !latest || !Number.isFinite(Date.parse(latest))
+    || Date.parse(latest) <= Date.parse(sec.source.toTime)) return;
+  draftCtl.update((next) => {
+    const target = next.sections.find((s) => s.id === sec.id);
+    if (target) target.source.toTime = latest;
+  });
 };
 
 // ---- 样式包 ----
@@ -696,6 +713,11 @@ const collabMarks = computed<FrameCollabMark[]>(() => {
 const collabPeers = computed(() => {
   const seen = new Map<string, LogPresence>();
   for (const p of collab.others.value) if (!seen.has(p.userId)) seen.set(p.userId, p);
+  return [...seen.values()];
+});
+const editingPeers = computed(() => {
+  const seen = new Map<string, LogPresence>();
+  for (const p of collab.others.value) if (p.editingMessageId && !seen.has(p.userId)) seen.set(p.userId, p);
   return [...seen.values()];
 });
 const sectionLocation = (id: string | undefined): string | null => {
@@ -1836,7 +1858,13 @@ onBeforeUnmount(() => {
         <n-button size="tiny" style="margin-left: 8px" @click="win.load({ preserveWindow: true })">重试</n-button>
       </n-alert>
       <n-alert v-if="styleError" type="error" :show-icon="false">{{ styleError }}</n-alert>
-      <n-alert v-if="win.staleHint.value && !win.loading.value" type="info" :show-icon="false">来源消息已在别处变化，已重新加载。</n-alert>
+      <n-alert v-if="win.staleHint.value && !win.error.value" type="info" :show-icon="false">来源消息已在别处变化，正在同步…</n-alert>
+      <n-alert v-if="win.outsideRange.value && win.outsideRange.value.count > 0" type="info" :show-icon="false">
+        当前片段截止时间后还有 {{ win.outsideRange.value.count }} 条符合筛选的消息。插在旧消息前的新消息也可能在此范围外。
+        <n-button v-if="caps.manageSources" size="tiny" :disabled="!canExtendSourceRange" @click="extendSourceRange">延长至最新消息</n-button>
+        <span v-else>请联系管理者延长来源范围。</span>
+        <span>延长后会纳入截止时间之后所有符合筛选的消息。</span>
+      </n-alert>
     </div>
 
     <div class="log-wb__main">
@@ -1949,6 +1977,14 @@ onBeforeUnmount(() => {
         <div v-if="studioPreview || (studioOpen && narrow && studioPeek)" class="log-wb__float log-wb__float--studio">
           <span v-if="studioPreview" class="log-wb__studio-badge">预览：样式设计器中的工作副本（未保存，不改变当前 LOG）</span>
           <n-button v-if="studioOpen && narrow && studioPeek" size="small" type="primary" @click="studioPeek = false">返回样式设计器</n-button>
+        </div>
+
+        <div v-if="!previewPublish && editingPeers.length" class="log-wb__float log-wb__editing" role="status" aria-live="polite">
+          <button v-for="p in editingPeers.slice(0, 3)" :key="p.userId" type="button" class="log-wb__editing-person" :title="`${describePresence(p)}，点击定位`" @click="followPresence(p)">
+            <i :style="{ background: presenceColor(p.userId) }" aria-hidden="true" />
+            <span>{{ presenceName(p) }} 正在编辑<span class="log-wb__editing-location">{{ sectionLocation(p.sectionId) || '未选择章节' }}</span></span>
+          </button>
+          <button v-if="editingPeers.length > 3" type="button" class="log-wb__editing-person" @click="openPanel('bookmarks')">另有 {{ editingPeers.length - 3 }} 位设计者正在编辑</button>
         </div>
 
         <div v-if="sections.length" class="log-wb__float log-wb__float--zoom" role="group" aria-label="缩放">
@@ -2776,6 +2812,54 @@ onBeforeUnmount(() => {
   border-radius: 10px;
   background: var(--log-wb-chrome);
   box-shadow: 0 2px 10px rgba(15, 23, 42, 0.16), 0 0 0 1px var(--log-wb-line-soft);
+}
+
+.log-wb__editing {
+  right: 14px;
+  bottom: 62px;
+  max-width: min(320px, calc(100% - 28px));
+  padding: 6px;
+  border: 1px solid var(--log-wb-line-soft);
+  border-radius: 12px;
+  background: var(--log-wb-chrome);
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.16);
+}
+
+.log-wb__editing-person {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--sc-text-primary, #222);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.log-wb__editing-person > i {
+  flex: 0 0 7px;
+  height: 7px;
+  margin-top: 6px;
+  border-radius: 50%;
+}
+
+.log-wb__editing-person:hover,
+.log-wb__editing-person:focus-visible {
+  background: var(--log-wb-hover);
+  outline: 2px solid var(--log-wb-accent);
+  outline-offset: -2px;
+}
+
+.log-wb__editing-location {
+  display: block;
+  color: var(--log-wb-muted);
+  font-size: 12px;
 }
 
 .log-wb__zoom-select {

@@ -16,6 +16,10 @@ log_draft: { projectId, sectionId, expectedVersion, placements: [{ elementId, an
 
 单条或批量混合移动提交后，服务端另发 `log-project-draft-changed`（`projectId`、`draftVersion`）给有设计访问权的其他普通连接。它不包含草稿、消息或元素信息；发起连接从命令回包采纳版本。频道 `message-reordered` 和 `sourceVersion` 不携带或替代工程草稿版本。
 
+聊天消息新增、编辑、删除、移出可见范围、排序、归档及取消归档时，服务端还向已登记 presence、仍有设计权限且工程使用该来源频道的连接发送 `log-project-source-changed`（`projectId`、`channelId`）。这是失效通知，不包含消息 ID、正文或悄悄话收件人；接收端合并短时间内的通知，通过现有鉴权消息接口重建当前窗口，保留草稿和阅读锚点。该通知与 presence 一样仅在当前服务进程内投递；重连、页面恢复可见和窗口重新获得焦点时以 `sourceVersion` 校验兜底。
+
+来源仍按固定创建时间范围筛选。在旧消息前插入新消息只改变聊天排序，不回填创建时间。工作台提示截止时间后符合筛选的消息数量；用户明确选择“延长至最新消息”后，才通过现有草稿 CAS 保存扩大范围，纳入该时间段内全部符合筛选的消息。
+
 直接移动元素只保存工程草稿的 `anchor` / `order`，不写消息排名。显式落到章节首尾会改为章节端点锚点，即使视觉顺序未变。分页预览、打印与 PDF 按视觉顺序将消息及其前后元素同页排版。整组超出空页容量时回退到逐块分页（`ANCHOR_GROUP_OVERSIZE`），仍放不下且不可继续切分的块按栏宽和可用高度缩小；组内有显式分页时尊重模板（`ANCHOR_GROUP_BREAK`）。流式排版不使用此规则。
 
 后台 PDF（含分段 PDF 压缩包）仍可下载。若成品发生锚定组拆页，完成态的 `GET /api/v1/chat/export/:taskId` 通过可选的 `log_pdf_warnings` 返回按上述原因统计的组数；目录回填后的重新渲染替换首轮统计。导出对话框会在完成态显示这些提示。
