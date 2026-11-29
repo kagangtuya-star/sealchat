@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, ref, shallowRef, watch, type Component } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useDialog, useMessage } from 'naive-ui';
 import { Bell, Book, Code, DoorExit, Eye, History, LayoutGrid, Robot, Settings, Share, ShieldCheck, Users } from '@vicons/tabler';
@@ -37,6 +37,11 @@ const worldManagerVisible = ref(false);
 const memberManagerVisible = ref(false);
 const inviteMap = ref<Record<string, any>>({});
 const accessDrawerKind = ref<AccessDrawerKind | null>(null);
+// 世界统计弹窗及其展示代码只在首次点击时加载。
+const worldStatsVisible = ref(false);
+const worldStatsComponent = shallowRef<Component | null>(null);
+const worldStatsLoading = ref(false);
+let worldStatsImport: Promise<Component | null> | null = null;
 
 // Every async result is dropped unless it still belongs to the latest load of the current world.
 let loadSeq = 0;
@@ -147,8 +152,43 @@ watch(() => props.worldId, () => {
   activeSection.value = 'overview';
   worldManagerVisible.value = false;
   memberManagerVisible.value = false;
+  worldStatsVisible.value = false;
   void loadDetail();
 }, { immediate: true });
+
+const loadWorldStatsComponent = () => {
+  worldStatsImport ??= import('./WorldStatsModal.vue')
+    .then((mod) => {
+      worldStatsComponent.value = mod.default as Component;
+      return worldStatsComponent.value;
+    })
+    .catch((error) => {
+      console.error('load world stats modal failed', error);
+      worldStatsImport = null;
+      return null;
+    });
+  return worldStatsImport;
+};
+
+const openWorldStats = async () => {
+  const id = props.worldId;
+  worldStatsLoading.value = true;
+  const component = await loadWorldStatsComponent();
+  worldStatsLoading.value = false;
+  if (!component) {
+    message.error('世界统计加载失败');
+    return;
+  }
+  if (id === props.worldId && canManageWorld.value) {
+    worldStatsVisible.value = true;
+  }
+};
+
+watch(canManageWorld, (canManage) => {
+  if (!canManage) {
+    worldStatsVisible.value = false;
+  }
+});
 
 // World script decisions are per browser; members can reset them here.
 const scriptDecisionVersion = ref(0);
@@ -289,12 +329,14 @@ const handleLeaveWorld = () => {
           :can-manage="canManageWorld"
           :entering="entering"
           :joining="joining"
+          :stats-loading="worldStatsLoading"
           @back="goWorldLobby"
           @enter="enterWorld"
           @join="joinWorld"
           @open-settings="worldManagerVisible = true"
           @open-members="memberManagerVisible = true"
           @open-invites="selectSection('access')"
+          @open-stats="openWorldStats"
           @switch-variant="emit('switch-variant')"
         >
           <template #nav>
@@ -557,6 +599,13 @@ const handleLeaveWorld = () => {
       @deleted="handleWorldDeleted"
     />
     <WorldMemberManager v-if="canManageWorld" :world-id="worldId" v-model:visible="memberManagerVisible" />
+    <component
+      :is="worldStatsComponent"
+      v-if="canManageWorld && worldStatsComponent"
+      v-model:show="worldStatsVisible"
+      :world-id="worldId"
+      :world-name="world?.name"
+    />
   </div>
 </template>
 

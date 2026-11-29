@@ -6,6 +6,7 @@ import type { User, Opcode, GatewayPayloadStructure, Channel, Event, GuildMember
 import type { APIChannelCreateResp, APIChannelListResp, APIMessage, AvatarDecoration, BotWhisperForwardConfig, ChannelAddWorldMembersResponse, ChannelIcOocRoleConfig, ChannelIdentity, ChannelIdentityFolder, ChannelIdentityManageCandidate, ChannelIdentityManageCandidatesResponse, ChannelIdentityVariant, ChannelMemberCandidatesResponse, ChannelRoleModel, ExportTaskListResponse, FriendInfo, FriendRequestModel, MessageReaction, MessageReactionEvent, PaginationListResponse, SatoriMessage, SChannel, UserInfo, UserRoleModel } from '@/types';
 import type { TheaterPresentation, TheaterPresentationPatch, WorldTheaterPresentationTemplate } from '@/types/theaterPresentation';
 import type { AudioPlaybackStatePayload } from '@/types/audio';
+import type { WorldMessageStatsByChannel, WorldMessageStatsOverview, WorldMessageStatsQuery, WorldMessageStatsTimeline } from '@/types/worldMessageStats';
 import { nanoid } from 'nanoid'
 import { groupBy } from 'lodash-es';
 import { Emitter } from '@/utils/event';
@@ -2432,6 +2433,21 @@ export const useChatStore = defineStore({
 
     async worldMemberList(worldId: string, params?: { page?: number; pageSize?: number; keyword?: string }) {
       const resp = await api.get(`/api/v1/worlds/${worldId}/members`, { params });
+      return resp.data;
+    },
+
+    async worldMessageStatsOverview(worldId: string, params?: WorldMessageStatsQuery) {
+      const resp = await api.get<WorldMessageStatsOverview>(`/api/v1/worlds/${encodeURIComponent(worldId)}/stats/overview`, { params });
+      return resp.data;
+    },
+
+    async worldMessageStatsByChannel(worldId: string, params?: WorldMessageStatsQuery) {
+      const resp = await api.get<WorldMessageStatsByChannel>(`/api/v1/worlds/${encodeURIComponent(worldId)}/stats/by-channel`, { params });
+      return resp.data;
+    },
+
+    async worldMessageStatsTimeline(worldId: string, params?: WorldMessageStatsQuery) {
+      const resp = await api.get<WorldMessageStatsTimeline>(`/api/v1/worlds/${encodeURIComponent(worldId)}/stats/timeline`, { params });
       return resp.data;
     },
 
