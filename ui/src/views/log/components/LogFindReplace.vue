@@ -49,9 +49,12 @@ const hits = computed(() => snapshot.value?.results.flatMap((result) => result.m
 const current = computed(() => hits.value[active.value]);
 const isReplaceable = ({ result, match }: (typeof hits.value)[number]) => result.canEdit && !!result.channelId && match.replaceable
   && (props.canEditDraft || props.draft.messageContentOverrides?.[result.messageId] === undefined)
-  && !stale.value.has(result.messageId) && match.original !== replacement.value;
-const replaceableCount = computed(() => hits.value.filter(isReplaceable).length);
-const summary = computed(() => `${hits.value.length} 处命中，${replaceableCount.value} 处可替换${stale.value.size ? `，${stale.value.size} 条消息已变化` : ''}`);
+  && !stale.value.has(result.messageId);
+// 按钮由命中能否编辑决定；实际改写仍严格比较大小写，跳过完全相同的正文。
+const hasReplaceableHit = computed(() => hits.value.some(isReplaceable));
+const needsReplacement = (hit: (typeof hits.value)[number]) => isReplaceable(hit) && hit.match.original !== replacement.value;
+const replacementCount = computed(() => hits.value.filter(needsReplacement).length);
+const summary = computed(() => `${hits.value.length} 处命中，${replacementCount.value} 处需替换${stale.value.size ? `，${stale.value.size} 条消息已变化` : ''}`);
 const status = computed(() => {
   if (!query.value) return '';
   if (scanError.value) return '查找失败';
@@ -151,10 +154,11 @@ const apply = async (all: boolean) => {
   const text = replacement.value;
   const selected = current.value;
   const targets = (all ? scanned.results : selected ? [{ ...selected.result, matches: [selected.match] }] : [])
-    .map((result) => ({ ...result, matches: result.matches.filter((match) => isReplaceable({ result, match })) }))
+    .map((result) => ({ ...result, matches: result.matches.filter((match) => needsReplacement({ result, match })) }))
     .filter((result) => result.matches.length);
   if (!targets.length) {
-    toast.info('没有需要替换的正文');
+    const editable = all ? hasReplaceableHit.value : selected && isReplaceable(selected);
+    toast.info(editable ? '正文已与替换内容完全一致（含大小写），无需替换' : '没有可替换的正文');
     return;
   }
   const oldIndex = active.value;
@@ -260,7 +264,7 @@ const undo = async () => {
         <div class="log-find__row">
           <n-input v-model:value="replacement" size="small" placeholder="替换为" aria-label="替换为" :disabled="!canReplace || !!phase" />
           <n-button size="small" :disabled="!canReplace || !!phase || !current || !isReplaceable(current)" @click="apply(false)">替换</n-button>
-          <n-button size="small" :disabled="!canReplace || !!phase || !replaceableCount" @click="apply(true)">全部替换</n-button>
+          <n-button size="small" :disabled="!canReplace || !!phase || !hasReplaceableHit" @click="apply(true)">全部替换</n-button>
         </div>
         <div class="log-find__row">
           <n-select v-model:value="scope" size="small" :options="scopeOptions" :disabled="!!phase" aria-label="查找范围" />
