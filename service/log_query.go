@@ -43,6 +43,25 @@ func logSourceVersion(channelID string) (int64, error) {
 	}
 	return v.Version, err
 }
+
+// LogProjectUsesSource rechecks design access before routing a source invalidation.
+func LogProjectUsesSource(projectID, userID, channelID string) (bool, error) {
+	p, _, err := loadLogProjectForDesign(projectID, userID)
+	if err != nil {
+		return false, err
+	}
+	var draft LogDraft
+	if err := json.Unmarshal([]byte(p.DraftJSON), &draft); err != nil {
+		return false, err
+	}
+	for _, section := range draft.Sections {
+		if section.Source.ChannelID == channelID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func logSourceQuery(p *model.LogProjectModel, s LogSection, userID string) *gorm.DB {
 	return logSourceVisibilityQuery(p, s, userID).Where("created_at <= ?", s.Source.ToTime)
 }

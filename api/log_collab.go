@@ -325,6 +325,62 @@ func notifyLogDraftViewers(projectID string, version int64, reason string) {
 	}
 }
 
+// Snapshot under the registry lock; permission/database work must run outside it.
+// Cache per project/user so multiple windows share a single access check.
+func (r *logCollabRegistry) sourceViewers(channelID string, usesSource func(string, string, string) (bool, error)) map[string][]*WsSyncConn {
+	r.mu.Lock()
+	candidates := make(map[string]map[*WsSyncConn]string)
+	now := r.now()
+	for projectID, entries := range r.projects {
+		for conn, entry := range entries {
+			if now.Sub(entry.seen) >= logPresenceTTL {
+				continue
+			}
+			if candidates[projectID] == nil {
+				candidates[projectID] = make(map[*WsSyncConn]string)
+			}
+			candidates[projectID][conn] = entry.view.UserID
+		}
+	}
+	r.mu.Unlock()
+	out := make(map[string][]*WsSyncConn)
+	for projectID, entries := range candidates {
+		allowed := make(map[string]bool)
+		for conn, userID := range entries {
+			ok, checked := allowed[userID]
+			if !checked {
+				uses, err := usesSource(projectID, userID, channelID)
+				ok = uses && err == nil
+				allowed[userID] = ok
+			}
+			if ok {
+				out[projectID] = append(out[projectID], conn)
+			}
+		}
+	}
+	return out
+}
+
+func notifyLogSourceViewers(channelID string, event *protocol.Event) {
+	if channelID == "" || event == nil {
+		return
+	}
+	switch event.Type {
+	case protocol.EventMessageCreated, protocol.EventMessageUpdated, protocol.EventMessageDeleted,
+		protocol.EventMessageRemoved, protocol.EventMessageReordered,
+		protocol.EventMessageArchived, protocol.EventMessageUnarchived:
+	default:
+		return
+	}
+	// Invalidation only: never forward message IDs, content or whisper recipients.
+	for projectID, viewers := range logCollab.sourceViewers(channelID, service.LogProjectUsesSource) {
+		payload := fiber.Map{"op": protocol.OpEvent, "type": "log-project-source-changed", "projectId": projectID, "channelId": channelID}
+		for _, conn := range viewers {
+			writeConnCoalescedJSONAndPrune(nil, conn, "log-source:"+projectID+":"+channelID, payload)
+		}
+	}
+}
+
 // Recheck access at delivery time, including for private changes on the creator's other tabs.
 func (r *logCollabRegistry) bookmarkViewers(projectID, creatorID string, shared bool, canAccess func(string, string) error) []*WsSyncConn {
 	r.mu.Lock()

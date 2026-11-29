@@ -232,6 +232,7 @@ func (ctx *ChatContext) BroadcastEventInWorld(worldID string, data *protocol.Eve
 }
 
 func (ctx *ChatContext) BroadcastEventInChannel(channelId string, data *protocol.Event) {
+	notifyLogSourceViewers(channelId, data)
 	data.Timestamp = time.Now().Unix()
 	class := reliableClassForChannelEvent(data)
 	controller, generation := worldPresentationControllers.grant(channelId, data)
@@ -489,6 +490,7 @@ func normalizeWhisperTargetIDs(ids []string) []string {
 }
 
 func (ctx *ChatContext) BroadcastEventInChannelExcept(channelId string, ignoredUserIds []string, data *protocol.Event) {
+	notifyLogSourceViewers(channelId, data)
 	ignoredMap := make(map[string]struct{}, len(ignoredUserIds))
 	for _, id := range ignoredUserIds {
 		ignoredMap[id] = struct{}{}
@@ -519,6 +521,7 @@ func (ctx *ChatContext) BroadcastEventInChannelToUsers(channelId string, userIds
 	if len(userIds) == 0 {
 		return
 	}
+	notifyLogSourceViewers(channelId, data)
 	targets := make(map[string]struct{}, len(userIds))
 	for _, id := range userIds {
 		targets[id] = struct{}{}
