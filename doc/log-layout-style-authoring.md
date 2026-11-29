@@ -22,7 +22,7 @@
 | `version` | string | 是 | 三段数字 SemVer；保存须大于当前最新版本，同 id+version 冲突返回 409 |
 | `name` | string | 是 | 显示名，不可为空 |
 | `license` | string | 是 | 非所有者 fork/导出要求 MIT、Apache-2.0、CC0-1.0、CC-BY-4.0 等已支持许可 |
-| `minRendererVersion` | string | 是 | 当前渲染器为 `1.2.0`（1.1.0 起有悄悄话/引用字段，1.2.0 起有 `clue.*` 字段与 `data-log-clue-kind`）；高于当前版本时导入预检给出警告 |
+| `minRendererVersion` | string | 是 | 当前渲染器为 `1.3.0`（1.1.0 起有悄悄话/引用字段，1.2.0 起有 `clue.*` 字段与 `data-log-clue-kind`，1.3.0 起有连续分页标记）；高于当前版本时导入预检给出警告 |
 | `tokens` | `Record<string, string\|number\|boolean>` | 是 | 可为 `{}`；键 `^[a-zA-Z][a-zA-Z0-9_-]{0,63}$`；字符串≤200 且不得含 `; { } \ < > @ ( )`；数字须有限 |
 | `templates` | `Record<string, string>` | 是 | 模板 ID → 受限 HTML 片段，≤64 个 |
 | `css` | string | 是 | 可为空串；≤512KB；见第 6 节 |
@@ -67,6 +67,8 @@ messageContentOverrides?: Record<string, string> // 原消息 ID → 旧版工�
 | `data-log-bind-src="字段"` | 仅 img；写入受控资源 | 只接受 `speaker.avatarUrl`、`assetUrl`、`content.assetUrl`；无资源时删除该 img |
 | `data-log-slot="body"` | 插入统一清洗后的正文 | 只允许 div/section；消息模板展开后必须恰好一个 |
 | `data-log-part="模板ID"` | 内嵌另一模板 | 有向无环，深度≤8，展开访问≤4096 |
+| `data-log-pagination="flow"` / `"keep"` | 连续分页 / 整体保留 | 普通消息正文默认连续分页；`keep` 阻止所在子树拆分。`flow` 仍遵守 CSS `break-inside: avoid` |
+| `data-log-split="body"` | 声明自定义文本正文区域 | 只允许 div/section/p；一个块只能有一个正文区域；标题、标签、来源放在该区域之外。`data-log-slot="body"` 自动识别，无需重复标记 |
 
 绑定字段（类型均为字符串；缺失、null、空值都当作空串处理）：
 
@@ -278,13 +280,32 @@ CSS 经语法解析和全表词法检查。允许常见布局、颜色、`@page`
 
 分页由 SealChat 自带的分页器在隔离 iframe 内完成（不是 Paged.js），作者需要知道：
 
-- 每章独立分页；页高固定为版心高度。节点按顺序放入页面，溢出时先整体移到下一页，仍放不下才按子节点拆分；文本按字拆分，并做简单行首/行尾禁则。
-- `break-inside: avoid`（或 avoid-page/avoid-column）的元素不拆分；img、figure、hr、tr 永不拆分。超过一整页仍放不下的节点会标 `.log-oversize` 并产生警告，请避免固定大高度。
+- 每章独立分页；页高固定为版心高度。消息及带正文标记的文本元素溢出时，先尝试利用当前页空间；首片段必须包含至少两行正文，续片段也保留至少两行正文，避免标题、署名或来源单独留在页末/续页。空间不足或无法安全拆分时整体移到下一页。没有正文标记的旧自定义元素沿用先整体换页的策略。
+- 消息与锚定元素保持原顺序；整组放得下时保持同页。整组溢出但能安全拆分正文时允许跨页；无法安全拆分时仍尝试整组换页。手动分页优先。
+- `break-inside: avoid`（或 avoid-page/avoid-column）会阻止利用当前页空间拆分；超过整页时保留原有强拆兜底。新标记 `data-log-pagination="keep"` 则始终禁止拆分其子树。img、figure、hr、tr 永不拆分。无法拆分的超高节点会标 `.log-oversize` 并产生警告，请避免固定大高度。
 - 模板根元素或 `.log-node` 上的 `break-before/after: page` 会强制换页；`pageBreak` 元素总是在其后换页。
 - 图片尺寸未知时会在解码后重排；建议给 img 设置 `max-width: 100%` 和合理 `max-height`，失败时以同尺寸占位。
 - 双栏使用 CSS 多栏（`column-count: 2`），不要在模板中再做浮动分栏。
 - 页码在排版完成后填写；目录页码在全章完成后才确定，未完成时不应显示伪精确数字。
 - 流式阅读与纸张模式共用模板与 CSS，但流式没有页面，不要依赖 `.log-page` 才能阅读。
+
+自定义长材料示例（样式包 `minRendererVersion` 设为 `1.3.0`）：
+
+```html
+<aside class="material" data-log-pagination="flow">
+  <div data-log-text="props.label"></div>
+  <h3 data-log-text="props.title"></h3>
+  <p class="material-text" data-log-split="body" data-log-text="props.text"></p>
+  <p data-log-if="props.source" data-log-text="props.source"></p>
+</aside>
+```
+
+```css
+.material { break-inside: auto; }
+.material-text { white-space: pre-wrap; }
+```
+
+字段需在模板 Schema 中声明。分页只切分 DOM，不修改原字段文本，保留换行和空行；来源放在正文后，只出现在末片段。六套内置视觉样式的新版本已为 custom 材料启用此策略；工程绑定的旧样式版本不会自动迁移，需切换到新版本或更新自定义模板。编辑预览、打印和后台 PDF 共用分页器。
 
 ## 8. 无障碍要求
 

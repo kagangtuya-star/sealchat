@@ -345,6 +345,7 @@
   }
 
   function splittable(el, ignoreAvoid) {
+    if (el.getAttribute('data-log-pagination') === 'keep') return false;
     var tag = el.tagName;
     if (tag === 'IMG' || tag === 'FIGURE' || tag === 'HR' || tag === 'BR' || tag === 'TR' || tag === 'BUTTON') return false;
     if (el.classList.contains('log-image-box')) return false;
@@ -375,6 +376,8 @@
       // 简单禁则：行首禁止的标点随前一字移到下一页；页末不留开括号。
       while (k > 1 && CLOSE.indexOf(full.charAt(k)) >= 0) k -= 1;
       while (k > 1 && OPEN.indexOf(full.charAt(k - 1)) >= 0) k -= 1;
+      // 不把 emoji 等代理对拆成两个无法独立显示的 UTF-16 片段。
+      if (/[\uD800-\uDBFF]/.test(full.charAt(k - 1)) && /[\uDC00-\uDFFF]/.test(full.charAt(k))) k -= 1;
     }
     t.data = full;
     return k;
@@ -431,6 +434,101 @@
     return null;
   }
 
+  // 消息正文自动连续分页；自定义纯文本通过标记声明正文，不能把标题/来源算作正文。
+  function flowBody(node) {
+    var type = node.getAttribute('data-log-element-type');
+    if (type === 'cover' || type === 'imagePlate' || type === 'pageBreak' || type === 'toc' || type === 'heading' || type === 'transition') return null;
+    var bodies = node.querySelectorAll('[data-log-split="body"], .log-body');
+    if (bodies.length !== 1) return null;
+    var body = bodies[0];
+    for (var parent = body; parent; parent = parent.parentElement) {
+      if (!splittable(parent, false)) return null;
+      if (parent === node) return body;
+    }
+    return null;
+  }
+
+  function hasBodyLines(body, minimum) {
+    if (!body) return false;
+    var walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    var lines = [], text;
+    var range = document.createRange();
+    while ((text = walker.nextNode())) {
+      if (!text.data.trim()) continue;
+      if (text.parentElement.closest('rt, rp, .log-img-missing')) continue;
+      range.selectNodeContents(text);
+      var rects = range.getClientRects();
+      for (var i = 0; i < rects.length; i++) {
+        var rect = rects[i];
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        // 同一行的粗体、字号与 Ruby 可能有不同 top，不能按文本节点数或 top 数计行。
+        if (!lines.some(function (line) {
+          return Math.min(line.bottom, rect.bottom) - Math.max(line.top, rect.top) > Math.min(line.height, rect.height) / 2;
+        })) lines.push({ top: rect.top, bottom: rect.bottom, height: rect.height });
+        if (lines.length >= minimum) return true;
+      }
+    }
+    return false;
+  }
+
+  // splitNode 会修改输入；所有试排都使用副本，失败时原节点、换行和图片原样保留。
+  function tryFlowSplit(node, content) {
+    var body = flowBody(node);
+    if (!body || !body.textContent.trim()) return null;
+    var originalHeight = content.style.height;
+    var height = content.getBoundingClientRect().height;
+    var style = getComputedStyle(body);
+    var lineHeight = parseFloat(style.lineHeight) || (parseFloat(style.fontSize) || 16) * 1.5;
+    var reserve = 0;
+    var candidate = null;
+    try {
+      for (var attempt = 0; attempt < 3; attempt++) {
+        if (reserve >= height) break;
+        content.style.height = (height - reserve) + 'px';
+        candidate = node.cloneNode(true);
+        node.replaceWith(candidate);
+        var rest = splitNode(candidate, content, false);
+        content.style.height = originalHeight;
+        var headBody = flowBody(candidate);
+        if (!rest || overflows(content) || !hasBodyLines(headBody, 2)) break;
+        var unused = Math.max(0, content.getBoundingClientRect().bottom - candidate.getBoundingClientRect().bottom);
+        candidate.replaceWith(rest);
+        var tailBody = flowBody(rest);
+        var safe = hasBodyLines(tailBody, 2) && headBody.textContent + tailBody.textContent === body.textContent;
+        rest.replaceWith(candidate);
+        if (safe) {
+          var head = candidate;
+          candidate.replaceWith(node);
+          candidate = null;
+          return { head: head, rest: rest };
+        }
+        // 来源不能独占续页；退让若干正文行后再试，避免只有一行的末片段。
+        candidate.replaceWith(node);
+        candidate = null;
+        reserve = unused + lineHeight * (attempt + 2);
+      }
+    } finally {
+      content.style.height = originalHeight;
+      if (candidate && candidate.parentNode === content) candidate.replaceWith(node);
+    }
+    return null;
+  }
+
+  function groupCanFlow(group, content) {
+    group.forEach(function (block) { block.remove(); });
+    try {
+      for (var i = 0; i < group.length; i++) {
+        content.appendChild(group[i]);
+        if (overflows(content)) {
+          return !!tryFlowSplit(group[i], content);
+        }
+      }
+      return false;
+    } finally {
+      group.forEach(function (block) { content.appendChild(block); });
+    }
+  }
+
   // 不可分割的锚定块独占一页，保留原排版宽度并实测缩放后的占用。
   function fitRemainder(piece, content) {
     piece.style.width = getComputedStyle(piece).width;
@@ -463,16 +561,24 @@
   function place(host, g, doc, state, el, warnings, grouped) {
     state.page.content.appendChild(el);
     if (!overflows(state.page.content)) return;
+    var initialSplit = null;
     if (state.page.content.childNodes.length > 1) {
-      state.page.content.removeChild(el);
-      state.page = newPage(host, g, doc, state.count++);
-      state.page.content.appendChild(el);
-      if (!overflows(state.page.content)) return;
+      initialSplit = tryFlowSplit(el, state.page.content);
+      if (!initialSplit) {
+        state.page.content.removeChild(el);
+        state.page = newPage(host, g, doc, state.count++);
+        state.page.content.appendChild(el);
+        if (!overflows(state.page.content)) return;
+      }
     }
     var piece = el;
     var fragment = 0;
     for (var guard = 0; guard < 500; guard++) {
-      var rest = splitNode(piece, state.page.content, false) || splitNode(piece, state.page.content, true);
+      var split = initialSplit || tryFlowSplit(piece, state.page.content);
+      initialSplit = null;
+      if (split) { piece.replaceWith(split.head); piece = split.head; }
+      // 空白页仍无法安全拆分时沿用原有超高内容兜底，禁止在有前文的页上强拆。
+      var rest = split ? split.rest : (splittable(piece, true) && (splitNode(piece, state.page.content, false) || splitNode(piece, state.page.content, true)));
       if (!rest) {
         piece.classList.add('log-oversize');
         warnings.push({ code: 'OVERSIZE', nodeId: piece.getAttribute('data-log-node') });
@@ -537,19 +643,24 @@
         var breaks = group.map(pageBreaks);
         var conflict = breaks.some(function (v, j) { return (j > 0 && v.before) || (j < group.length - 1 && v.after); });
         var candidate = state.page;
-        if (!conflict && hadContent && (pendingBreak || breaks[0].before || overflows(candidate.content))) {
-          candidate = newPage(host, g, doc, state.count);
-          appendGroup(candidate);
+        if (!conflict && !pendingBreak && !breaks[0].before && overflows(candidate.content) && groupCanFlow(group, candidate.content)) {
+          // 锚定关系不要求整组同页：能留下消息与足够正文时按原顺序逐块连续排版。
+          group.forEach(function (block) { block.remove(); });
+        } else {
+          if (!conflict && hadContent && (pendingBreak || breaks[0].before || overflows(candidate.content))) {
+            candidate = newPage(host, g, doc, state.count);
+            appendGroup(candidate);
+          }
+          if (!conflict && !overflows(candidate.content)) {
+            if (candidate !== state.page) { state.page = candidate; state.count++; }
+            pendingBreak = !!breaks[breaks.length - 1].after;
+            i = end - 1;
+            continue;
+          }
+          group.forEach(function (block) { block.remove(); });
+          if (candidate !== state.page) candidate.el.remove();
+          warnings.push({ code: conflict ? 'ANCHOR_GROUP_BREAK' : 'ANCHOR_GROUP_OVERSIZE', nodeId: key });
         }
-        if (!conflict && !overflows(candidate.content)) {
-          if (candidate !== state.page) { state.page = candidate; state.count++; }
-          pendingBreak = !!breaks[breaks.length - 1].after;
-          i = end - 1;
-          continue;
-        }
-        group.forEach(function (block) { block.remove(); });
-        if (candidate !== state.page) candidate.el.remove();
-        warnings.push({ code: conflict ? 'ANCHOR_GROUP_BREAK' : 'ANCHOR_GROUP_OVERSIZE', nodeId: key });
       }
       // 计算样式需要元素在文档内：临时挂入当前页读取 break-before/after（包括模板根元素）。
       state.page.content.appendChild(b);
