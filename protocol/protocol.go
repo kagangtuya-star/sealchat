@@ -662,6 +662,15 @@ type TypingPreview struct {
 	DraftID string `json:"draftId,omitempty"`
 	// StartedAt 为服务端时间基准下的草稿输入起点（毫秒），仅在客户端声明草稿时长时提供。
 	StartedAt int64 `json:"startedAt,omitempty"`
+	// Placement 为草稿的明确落位，仅存连接内存、不入库。缺失表示旧客户端或接收者看不到锚点；
+	// mode=auto 表示新客户端明确恢复自动。
+	Placement *TypingPlacement `json:"placement,omitempty"`
+}
+
+// TypingPlacement 只以正式消息为锚点：mode 为 auto、before 或 after，后两者带 messageId。
+type TypingPlacement struct {
+	Mode      string `json:"mode"`
+	MessageID string `json:"messageId,omitempty"`
 }
 
 type GatewayPayloadStructure struct {

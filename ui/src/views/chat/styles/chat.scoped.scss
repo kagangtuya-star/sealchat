@@ -1109,6 +1109,21 @@
   border-bottom: 3px solid var(--primary-color, var(--sc-accent, var(--sc-primary-color, #3388de)));
 }
 
+/* 草稿落位只写入发送位置、不移动正式消息，落点提示线不受“显示拖动指示线”设置限制。 */
+.message-row[data-sc-typing-preview-drop='before']:not(.message-row--drag-source)::before {
+  border-top: 3px solid var(--primary-color, var(--sc-accent, var(--sc-primary-color, #3388de)));
+}
+
+.message-row[data-sc-typing-preview-drop='after']:not(.message-row--drag-source)::after {
+  border-bottom: 3px solid var(--primary-color, var(--sc-accent, var(--sc-primary-color, #3388de)));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .typing-preview-timeline-row.message-row--drag-source {
+    transition: none;
+  }
+}
+
 /* Drag handle should prevent scroll interference */
 .message-row__handle {
   touch-action: none;

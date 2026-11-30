@@ -678,3 +678,11 @@
   background: rgba(168, 85, 247, 0.25);
   color: #c084fc;
 }
+
+/* 草稿拖动的浮动副本挂在 body 上；减少动态效果时取消淡入与缩放。 */
+@media (prefers-reduced-motion: reduce) {
+  .message-row__ghost-float[data-sc-typing-preview-drag='ghost'] {
+    transition: none !important;
+    transform: none !important;
+  }
+}

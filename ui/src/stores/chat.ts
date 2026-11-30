@@ -200,6 +200,10 @@ interface ChatState {
     channelId: string,
     messageId: string,
     summary: string,
+    /** 插到目标上方或下方；菜单指定位置固定为 before。 */
+    position: 'before' | 'after',
+    /** menu：持续生效直到取消；drag：只绑定当前草稿，发送或清空草稿后解除。 */
+    source: 'menu' | 'drag',
   },
 
   messageMenu: {
@@ -1204,6 +1208,8 @@ export const useChatStore = defineStore({
       channelId: '',
       messageId: '',
       summary: '',
+      position: 'before',
+      source: 'menu',
     },
 
     messageMenu: {
@@ -1918,17 +1924,26 @@ export const useChatStore = defineStore({
       this.curReplyTo = item;
     },
 
-    setMessageInsertTarget(payload: { channelId: string; messageId: string; summary?: string }) {
+    setMessageInsertTarget(payload: {
+      channelId: string;
+      messageId: string;
+      summary?: string;
+      position?: 'before' | 'after';
+      source?: 'menu' | 'drag';
+    }) {
       const channelId = String(payload?.channelId || '').trim();
       const messageId = String(payload?.messageId || '').trim();
       if (!channelId || !messageId) {
         return;
       }
+      // 拖动与菜单共用同一目标，最后一次操作生效；旧调用默认插到上方且持续生效。
       this.messageInsertTarget = {
         enabled: true,
         channelId,
         messageId,
         summary: String(payload?.summary || '').trim(),
+        position: payload?.position === 'after' ? 'after' : 'before',
+        source: payload?.source === 'drag' ? 'drag' : 'menu',
       };
     },
 
@@ -1942,6 +1957,8 @@ export const useChatStore = defineStore({
         channelId: '',
         messageId: '',
         summary: '',
+        position: 'before',
+        source: 'menu',
       };
     },
 
@@ -5199,6 +5216,8 @@ export const useChatStore = defineStore({
         draftId?: string;
         /** 草稿已输入时长（本机单调计时），服务端换算为服务端时间的输入起点。 */
         draftElapsedMs?: number;
+        /** 草稿明确落位；新客户端每次输入更新都携带，auto 表示明确恢复自动。 */
+        placement?: { mode: 'auto' } | { mode: 'before' | 'after'; messageId: string };
       },
     ) {
       const targetChannelId = channelId || this.curChannel?.id;
@@ -5251,6 +5270,11 @@ export const useChatStore = defineStore({
         }
         if (typeof extra?.draftElapsedMs === 'number' && Number.isFinite(extra.draftElapsedMs) && extra.draftElapsedMs >= 0) {
           payload.draft_elapsed_ms = Math.floor(extra.draftElapsedMs);
+        }
+        if (extra?.placement) {
+          payload.placement = extra.placement.mode === 'auto'
+            ? { mode: 'auto' }
+            : { mode: extra.placement.mode, message_id: extra.placement.messageId };
         }
         const debugEnabled =
           typeof window !== 'undefined' &&

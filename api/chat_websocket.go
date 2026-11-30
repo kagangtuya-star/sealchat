@@ -515,6 +515,8 @@ type ConnInfo struct {
 	TypingOrderKey               float64
 	TypingDraftID                string
 	TypingStartedAt              int64
+	TypingPlacementMode          string
+	TypingPlacementMessageID     string
 	Focused                      bool
 	MobileBrowser                bool
 	SuppressExternalNotification bool
@@ -2023,6 +2025,8 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int) {
 			curConnInfo.TypingOrderKey = 0
 			curConnInfo.TypingDraftID = ""
 			curConnInfo.TypingStartedAt = 0
+			curConnInfo.TypingPlacementMode = ""
+			curConnInfo.TypingPlacementMessageID = ""
 		}
 
 		// 连接断开时删除该 conn 在所有用户映射中的残留，避免历史脏数据泄漏。

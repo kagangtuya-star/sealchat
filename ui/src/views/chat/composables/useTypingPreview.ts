@@ -12,9 +12,11 @@ import { isTipTapJson } from '@/utils/tiptap-render';
 import {
   createTypingDraftLifecycle,
   normalizeTypingDraftId,
+  normalizeTypingDraftPlacement,
   normalizeTypingStartedAt,
   shouldApplyTypingStop,
   shouldClearTypingPreviewOnMessageCreated,
+  type TypingDraftPlacement,
 } from '../typingPreviewTimeline';
 
 export interface TypingPreviewOptions {
@@ -38,6 +40,8 @@ export interface TypingPreviewOptions {
   scrollToBottom: () => void;
   /** 可用于融合落位的本机草稿起点（Date.now 基准）；不满足输入起点排序条件时返回 null。 */
   resolveDraftTimelineStartMs?: () => number | null;
+  /** 自己草稿的明确落位（与发送共用同一锚点解析）；未提供时不携带 placement，保持旧行为。 */
+  resolveSelfDraftPlacement?: () => TypingDraftPlacement;
 }
 
 export interface TypingPreviewItem {
@@ -63,6 +67,8 @@ export interface TypingPreviewItem {
   draftId?: string;
   /** 远端草稿在服务端时间基准下的输入起点。 */
   startedAt?: number;
+  /** 远端草稿的明确落位；undefined 表示旧客户端或锚点不可见，按自动规则落位。 */
+  placement?: TypingDraftPlacement;
 }
 
 export interface EditingPreviewInfo {
@@ -103,6 +109,7 @@ export const useTypingPreview = (options: TypingPreviewOptions) => {
     isNearBottom,
     scrollToBottom,
     resolveDraftTimelineStartMs,
+    resolveSelfDraftPlacement,
   } = options;
   const typingPreviewViewportRef = ref<HTMLElement | null>(null);
 
@@ -941,7 +948,13 @@ const sendTypingUpdate = throttle(
 		state: TypingBroadcastState,
 		content: string,
 		channelId: string,
-		options?: { whisperTo?: string | null; orderKey?: number; draftId?: string; draftElapsedMs?: number },
+		options?: {
+			whisperTo?: string | null;
+			orderKey?: number;
+			draftId?: string;
+			draftElapsedMs?: number;
+			placement?: TypingDraftPlacement;
+		},
 	) => {
 		const targetId = options?.whisperTo ?? resolveCurrentWhisperTargetId();
 		const icMode = chat.icMode === 'ooc' ? 'ooc' : 'ic';
@@ -953,12 +966,14 @@ const sendTypingUpdate = throttle(
 			identityVariantId?: string;
 			draftId?: string;
 			draftElapsedMs?: number;
+			placement?: TypingDraftPlacement;
 		} = {
 			icMode,
 			identityId: activeIdentityForPreview.value?.id || undefined,
 			identityVariantId: activeIdentityVariantForPreview.value?.id || undefined,
 			draftId: options?.draftId || undefined,
 			draftElapsedMs: options?.draftElapsedMs,
+			placement: options?.placement,
 		};
 		if (targetId) {
 			extra.whisperTo = targetId;
@@ -1113,7 +1128,17 @@ const emitTypingPreview = () => {
 		orderKey: orderKeyForBroadcast,
 		draftId: ensureSelfDraftId(),
 		draftElapsedMs: resolveSelfDraftElapsedMs(),
+		placement: resolveSelfDraftPlacement?.(),
 	});
+};
+
+// 明确落位变化（拖动松手、菜单指定、恢复自动、锚点失效）只在变化后广播一次，不逐帧请求。
+const flushTypingPlacementBroadcast = () => {
+	if (!typingPreviewActive.value || !chat.curChannel?.id || isEditing.value) {
+		return;
+	}
+	emitTypingPreview();
+	sendTypingUpdate.flush();
 };
 
 const emitEditingPreview = () => {
@@ -1257,6 +1282,8 @@ const typingToggleClass = computed(() => ({
       orderKey: typeof e.typing?.orderKey === 'number' ? e.typing.orderKey : Number.NaN,
       draftId: draftId || undefined,
       startedAt: normalizeTypingStartedAt(e.typing?.startedAt),
+      // 每个事件完整替换落位：字段缺失即无明确位置，旧手动位置不会残留。
+      placement: normalizeTypingDraftPlacement(e.typing?.placement),
     });
   };
 
@@ -1305,6 +1332,7 @@ const typingToggleClass = computed(() => ({
           identityVariantId: activeIdentityVariantForPreview.value?.id || undefined,
           draftId: ensureSelfDraftId(),
           draftElapsedMs: resolveSelfDraftElapsedMs(),
+          placement: resolveSelfDraftPlacement?.(),
         };
         lastTypingWhisperTargetId = whisperId ?? null;
         chat.messageTyping(mode, content, lastTypingChannelId, extra);
@@ -1348,6 +1376,7 @@ const typingToggleClass = computed(() => ({
     registerTypingPreviewRow,
     emitTypingPreview,
     emitEditingPreview,
+    flushTypingPlacementBroadcast,
     stopTypingPreviewNow,
     stopEditingPreviewNow,
     sendTypingUpdate,

@@ -13,8 +13,56 @@ export type TypingPreviewTimelineAnchor =
   | { kind: 'order'; order: number }
   /** 指定位置插话：紧贴目标消息上方。 */
   | { kind: 'before'; messageId: string }
+  /** 指定位置插话：紧贴目标消息下方。 */
+  | { kind: 'after'; messageId: string }
   /** 无可靠起点（发送时间排序、手动调序、旧客户端）：明确降级到实时末尾。 */
   | { kind: 'tail' };
+
+export type TypingDraftPlacementPosition = 'before' | 'after';
+
+/**
+ * 草稿的明确落位（typing 协议 placement 字段）。只以正式消息为锚点，仅存连接内存，不入库。
+ * auto 表示新客户端明确恢复自动；字段缺失（undefined）表示旧客户端或锚点对接收者不可见。
+ */
+export type TypingDraftPlacement =
+  | { mode: 'auto' }
+  | { mode: TypingDraftPlacementPosition; messageId: string };
+
+const TYPING_PLACEMENT_MESSAGE_ID_MAX_LENGTH = 128;
+
+export const normalizeTypingDraftPlacement = (raw: unknown): TypingDraftPlacement | undefined => {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const mode = (raw as { mode?: unknown }).mode;
+  if (mode === 'auto') return { mode: 'auto' };
+  if (mode !== 'before' && mode !== 'after') return undefined;
+  const value = (raw as { messageId?: unknown }).messageId;
+  const messageId = typeof value === 'string' ? value.trim() : '';
+  if (!messageId || messageId.length > TYPING_PLACEMENT_MESSAGE_ID_MAX_LENGTH) return undefined;
+  return { mode, messageId };
+};
+
+/** 自己草稿的广播位置：与发送、融合预览共用同一份有效锚点解析结果。 */
+export const resolveSelfTypingDraftPlacement = (
+  placement: { anchorMessageId: string; position: TypingDraftPlacementPosition } | null | undefined,
+): TypingDraftPlacement => (
+  placement?.anchorMessageId
+    ? { mode: placement.position === 'after' ? 'after' : 'before', messageId: placement.anchorMessageId }
+    : { mode: 'auto' }
+);
+
+export const typingDraftPlacementSignature = (placement: TypingDraftPlacement | null | undefined) => (
+  !placement ? '' : placement.mode === 'auto' ? 'auto' : `${placement.mode}:${placement.messageId}`
+);
+
+/** message.create 的位置参数：before_id 与 after_id 只提交其一，不同时附带显式 display_order。 */
+export const buildMessageCreatePosition = (
+  placement: { anchorMessageId: string; position?: TypingDraftPlacementPosition } | null | undefined,
+): { beforeId: string } | { afterId: string } | undefined => {
+  if (!placement?.anchorMessageId) return undefined;
+  return placement.position === 'after'
+    ? { afterId: placement.anchorMessageId }
+    : { beforeId: placement.anchorMessageId };
+};
 
 export interface TypingPreviewTimelinePlacement {
   key: string;
@@ -80,6 +128,8 @@ export const normalizeTypingStartedAt = (raw: unknown): number | undefined => (
 
 export const resolveSelfTypingTimelineAnchor = (options: {
   insertTargetMessageId?: string | null;
+  /** 指定位置的方向；旧调用不传时沿用“插到上方”。 */
+  insertTargetPosition?: TypingDraftPlacementPosition | null;
   manualOrder: boolean;
   sortBasis: string;
   /** 已对齐到服务端时间基准的输入起点。 */
@@ -88,7 +138,7 @@ export const resolveSelfTypingTimelineAnchor = (options: {
   // 与 resolveSendDisplayOrder 的优先级一致：指定位置插话 > 手动调序 > 发送时间 > 输入起点。
   const insertTarget = String(options.insertTargetMessageId || '').trim();
   if (insertTarget) {
-    return { kind: 'before', messageId: insertTarget };
+    return { kind: options.insertTargetPosition === 'after' ? 'after' : 'before', messageId: insertTarget };
   }
   if (options.manualOrder || options.sortBasis !== 'typing_start') {
     return { kind: 'tail' };
@@ -101,7 +151,18 @@ export const resolveSelfTypingTimelineAnchor = (options: {
 export const resolveRemoteTypingTimelineAnchor = (options: {
   sortBasis: string;
   startedAt?: number | null;
+  /** 远端明确声明的落位；undefined 表示旧客户端或接收者看不到锚点。 */
+  placement?: TypingDraftPlacement;
+  /** 锚点是否在本端当前可见的消息流中。 */
+  isMessageVisible?: (messageId: string) => boolean;
 }): TypingPreviewTimelineAnchor => {
+  const placement = options.placement;
+  if (placement && placement.mode !== 'auto') {
+    // 锚点不在已加载窗口或被筛选隐藏时明确降级到实时末尾，不自动拉取历史。
+    return options.isMessageVisible?.(placement.messageId)
+      ? { kind: placement.mode, messageId: placement.messageId }
+      : { kind: 'tail' };
+  }
   if (options.sortBasis !== 'typing_start' || !isPositiveFinite(options.startedAt)) {
     return { kind: 'tail' };
   }
@@ -111,7 +172,7 @@ export const resolveRemoteTypingTimelineAnchor = (options: {
 const anchorsEqual = (a: TypingPreviewTimelineAnchor, b: TypingPreviewTimelineAnchor) => {
   if (a.kind !== b.kind) return false;
   if (a.kind === 'order') return a.order === (b as { order: number }).order;
-  if (a.kind === 'before') return a.messageId === (b as { messageId: string }).messageId;
+  if (a.kind === 'before' || a.kind === 'after') return a.messageId === (b as { messageId: string }).messageId;
   return true;
 };
 
@@ -137,6 +198,10 @@ export const resolveTypingPreviewInsertIndex = <E>(
     const index = entries.findIndex((entry) => getMessageId(entry) === anchor.messageId);
     return index >= 0 ? index : entries.length;
   }
+  if (anchor.kind === 'after') {
+    const index = entries.findIndex((entry) => getMessageId(entry) === anchor.messageId);
+    return index >= 0 ? index + 1 : entries.length;
+  }
   if (anchor.kind === 'order') {
     // 从末尾回溯：草稿通常位于最新的若干条消息之间，避免每次输入遍历整个窗口。
     let index = entries.length;
@@ -152,8 +217,11 @@ export const resolveTypingPreviewInsertIndex = <E>(
 
 const anchorSortValue = (anchor: TypingPreviewTimelineAnchor) => {
   if (anchor.kind === 'order') return anchor.order;
-  return anchor.kind === 'before' ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
+  if (anchor.kind === 'tail') return Number.POSITIVE_INFINITY;
+  return Number.NEGATIVE_INFINITY;
 };
+// 同一落点内：紧贴上一条消息的 after 在前，紧贴下一条消息的 before 在后。
+const anchorSortGroup = (anchor: TypingPreviewTimelineAnchor) => (anchor.kind === 'after' ? 0 : 1);
 
 /**
  * 把预览插入正式消息条目之间。正式条目对象保持原样复用；只有紧跟预览的条目会
@@ -180,6 +248,9 @@ export const buildTypingPreviewTimeline = <E extends TimelineMessageEntryLike>(
   });
   buckets.forEach((bucket) => {
     bucket.sort((a, b) => {
+      const groupA = anchorSortGroup(a.anchor);
+      const groupB = anchorSortGroup(b.anchor);
+      if (groupA !== groupB) return groupA - groupB;
       const orderA = anchorSortValue(a.anchor);
       const orderB = anchorSortValue(b.anchor);
       if (orderA !== orderB) return orderA < orderB ? -1 : 1;

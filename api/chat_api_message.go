@@ -4614,6 +4614,91 @@ func resolveTypingDraftStartedAt(prevDraftID string, prevStartedAt int64, draftI
 	return startedAt
 }
 
+const (
+	typingPlacementModeAuto       = "auto"
+	typingPlacementModeBefore     = "before"
+	typingPlacementModeAfter      = "after"
+	typingPlacementMessageIDLimit = 128
+)
+
+type typingPlacementRequest struct {
+	Mode      string `json:"mode"`
+	MessageID string `json:"message_id"`
+}
+
+// typingPlacementState 是校验后的草稿落位。Mode 为空表示旧客户端未提供字段（不广播 placement）；
+// anchor 仅在 before/after 时存在，用于按接收者判断锚点可见性。
+type typingPlacementState struct {
+	Mode      string
+	MessageID string
+	anchor    *model.MessageModel
+}
+
+// resolveTypingPlacement 校验草稿落位的结构、锚点所属频道与发送者的访问权限。
+// 结构非法或锚点不可用时降级为明确的 auto，避免接收端残留旧的手动位置。
+func resolveTypingPlacement(userID, channelID string, raw *typingPlacementRequest) typingPlacementState {
+	if raw == nil {
+		return typingPlacementState{}
+	}
+	mode := strings.ToLower(strings.TrimSpace(raw.Mode))
+	messageID := strings.TrimSpace(raw.MessageID)
+	if mode != typingPlacementModeBefore && mode != typingPlacementModeAfter {
+		return typingPlacementState{Mode: typingPlacementModeAuto}
+	}
+	if messageID == "" || len(messageID) > typingPlacementMessageIDLimit {
+		return typingPlacementState{Mode: typingPlacementModeAuto}
+	}
+	var anchor model.MessageModel
+	err := model.GetDB().
+		Select("id, channel_id, user_id, is_whisper, whisper_to, is_deleted").
+		Where("id = ? AND channel_id = ? AND is_deleted = ?", messageID, channelID, false).
+		Limit(1).
+		Find(&anchor).Error
+	if err != nil || anchor.ID == "" || !canUserAccessWhisperMessage(userID, channelID, &anchor) {
+		return typingPlacementState{Mode: typingPlacementModeAuto}
+	}
+	return typingPlacementState{Mode: mode, MessageID: anchor.ID, anchor: &anchor}
+}
+
+func (p typingPlacementState) toProtocol() *protocol.TypingPlacement {
+	if p.Mode == "" {
+		return nil
+	}
+	return &protocol.TypingPlacement{Mode: p.Mode, MessageID: p.MessageID}
+}
+
+// visibilityFilter 返回判断接收者能否看到锚点的函数；锚点公开（或无锚点）时返回 nil。
+func (p typingPlacementState) visibilityFilter(channelID string) func(userID string) bool {
+	if p.anchor == nil || !p.anchor.IsWhisper {
+		return nil
+	}
+	allowed := map[string]bool{}
+	for _, id := range append(model.GetWhisperRecipientIDs(p.anchor.ID), p.anchor.UserID, p.anchor.WhisperTo) {
+		if id = strings.TrimSpace(id); id != "" {
+			allowed[id] = true
+		}
+	}
+	return func(userID string) bool {
+		if visible, ok := allowed[userID]; ok {
+			return visible
+		}
+		visible := canUserReadAllWhispersInChannel(userID, channelID)
+		allowed[userID] = visible
+		return visible
+	}
+}
+
+// withoutTypingPlacement 复制事件并去掉锚点，看不到锚点的接收者按旧协议降级展示。
+func withoutTypingPlacement(event *protocol.Event) *protocol.Event {
+	hidden := *event
+	if event.Typing != nil {
+		typing := *event.Typing
+		typing.Placement = nil
+		hidden.Typing = &typing
+	}
+	return &hidden
+}
+
 func apiMessageTyping(ctx *ChatContext, data *struct {
 	ChannelID         string   `json:"channel_id"`
 	State             string   `json:"state"`
@@ -4629,6 +4714,8 @@ func apiMessageTyping(ctx *ChatContext, data *struct {
 	OrderKey          *float64 `json:"order_key"`
 	DraftID           string   `json:"draft_id"`
 	DraftElapsedMs    *int64   `json:"draft_elapsed_ms"`
+	// Placement 由新客户端在每次输入更新时携带；缺失按旧客户端处理，不沿用连接上的旧位置。
+	Placement *typingPlacementRequest `json:"placement"`
 }) (any, error) {
 	channelId := data.ChannelID
 	var privateOtherUser string
@@ -4678,7 +4765,9 @@ func apiMessageTyping(ctx *ChatContext, data *struct {
 		broadcastOrderKey = *data.OrderKey
 	}
 	draftID := normalizeTypingDraftID(data.DraftID)
+	var placement typingPlacementState
 	if isActive {
+		placement = resolveTypingPlacement(ctx.User.ID, channelId, data.Placement)
 		draftStartedAt := resolveTypingDraftStartedAt(
 			ctx.ConnInfo.TypingDraftID,
 			ctx.ConnInfo.TypingStartedAt,
@@ -4696,6 +4785,8 @@ func apiMessageTyping(ctx *ChatContext, data *struct {
 			ctx.ConnInfo.TypingIdentityVariantID == data.IdentityVariantID &&
 			ctx.ConnInfo.TypingDraftID == draftID &&
 			ctx.ConnInfo.TypingStartedAt == draftStartedAt &&
+			ctx.ConnInfo.TypingPlacementMode == placement.Mode &&
+			ctx.ConnInfo.TypingPlacementMessageID == placement.MessageID &&
 			(broadcastOrderKey == 0 || ctx.ConnInfo.TypingOrderKey == broadcastOrderKey) {
 			return &struct {
 				Success bool `json:"success"`
@@ -4711,6 +4802,8 @@ func apiMessageTyping(ctx *ChatContext, data *struct {
 		ctx.ConnInfo.TypingIdentityVariantID = data.IdentityVariantID
 		ctx.ConnInfo.TypingDraftID = draftID
 		ctx.ConnInfo.TypingStartedAt = draftStartedAt
+		ctx.ConnInfo.TypingPlacementMode = placement.Mode
+		ctx.ConnInfo.TypingPlacementMessageID = placement.MessageID
 		if broadcastOrderKey > 0 {
 			ctx.ConnInfo.TypingOrderKey = broadcastOrderKey
 		}
@@ -4730,6 +4823,8 @@ func apiMessageTyping(ctx *ChatContext, data *struct {
 		ctx.ConnInfo.TypingOrderKey = 0
 		ctx.ConnInfo.TypingDraftID = ""
 		ctx.ConnInfo.TypingStartedAt = 0
+		ctx.ConnInfo.TypingPlacementMode = ""
+		ctx.ConnInfo.TypingPlacementMessageID = ""
 	}
 
 	channel, _ := model.ChannelGet(channelId)
@@ -4790,6 +4885,7 @@ func apiMessageTyping(ctx *ChatContext, data *struct {
 	if isActive && ctx.ConnInfo.TypingStartedAt > 0 {
 		event.Typing.StartedAt = ctx.ConnInfo.TypingStartedAt
 	}
+	event.Typing.Placement = placement.toProtocol()
 	if data.IdentityID != "" {
 		identity, _ := model.ChannelIdentityGetByID(data.IdentityID)
 		if identity != nil && identity.ChannelID == channelId && identity.UserID == ctx.User.ID {
@@ -4810,9 +4906,22 @@ func apiMessageTyping(ctx *ChatContext, data *struct {
 		}
 	}
 
+	// 沿用公开/悄悄话广播规则；看不到悄悄话锚点的接收者收不到锚点 ID，按旧协议降级展示。
+	canSeeAnchor := placement.visibilityFilter(channelId)
 	if whisperUser != nil {
 		event.Typing.TargetUserID = whisperUser.ID
+		if canSeeAnchor != nil && !canSeeAnchor(whisperUser.ID) {
+			event = withoutTypingPlacement(event)
+		}
 		ctx.BroadcastEventInChannelToUsers(channelId, []string{whisperUser.ID}, event)
+	} else if canSeeAnchor != nil {
+		hidden := withoutTypingPlacement(event)
+		ctx.broadcastEventInChannelExcept(channelId, []string{ctx.User.ID}, event, func(userID string) *protocol.Event {
+			if canSeeAnchor(userID) {
+				return event
+			}
+			return hidden
+		})
 	} else {
 		ctx.BroadcastEventInChannelExcept(channelId, []string{ctx.User.ID}, event)
 	}

@@ -490,6 +490,12 @@ func normalizeWhisperTargetIDs(ids []string) []string {
 }
 
 func (ctx *ChatContext) BroadcastEventInChannelExcept(channelId string, ignoredUserIds []string, data *protocol.Event) {
+	ctx.broadcastEventInChannelExcept(channelId, ignoredUserIds, data, nil)
+}
+
+// broadcastEventInChannelExcept 的投递范围与 BroadcastEventInChannelExcept 一致；variant 非空时
+// 按接收者选择事件副本（用于按可见性裁剪字段），返回 nil 则跳过该接收者。
+func (ctx *ChatContext) broadcastEventInChannelExcept(channelId string, ignoredUserIds []string, data *protocol.Event, variant func(userId string) *protocol.Event) {
 	notifyLogSourceViewers(channelId, data)
 	ignoredMap := make(map[string]struct{}, len(ignoredUserIds))
 	for _, id := range ignoredUserIds {
@@ -501,13 +507,20 @@ func (ctx *ChatContext) BroadcastEventInChannelExcept(channelId string, ignoredU
 		if _, ignored := ignoredMap[userId]; ignored {
 			return true
 		}
+		event := data
+		if variant != nil {
+			if event = variant(userId); event == nil {
+				return true
+			}
+			event.Timestamp = data.Timestamp
+		}
 		value.Range(func(conn *WsSyncConn, info *ConnInfo) bool {
 			if info != nil && ((indexed && info.ChannelId == "") || info.ChannelId == channelId) {
 				writeConnReliableJSONAndPrune(value, conn, class, struct {
 					protocol.Event
 					Op protocol.Opcode `json:"op"`
 				}{
-					Event: *data,
+					Event: *event,
 					Op:    protocol.OpEvent,
 				})
 			}
