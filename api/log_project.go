@@ -114,8 +114,12 @@ func logResponse(c *fiber.Ctx, data any, err error) error {
 }
 
 func logDecodeBody(c *fiber.Ctx, target any) error {
-	if len(c.Body()) > 2<<20 {
-		return &service.LogError{Code: "TOO_LARGE", Message: "请求超过 2MB"}
+	return logDecodeBodyLimit(c, target, 2<<20)
+}
+
+func logDecodeBodyLimit(c *fiber.Ctx, target any, limit int) error {
+	if len(c.Body()) > limit {
+		return &service.LogError{Code: "TOO_LARGE", Message: "请求超过 " + strconv.Itoa(limit>>20) + "MB"}
 	}
 	d := json.NewDecoder(bytes.NewReader(c.Body()))
 	d.DisallowUnknownFields()
@@ -179,14 +183,16 @@ func logExclusionsPut(c *fiber.Ctx) error {
 		return logResponse(c, nil, &service.LogError{Code: "UNAUTHENTICATED", Message: "请先登录"})
 	}
 	var input service.LogExclusionUpdate
-	if err := logDecodeBody(c, &input); err != nil {
+	// Conditional undo contains both old and new placements; it can exceed the
+	// draft's 2MB cap. Keep the larger allowance local to this bounded operation.
+	if err := logDecodeBodyLimit(c, &input, 8<<20); err != nil {
 		return logResponse(c, nil, err)
 	}
-	version, err := service.UpdateLogExclusions(c.Params("id"), c.Params("sectionId"), u.ID, input)
+	result, err := service.UpdateLogExclusionsWithPlacements(c.Params("id"), c.Params("sectionId"), u.ID, input)
 	if err == nil {
-		notifyLogDraftViewers(c.Params("id"), version, "exclusions")
+		notifyLogDraftViewers(c.Params("id"), result.DraftVersion, "exclusions")
 	}
-	return logResponse(c, fiber.Map{"draftVersion": version}, err)
+	return logResponse(c, result, err)
 }
 
 func logBookmarksGet(c *fiber.Ctx) error {

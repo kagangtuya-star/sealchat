@@ -112,11 +112,28 @@ export interface LogElement {
   style: Record<string, unknown>;
 }
 
-/** 消息落入元素组时，与消息排序一起提交的锚点调整。 */
-export interface LogElementPlacement {
+/** 草稿元素锚点调整，包含片段端点。 */
+export interface LogElementAnchorChange {
   elementId: string;
-  anchor: Extract<LogAnchor, { kind: 'message' }>;
+  anchor: LogAnchor;
   order: number;
+}
+
+/** 消息落入元素组时，与消息排序一起提交的锚点调整。 */
+export interface LogElementPlacement extends LogElementAnchorChange {
+  anchor: Extract<LogAnchor, { kind: 'message' }>;
+}
+
+export interface LogExclusionRestore {
+  before: LogElementAnchorChange;
+  after: LogElementAnchorChange;
+}
+
+export interface LogExclusionResult {
+  draftVersion: number;
+  /** 旧服务端只返回版本号。 */
+  placements?: LogElementAnchorChange[];
+  undo?: LogExclusionRestore[];
 }
 
 export interface LogPageSettings {

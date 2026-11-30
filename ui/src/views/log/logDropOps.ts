@@ -1,9 +1,9 @@
-import type { LogAnchor, LogElement, LogElementPlacement } from '@/types/log';
+import type { LogAnchor, LogElement, LogElementPlacement, LogElementAnchorChange } from '@/types/log';
 
 interface DropNode { id: string; kind: 'message' | 'element' }
 type Side = 'before' | 'after';
 // 草稿内移动还允许章节端点；消息排序命令的 placement 协议仍只接受消息锚点。
-export type DraftPlacement = Omit<LogElementPlacement, 'anchor'> & { anchor: LogAnchor };
+export type DraftPlacement = LogElementAnchorChange;
 export interface FailedElementMove { elementId: string; anchor: LogAnchor; label: string }
 
 /** 只重排目标锚点桶；直接落在消息边缘时，插在最靠近消息的一侧。 */

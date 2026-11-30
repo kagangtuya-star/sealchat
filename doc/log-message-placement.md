@@ -22,6 +22,10 @@ log_draft: { projectId, sectionId, expectedVersion, placements: [{ elementId, an
 
 直接移动元素只保存工程草稿的 `anchor` / `order`，不写消息排名。显式落到章节首尾会改为章节端点锚点，即使视觉顺序未变。分页预览、打印与 PDF 按视觉顺序将消息及其前后元素同页排版。整组超出空页容量时回退到逐块分页（`ANCHOR_GROUP_OVERSIZE`），仍放不下且不可继续切分的块按栏宽和可用高度缩小；组内有显式分页时尊重模板（`ANCHOR_GROUP_BREAK`）。流式排版不使用此规则。
 
+排除消息时，服务端在同一事务内更新排除集合、元素 `anchor` / `order` 和草稿版本。元素保留排除前的视觉顺序，统一挂到下一条保留消息之前；没有下一条时挂到上一条之后，片段为空时挂到 `sectionStart`。邻居按完整来源的 `(display_order, created_at, id)` 查找，沿用来源范围、筛选、排除及悄悄话权限，独立于客户端分页。只修复本次明确排除且仍符合来源可见性条件的消息锚点；删除、撤回、范围外或无权读取的锚点仍需人工处理。
+
+`PUT /api/v1/log/projects/:id/sections/:sectionId/exclusions` 保留原请求字段，响应在 `draftVersion` 外增加 `placements: [{elementId, anchor, order}]` 和 `undo: [{before, after}]`；此处 `anchor` 允许片段端点。客户端将 `placements` 同时合并到草稿和已保存基线，保留请求期间的新编辑。会话内撤销发送 `excluded: false` 和可选 `restore: undo`；只有元素仍处于 `after` 的锚点和顺序、且 `before` 锚点仍可见时才恢复，避免覆盖后续移动或恢复到其他排除消息。恢复记录最多 10000 条；此接口请求上限为 8MB，以容纳新旧锚点对，草稿仍限制为 2MB。旧客户端忽略新增响应字段；旧服务端只回版本号时，新客户端继续兼容。
+
 后台 PDF（含分段 PDF 压缩包）仍可下载。若成品发生锚定组拆页，完成态的 `GET /api/v1/chat/export/:taskId` 通过可选的 `log_pdf_warnings` 返回按上述原因统计的组数；目录回填后的重新渲染替换首轮统计。导出对话框会在完成态显示这些提示。
 
 新发布快照的消息锚定元素包含可选 `anchorNodeId`，只引用本次发布生成的公开消息节点 ID，不包含聊天消息 ID。章节端点不带该字段；旧快照没有可靠的锚点信息，保留原分页，重新发布后可使用同页规则。

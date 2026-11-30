@@ -61,7 +61,7 @@ import {
 import type { FrameAnchor, FrameCollabMark, FrameDocument, FrameEvent, FrameLayoutResult, FramePrintRange, FrameProofNode, FrameProofView } from '@/services/log/pagination/logFrameHost';
 import { updateDraftImageWidth } from '@/services/log/logImageLayout';
 import { buildTemplateLibrary, messageTemplateIds } from '@/services/log/logTemplateCompiler';
-import type { LogAnchor, LogBookmark, LogBookmarkVisibility, LogDesignMessage, LogElement, LogElementType, LogPresence, LogProjectContext, LogProtocolMessage, LogSection, LogStylePackage } from '@/types/log';
+import type { LogAnchor, LogBookmark, LogBookmarkVisibility, LogDesignMessage, LogElement, LogElementType, LogExclusionRestore, LogExclusionResult, LogPresence, LogProjectContext, LogProtocolMessage, LogSection, LogStylePackage } from '@/types/log';
 import { LOG_ELEMENT_TYPES } from '@/types/log';
 import { useLogDraft } from '../composables/useLogDraft';
 import { useLogMessageWindow } from '../composables/useLogMessageWindow';
@@ -1139,18 +1139,21 @@ const removeSelected = () => {
 };
 
 /** 本会话内的排除记录（服务端不提供排除列表读取接口，仅能撤销本会话内的操作）。 */
-const sessionExclusions = ref<Array<{ sectionId: string; ids: string[]; label: string }>>([]);
-const setExcluded = async (sectionIdValue: string, ids: string[], excluded: boolean) => {
+const sessionExclusions = ref<Array<{ sectionId: string; ids: string[]; label: string; undo?: LogExclusionRestore[] }>>([]);
+const setExcluded = async (sectionIdValue: string, ids: string[], excluded: boolean, restore?: LogExclusionRestore[]) => {
+  if (busy.value || !caps.value.manageSources) return;
+  const pid = projectId.value;
   busy.value = true;
   try {
-    await draftCtl.runVersioned(async (expected) => {
-      const r = await updateLogExclusions(projectId.value, sectionIdValue, expected, ids, excluded);
-      return { value: r, draftVersion: r.draftVersion };
+    let result: LogExclusionResult | undefined;
+    await draftCtl.placeElements([], async (expected) => {
+      if (projectId.value !== pid || !caps.value.manageSources) throw new Error('工程或权限已变化，请重试');
+      result = await updateLogExclusions(pid, sectionIdValue, expected, ids, excluded, restore);
+      return result;
     });
-    return true;
+    return projectId.value === pid ? result : undefined;
   } catch (error) {
     toast.error(describeLogError(error, excluded ? '排除失败' : '恢复失败'));
-    return false;
   } finally {
     busy.value = false;
   }
@@ -1159,9 +1162,10 @@ const excludeSelected = async (items: LogDesignMessage[] = selectedMessages.valu
   const sec = querySection.value;
   if (!items.length || !sec) return;
   const ids = items.map((it) => it.message.id);
-  if (await setExcluded(sec.id, ids, true)) {
+  const result = await setExcluded(sec.id, ids, true);
+  if (result) {
     const first = nodeCache.get(ids[0])?.node;
-    sessionExclusions.value = [...sessionExclusions.value, { sectionId: sec.id, ids, label: `${ids.length} 条（${first?.speakerName || ''}：${(first?.plainText || '').slice(0, 16)}…）` }];
+    sessionExclusions.value = [...sessionExclusions.value, { sectionId: sec.id, ids, undo: result.undo, label: `${ids.length} 条（${first?.speakerName || ''}：${(first?.plainText || '').slice(0, 16)}…）` }];
     selection.clear();
     void win.load({ preserveWindow: true });
     toast.success('已从本 LOG 排除，聊天原消息不受影响');
@@ -1170,8 +1174,8 @@ const excludeSelected = async (items: LogDesignMessage[] = selectedMessages.valu
 const undoExclusion = async (index: number) => {
   const entry = sessionExclusions.value[index];
   if (!entry) return;
-  if (await setExcluded(entry.sectionId, entry.ids, false)) {
-    sessionExclusions.value = sessionExclusions.value.filter((_, i) => i !== index);
+  if (await setExcluded(entry.sectionId, entry.ids, false, entry.undo)) {
+    sessionExclusions.value = sessionExclusions.value.filter(e => e !== entry);
     void win.load({ preserveWindow: true });
   }
 };

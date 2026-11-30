@@ -7,6 +7,8 @@ import type {
   LogBookmarkCreate,
   LogDesignMessage,
   LogDraft,
+  LogExclusionRestore,
+  LogExclusionResult,
   LogMessageWindow,
   LogMutationJob,
   LogMutationJobItem,
@@ -175,8 +177,8 @@ export const fetchLogMessageContext = (projectId: string, sectionId: string, mes
     api.get(`api/v1/log/projects/${seg(projectId)}/sections/${seg(sectionId)}/message-context/${seg(messageId)}`, { signal }),
   );
 
-export const updateLogExclusions = (projectId: string, sectionId: string, expectedVersion: number, messageIds: string[], excluded: boolean) =>
-  unwrap<{ draftVersion: number }>(api.put(`api/v1/log/projects/${seg(projectId)}/sections/${seg(sectionId)}/exclusions`, { expectedVersion, messageIds, excluded }));
+export const updateLogExclusions = (projectId: string, sectionId: string, expectedVersion: number, messageIds: string[], excluded: boolean, restore?: LogExclusionRestore[]) =>
+  unwrap<LogExclusionResult>(api.put(`api/v1/log/projects/${seg(projectId)}/sections/${seg(sectionId)}/exclusions`, { expectedVersion, messageIds, excluded, restore }));
 
 // ---- 书签（不推进草稿版本；可见性由服务端过滤） ----
 

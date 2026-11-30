@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 	"sealchat/model"
 	"sealchat/protocol"
 )
@@ -68,7 +67,13 @@ func logSourceQuery(p *model.LogProjectModel, s LogSection, userID string) *gorm
 
 // 范围检查和来源读取共享全部可见性及下界条件，只分别应用结束时间。
 func logSourceVisibilityQuery(p *model.LogProjectModel, s LogSection, userID string) *gorm.DB {
-	q := model.GetDB().Model(&model.MessageModel{}).Where("channel_id = ? AND is_deleted = ? AND (is_revoked = ? OR is_revoked IS NULL)", s.Source.ChannelID, false, false)
+	return logSourceVisibilityQueryDB(model.GetDB(), p, s, userID, CanUserReadAllWhispersInChannel(userID, s.Source.ChannelID), false)
+}
+
+// Transaction callers resolve whisper permissions before entering the transaction.
+// includeExcluded only restores ordering metadata; all other visibility filters remain applied.
+func logSourceVisibilityQueryDB(db *gorm.DB, p *model.LogProjectModel, s LogSection, userID string, readAll, includeExcluded bool) *gorm.DB {
+	q := db.Model(&model.MessageModel{}).Where("channel_id = ? AND is_deleted = ? AND (is_revoked = ? OR is_revoked IS NULL)", s.Source.ChannelID, false, false)
 	if s.Source.FromTime != nil {
 		op := ">="
 		if s.Source.FromExclusive {
@@ -85,8 +90,10 @@ func logSourceVisibilityQuery(p *model.LogProjectModel, s LogSection, userID str
 	if len(s.Source.IdentityIDs) > 0 {
 		q = q.Where("sender_identity_id IN ?", s.Source.IdentityIDs)
 	}
-	q = q.Where("NOT EXISTS (SELECT 1 FROM log_message_exclusions e WHERE e.project_id = ? AND e.section_id = ? AND e.message_id = messages.id)", p.ID, s.ID)
-	return ApplyWhisperVisibilityFilter(q, userID, s.Source.ChannelID)
+	if !includeExcluded {
+		q = q.Where("NOT EXISTS (SELECT 1 FROM log_message_exclusions e WHERE e.project_id = ? AND e.section_id = ? AND e.message_id = messages.id)", p.ID, s.ID)
+	}
+	return ApplyWhisperVisibilityFilterWithReadAll(q, userID, readAll)
 }
 
 type LogSourceRangeCheck struct {
@@ -297,66 +304,4 @@ func QueryLogMessages(projectID, sectionID, userID, cursor, targetID string, lim
 		return nil, err
 	}
 	return window, nil
-}
-
-type LogExclusionUpdate struct {
-	ExpectedVersion int64    `json:"expectedVersion"`
-	MessageIDs      []string `json:"messageIds"`
-	Excluded        *bool    `json:"excluded"`
-}
-
-func UpdateLogExclusions(projectID, sectionID, userID string, input LogExclusionUpdate) (int64, error) {
-	p, admin, err := loadLogProjectForDesign(projectID, userID)
-	if err != nil {
-		return 0, err
-	}
-	if !admin {
-		return 0, logError("PERMISSION_DENIED", "仅管理者可以修改排除集合")
-	}
-	if input.ExpectedVersion < 1 || input.ExpectedVersion >= LogMaxVersion || input.Excluded == nil || len(input.MessageIDs) < 1 || len(input.MessageIDs) > 200 {
-		return 0, logError("INVALID_INPUT", "排除参数无效")
-	}
-	if p.DraftVersion != input.ExpectedVersion {
-		return 0, logConflict(p.DraftVersion)
-	}
-	s, _, err := logSection(p, sectionID)
-	if err != nil {
-		return 0, err
-	}
-	seen := map[string]bool{}
-	for _, id := range input.MessageIDs {
-		if id == "" || len(id) > 100 || seen[id] {
-			return 0, logError("INVALID_INPUT", "消息标识无效")
-		}
-		seen[id] = true
-	}
-	var count int64
-	q := ApplyWhisperVisibilityFilter(model.GetDB().Model(&model.MessageModel{}).Where("channel_id = ? AND id IN ?", s.Source.ChannelID, input.MessageIDs), userID, s.Source.ChannelID)
-	if err := q.Count(&count).Error; err != nil {
-		return 0, err
-	}
-	if count != int64(len(input.MessageIDs)) {
-		return 0, logError("NOT_FOUND", "消息不存在")
-	}
-	err = model.GetDB().Transaction(func(tx *gorm.DB) error {
-		r := tx.Model(&model.LogProjectModel{}).Where("id = ? AND enabled = ? AND draft_version = ?", p.ID, true, input.ExpectedVersion).UpdateColumn("draft_version", gorm.Expr("draft_version + 1"))
-		if r.Error != nil {
-			return r.Error
-		}
-		if r.RowsAffected != 1 {
-			return logConflict(p.DraftVersion)
-		}
-		if !*input.Excluded {
-			return tx.Where("project_id = ? AND section_id = ? AND message_id IN ?", p.ID, sectionID, input.MessageIDs).Delete(&model.LogMessageExclusionModel{}).Error
-		}
-		rows := make([]model.LogMessageExclusionModel, 0, len(input.MessageIDs))
-		for _, id := range input.MessageIDs {
-			rows = append(rows, model.LogMessageExclusionModel{ProjectID: p.ID, SectionID: sectionID, MessageID: id})
-		}
-		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&rows).Error
-	})
-	if err != nil {
-		return 0, err
-	}
-	return p.DraftVersion + 1, nil
 }

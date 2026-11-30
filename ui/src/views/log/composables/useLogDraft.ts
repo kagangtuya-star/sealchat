@@ -203,18 +203,20 @@ export const useLogDraft = (projectId: Ref<string>, initial: { draftVersion: num
     return task;
   };
 
-  /** 采纳排序事务已保存的锚点；期间的新正文/样式编辑及新的锚点编辑仍保留为待保存。 */
-  const placeElements = (placements: DraftPlacement[], op: (expectedVersion: number) => Promise<number>, afterCommit?: () => void) => runVersioned(async (expected) => {
+  /** 采纳排序或排除事务已保存的锚点；期间的新编辑仍保留为待保存。 */
+  const placeElements = (placements: DraftPlacement[], op: (expectedVersion: number) => Promise<number | { draftVersion: number; placements?: DraftPlacement[] }>, afterCommit?: () => void) => runVersioned(async (expected) => {
     let finishWrite!: () => void;
     elementWrite = new Promise<void>((resolve) => { finishWrite = resolve; });
     try {
       const baseline = JSON.parse(savedSnapshot) as LogDraft;
-      const nextVersion = await op(expected);
+      const committed = await op(expected);
+      const nextVersion = typeof committed === 'number' ? committed : committed.draftVersion;
+      const changes = typeof committed === 'number' ? placements : committed.placements || placements;
       if (status.value === 'conflict') throw new Error(lastError.value);
       const next = cloneJson(draft.value);
       const savedElements = new Map(baseline.elements.map((e) => [e.id, e]));
       const currentElements = new Map(next.elements.map((e) => [e.id, e]));
-      for (const placement of placements) {
+      for (const placement of changes) {
         const old = savedElements.get(placement.elementId);
         const current = currentElements.get(placement.elementId);
         if (!old) continue;
