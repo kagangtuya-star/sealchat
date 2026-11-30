@@ -135,6 +135,10 @@ const initializeContext = async (epoch: number) => {
 
   const targetWorldId = worldId.value;
   const targetChannelId = channelId.value;
+  const usesChannelContext = !isClueSurface.value;
+  if (usesChannelContext) {
+    chat.setInitialChannelPreference({ worldId: targetWorldId, channelId: targetChannelId });
+  }
   try {
     if (isClueSurface.value) {
       const clue = await worldClue.fetchDetail(targetWorldId, id.value, false);
@@ -152,10 +156,9 @@ const initializeContext = async (epoch: number) => {
     }
     await chat.ensureWorldReady();
     if (epoch !== taskEpoch) return;
-    if (String(chat.currentWorldId || '') !== targetWorldId) {
-      await chat.switchWorld(targetWorldId, { force: true, autoSwitch: false });
-      if (epoch !== taskEpoch) return;
-    }
+    // 即使世界 ID 已从本地恢复，也要先加载频道树；连接就绪时的自动选频道沿用上面的目标偏好。
+    await chat.switchWorld(targetWorldId, { force: true, autoSwitch: false });
+    if (epoch !== taskEpoch) return;
     if (isClueBoardSurface.value) {
       if (String(chat.currentWorldId || '') !== targetWorldId) {
         throw new Error('世界上下文初始化失败');
@@ -182,6 +185,8 @@ const initializeContext = async (epoch: number) => {
       isClueSurface.value ? '资源不可用' : '无法建立运行上下文',
       error?.response?.data?.error || error?.message || (isClueSurface.value ? '线索不可用' : '世界或频道不可用'),
     );
+  } finally {
+    if (usesChannelContext) chat.setInitialChannelPreference(null);
   }
 };
 
