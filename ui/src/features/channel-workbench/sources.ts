@@ -113,7 +113,7 @@ export const resolveWorkbenchSource = (panel: WorkbenchPanel, context: Workbench
 
 export const WORKBENCH_SURFACE_LABELS: Record<string, string> = {
   character: '人物卡',
-  iform: 'IForm',
+  iform: '频道嵌入窗',
   note: '便签',
   clue: '线索',
   'clue-board': '线索画板',

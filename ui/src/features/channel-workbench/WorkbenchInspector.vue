@@ -87,6 +87,7 @@ const changeKind = (value: string) => {
 // 资源目录（只读）：按 surface + 上下文频道加载，过期响应丢弃。
 
 const isCharacter = computed(() => panel.value?.source.type === 'surface' && panel.value.source.surface === 'character')
+const isIForm = computed(() => panel.value?.source.type === 'surface' && panel.value.source.surface === 'iform')
 const characterSource = ref<WorkbenchCharacterSource>('snapshot')
 const characterSourceOptions: SelectOption[] = [
   { label: '频道角色卡快照（只读）', value: 'snapshot' },
@@ -263,7 +264,7 @@ const changeAccent = (value: string | null) => {
         </NAlert>
 
         <template v-if="panel.source.type === 'surface' && panel.source.surface !== 'clue-board'">
-          <NFormItem :label="isCharacter ? (characterSource === 'snapshot' ? '角色卡快照' : '我的人物卡') : '资源'">
+          <NFormItem :label="isCharacter ? (characterSource === 'snapshot' ? '角色卡快照' : '我的人物卡') : isIForm ? '嵌入控件' : '资源'">
             <div class="wb-inspector__row">
               <NSelect
                 :value="panel.source.resourceId || null"
@@ -272,7 +273,7 @@ const changeAccent = (value: string | null) => {
                 filterable
                 tag
                 clearable
-                :placeholder="isCharacter && characterSource === 'snapshot' ? '选择来源频道的角色卡快照' : '选择或输入资源 ID'"
+                :placeholder="isCharacter && characterSource === 'snapshot' ? '选择来源频道的角色卡快照' : isIForm ? '选择频道嵌入控件' : '选择或输入资源 ID'"
                 @update:value="changeResource"
               />
               <NButton quaternary circle size="small" aria-label="刷新资源列表" :loading="resourceLoading" @click="loadResources">
@@ -282,6 +283,9 @@ const changeAccent = (value: string | null) => {
           </NFormItem>
           <p v-if="isCharacter && !resourceLoading && !resourceError && resourceLoadedKey === resourceContextKey && !resourceOptions.length" class="wb-inspector__hint">
             {{ characterSource === 'snapshot' ? '此频道没有可用的角色卡快照，请选择其他来源频道，或由角色拥有者在该频道同步人物卡。' : '此频道没有可用的个人人物卡。' }}
+          </p>
+          <p v-else-if="isIForm && !resourceLoading && !resourceError && resourceLoadedKey === resourceContextKey && !resourceOptions.length" class="wb-inspector__hint">
+            请先在所选频道的“频道嵌入窗”中创建或安装控件，再刷新列表。
           </p>
           <NAlert v-if="resourceError" type="info" :bordered="false" class="wb-inspector__alert">{{ resourceError }}</NAlert>
           <NAlert v-else-if="!panel.source.resourceId" type="warning" :bordered="false" class="wb-inspector__alert">尚未绑定资源，玩家将看到“未绑定”提示。</NAlert>
