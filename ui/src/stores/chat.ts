@@ -5195,6 +5195,10 @@ export const useChatStore = defineStore({
         orderKey?: number;
         identityId?: string | null;
         identityVariantId?: string | null;
+        /** 同一份输入草稿的标识，仅用于关联预览与停止事件。 */
+        draftId?: string;
+        /** 草稿已输入时长（本机单调计时），服务端换算为服务端时间的输入起点。 */
+        draftElapsedMs?: number;
       },
     ) {
       const targetChannelId = channelId || this.curChannel?.id;
@@ -5241,6 +5245,12 @@ export const useChatStore = defineStore({
         }
         if (typeof extra?.orderKey === 'number' && Number.isFinite(extra.orderKey) && extra.orderKey > 0) {
           payload.order_key = extra.orderKey;
+        }
+        if (extra?.draftId) {
+          payload.draft_id = extra.draftId;
+        }
+        if (typeof extra?.draftElapsedMs === 'number' && Number.isFinite(extra.draftElapsedMs) && extra.draftElapsedMs >= 0) {
+          payload.draft_elapsed_ms = Math.floor(extra.draftElapsedMs);
         }
         const debugEnabled =
           typeof window !== 'undefined' &&

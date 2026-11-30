@@ -41,6 +41,8 @@ export interface SystemThemeBinding {
 }
 export type BotBadgeStyle = 'solidBlue' | 'solidTone' | 'outline' | 'dice'
 export type EditingSelfActionsPlacement = 'left' | 'right'
+/** 实时预览位置：standalone 为消息流下方的独立区域，timeline 为按预计发送顺序融入消息流。 */
+export type TypingPreviewPlacement = 'standalone' | 'timeline'
 export type InterjectSwitchRule = 'invert' | 'preserve' | 'forceOoc' | 'forceIc'
 export type ComposerHintsPosition = 'left' | 'center' | 'right'
 export type {
@@ -102,6 +104,7 @@ export interface DisplaySettings {
   avatarSize: number            // 头像大小 (px)
   avatarBorderRadius: number    // 头像圆角 (0-50, 50为圆形)
   showInputPreview: boolean
+  typingPreviewPlacement: TypingPreviewPlacement
   editingSelfActionsPlacement: EditingSelfActionsPlacement
   autoScrollTypingPreview: boolean
   mergeNeighbors: boolean
@@ -390,6 +393,7 @@ const normalizeSystemThemeBinding = (value: unknown): SystemThemeBinding => {
   return { source: 'base', themeId: null }
 }
 const coerceEditingSelfActionsPlacement = (value: unknown): EditingSelfActionsPlacement => (value === 'left' ? 'left' : 'right')
+const coerceTypingPreviewPlacement = (value: unknown): TypingPreviewPlacement => (value === 'timeline' ? 'timeline' : 'standalone')
 const BOT_BADGE_STYLE_VALUES: BotBadgeStyle[] = ['solidBlue', 'solidTone', 'outline', 'dice']
 const BOT_BADGE_STYLE_DEFAULT: BotBadgeStyle = 'solidBlue'
 const coerceBotBadgeStyle = (value: unknown): BotBadgeStyle => (
@@ -601,6 +605,7 @@ export const createDefaultDisplaySettings = (): DisplaySettings => ({
   avatarSize: AVATAR_SIZE_DEFAULT,
   avatarBorderRadius: AVATAR_BORDER_RADIUS_DEFAULT,
   showInputPreview: true,
+  typingPreviewPlacement: 'standalone',
   editingSelfActionsPlacement: 'right',
   autoScrollTypingPreview: false,
   mergeNeighbors: true,
@@ -888,6 +893,7 @@ const parseStoredSettingsInternal = (
         AVATAR_BORDER_RADIUS_MAX,
       ),
       showInputPreview: coerceBoolean(parsed.showInputPreview),
+      typingPreviewPlacement: coerceTypingPreviewPlacement((parsed as any)?.typingPreviewPlacement),
       editingSelfActionsPlacement: coerceEditingSelfActionsPlacement((parsed as any)?.editingSelfActionsPlacement),
       autoScrollTypingPreview: coerceBoolean((parsed as any)?.autoScrollTypingPreview ?? false),
       mergeNeighbors: coerceBoolean(parsed.mergeNeighbors),
@@ -1215,6 +1221,10 @@ const normalizeWith = (base: DisplaySettings, patch?: Partial<DisplaySettings>):
     patch && Object.prototype.hasOwnProperty.call(patch, 'showInputPreview')
       ? coerceBoolean(patch.showInputPreview)
       : base.showInputPreview,
+  typingPreviewPlacement:
+    patch && Object.prototype.hasOwnProperty.call(patch, 'typingPreviewPlacement')
+      ? coerceTypingPreviewPlacement((patch as any).typingPreviewPlacement)
+      : base.typingPreviewPlacement,
   editingSelfActionsPlacement:
     patch && Object.prototype.hasOwnProperty.call(patch, 'editingSelfActionsPlacement')
       ? coerceEditingSelfActionsPlacement((patch as any).editingSelfActionsPlacement)

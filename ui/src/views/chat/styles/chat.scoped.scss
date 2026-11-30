@@ -1255,6 +1255,11 @@
   z-index: 10;
 }
 
+/* 融入消息流的预览行沿用正式消息行布局；不参与浏览器滚动锚点选择，阅读位置由消息流按预览行修正。 */
+.typing-preview-timeline-row {
+  overflow-anchor: none;
+}
+
 .typing-preview-item--dragging .typing-preview-surface {
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.15);
   border-radius: var(--chat-message-radius, 0.85rem);

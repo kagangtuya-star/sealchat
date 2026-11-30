@@ -4577,6 +4577,43 @@ func normalizeIcMode(raw string) string {
 	return "ic"
 }
 
+const (
+	typingDraftIDMaxLength   = 64
+	typingDraftMaxDurationMs = int64(24 * 60 * 60 * 1000)
+)
+
+// normalizeTypingDraftID 只接受短的 URL 安全标识；非法值按旧客户端处理（不关联草稿）。
+func normalizeTypingDraftID(raw string) string {
+	value := strings.TrimSpace(raw)
+	if value == "" || len(value) > typingDraftIDMaxLength {
+		return ""
+	}
+	for _, r := range value {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			continue
+		}
+		return ""
+	}
+	return value
+}
+
+// resolveTypingDraftStartedAt 把客户端声明的草稿时长换算为服务端时间基准的输入起点，
+// 与 message.create 的 typing_duration_ms 使用同一换算方式。同一草稿只换算一次，
+// 避免网络抖动让预览位置来回跳动；未声明时长或时长越界时返回 0（不提供起点）。
+func resolveTypingDraftStartedAt(prevDraftID string, prevStartedAt int64, draftID string, elapsedMs *int64, nowMs int64) int64 {
+	if elapsedMs == nil || *elapsedMs < 0 || *elapsedMs > typingDraftMaxDurationMs {
+		return 0
+	}
+	if draftID != "" && draftID == prevDraftID && prevStartedAt > 0 {
+		return prevStartedAt
+	}
+	startedAt := nowMs - *elapsedMs
+	if startedAt <= 0 {
+		return 1
+	}
+	return startedAt
+}
+
 func apiMessageTyping(ctx *ChatContext, data *struct {
 	ChannelID         string   `json:"channel_id"`
 	State             string   `json:"state"`
@@ -4590,6 +4627,8 @@ func apiMessageTyping(ctx *ChatContext, data *struct {
 	ICModeSnake       string   `json:"ic_mode"`
 	ICModeCamel       string   `json:"icMode"`
 	OrderKey          *float64 `json:"order_key"`
+	DraftID           string   `json:"draft_id"`
+	DraftElapsedMs    *int64   `json:"draft_elapsed_ms"`
 }) (any, error) {
 	channelId := data.ChannelID
 	var privateOtherUser string
@@ -4638,7 +4677,15 @@ func apiMessageTyping(ctx *ChatContext, data *struct {
 	if data.OrderKey != nil && *data.OrderKey > 0 {
 		broadcastOrderKey = *data.OrderKey
 	}
+	draftID := normalizeTypingDraftID(data.DraftID)
 	if isActive {
+		draftStartedAt := resolveTypingDraftStartedAt(
+			ctx.ConnInfo.TypingDraftID,
+			ctx.ConnInfo.TypingStartedAt,
+			draftID,
+			data.DraftElapsedMs,
+			now,
+		)
 		if ctx.ConnInfo.TypingEnabled &&
 			ctx.ConnInfo.TypingState == state &&
 			now-ctx.ConnInfo.TypingUpdatedAt < typingThrottleGap &&
@@ -4647,6 +4694,8 @@ func apiMessageTyping(ctx *ChatContext, data *struct {
 			ctx.ConnInfo.TypingIcMode == typingTone &&
 			ctx.ConnInfo.TypingIdentityID == data.IdentityID &&
 			ctx.ConnInfo.TypingIdentityVariantID == data.IdentityVariantID &&
+			ctx.ConnInfo.TypingDraftID == draftID &&
+			ctx.ConnInfo.TypingStartedAt == draftStartedAt &&
 			(broadcastOrderKey == 0 || ctx.ConnInfo.TypingOrderKey == broadcastOrderKey) {
 			return &struct {
 				Success bool `json:"success"`
@@ -4660,10 +4709,16 @@ func apiMessageTyping(ctx *ChatContext, data *struct {
 		ctx.ConnInfo.TypingIcMode = typingTone
 		ctx.ConnInfo.TypingIdentityID = data.IdentityID
 		ctx.ConnInfo.TypingIdentityVariantID = data.IdentityVariantID
+		ctx.ConnInfo.TypingDraftID = draftID
+		ctx.ConnInfo.TypingStartedAt = draftStartedAt
 		if broadcastOrderKey > 0 {
 			ctx.ConnInfo.TypingOrderKey = broadcastOrderKey
 		}
 	} else {
+		// 停止事件携带被结束的草稿，接收端据此忽略迟到的旧草稿，不误删新草稿。
+		if draftID == "" {
+			draftID = ctx.ConnInfo.TypingDraftID
+		}
 		ctx.ConnInfo.TypingEnabled = false
 		ctx.ConnInfo.TypingState = protocol.TypingStateSilent
 		ctx.ConnInfo.TypingContent = ""
@@ -4673,6 +4728,8 @@ func apiMessageTyping(ctx *ChatContext, data *struct {
 		ctx.ConnInfo.TypingIdentityID = ""
 		ctx.ConnInfo.TypingIdentityVariantID = ""
 		ctx.ConnInfo.TypingOrderKey = 0
+		ctx.ConnInfo.TypingDraftID = ""
+		ctx.ConnInfo.TypingStartedAt = 0
 	}
 
 	channel, _ := model.ChannelGet(channelId)
@@ -4728,6 +4785,10 @@ func apiMessageTyping(ctx *ChatContext, data *struct {
 	}
 	if broadcastOrderKey > 0 {
 		event.Typing.OrderKey = broadcastOrderKey
+	}
+	event.Typing.DraftID = draftID
+	if isActive && ctx.ConnInfo.TypingStartedAt > 0 {
+		event.Typing.StartedAt = ctx.ConnInfo.TypingStartedAt
 	}
 	if data.IdentityID != "" {
 		identity, _ := model.ChannelIdentityGetByID(data.IdentityID)

@@ -658,6 +658,10 @@ type TypingPreview struct {
 	ICMode       string      `json:"icMode,omitempty"`
 	Tone         string      `json:"tone,omitempty"`
 	OrderKey     float64     `json:"orderKey,omitempty"`
+	// DraftID 只关联同一份输入草稿的预览与停止事件，不入库、不替代消息 client_id。
+	DraftID string `json:"draftId,omitempty"`
+	// StartedAt 为服务端时间基准下的草稿输入起点（毫秒），仅在客户端声明草稿时长时提供。
+	StartedAt int64 `json:"startedAt,omitempty"`
 }
 
 type GatewayPayloadStructure struct {

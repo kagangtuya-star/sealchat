@@ -128,6 +128,10 @@ const composerHintsPositionOptions: Array<{ label: string; value: DisplaySetting
   { label: '中', value: 'center' },
   { label: '右', value: 'right' },
 ]
+const typingPreviewPlacementOptions: Array<{ label: string; value: DisplaySettings['typingPreviewPlacement'] }> = [
+  { label: '独立区域', value: 'standalone' },
+  { label: '融入消息流', value: 'timeline' },
+]
 const editingSelfActionsPlacementOptions: Array<{ label: string; value: DisplaySettings['editingSelfActionsPlacement'] }> = [
   { label: '左置', value: 'left' },
   { label: '右置', value: 'right' },
@@ -918,6 +922,30 @@ const themeManagerMetaLabel = computed(() => `平台主题 ${display.platformThe
           <template #checked>预览开启</template>
           <template #unchecked>预览关闭</template>
         </n-switch>
+      </section>
+
+      <section v-if="activeSettingsCategory === 'input'" class="display-settings__section">
+        <header>
+          <div>
+            <p class="section-title">实时预览位置</p>
+            <p class="section-desc">独立区域显示在消息流下方；融入消息流时，自己和他人的输入预览按预计发送后的顺序与已发送消息交错显示。只影响本机显示，不改变广播与消息排序</p>
+          </div>
+        </header>
+        <div class="setting-mode-grid editing-actions-placement-grid">
+          <n-button
+            v-for="option in typingPreviewPlacementOptions"
+            :key="option.value"
+            size="small"
+            block
+            class="setting-mode-button"
+            :type="draft.typingPreviewPlacement === option.value ? 'primary' : 'default'"
+            :secondary="draft.typingPreviewPlacement !== option.value"
+            :aria-pressed="draft.typingPreviewPlacement === option.value"
+            @click="draft.typingPreviewPlacement = option.value"
+          >
+            <span class="setting-mode-button__label">{{ option.label }}</span>
+          </n-button>
+        </div>
       </section>
 
       <section v-if="activeSettingsCategory === 'input'" class="display-settings__section">

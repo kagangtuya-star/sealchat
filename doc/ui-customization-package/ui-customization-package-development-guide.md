@@ -220,6 +220,7 @@ SealChat 仍保留 `data-display-palette`、`data-display-layout` 和 `data-cust
 | `channel-list` | 频道列表。 |
 | `message-list` | 消息列表。 |
 | `message` | 单条消息行，包括置顶消息行。 |
+| `typing-preview` | 单条实时输入预览行（草稿，不是正式消息，不带 `data-message-id`）。`data-sc-typing-preview-placement` 为 `standalone`（消息流下方的独立区域）或 `timeline`（融入消息流）；融合行另带 `data-sc-typing-preview-self`（`true`/`false`）、`data-sc-typing-preview-state`（`content`/`indicator`）和 `data-sc-tone`。行内部件用 `data-sc-typing-preview-part`：`name`、`status`（“正在输入…”）、`content`、`body`、`truncated`。消息列表 `message-list` 也带 `data-sc-typing-preview-placement` 表示当前模式。 |
 | `composer` | 聊天输入区域。 |
 | `world-console` | 新版世界控制台。 |
 | `admin-settings` | 平台管理浮层。 |
@@ -258,6 +259,8 @@ SealChat 仍保留 `data-display-palette`、`data-display-layout` 和 `data-cust
   background: var(--sc-bg-surface);
 }
 ~~~
+
+实时预览融入消息流后，预览行与正式消息行交错出现，不再都位于 `.typing-preview-viewport` 末尾容器中。依赖“全部预览在末尾容器内”的结构选择器（如 `.typing-preview-viewport > .typing-preview-item`、`[data-sc-ui='message']:last-child + ...`）在融合模式下不再匹配。迁移时改用 `[data-sc-ui='typing-preview']`，需要区分两种模式时再加 `[data-sc-typing-preview-placement='timeline']` 或 `'standalone'`；草稿状态样式改用 `[data-sc-typing-preview-part='status']`。融合行沿用正式消息的 `.chat-item` 布局与 `--chat-*` 排版变量，并复用 `--chat-preview-dot` 作为草稿描边色。
 
 不要把第三方包建立在 `.n-card > .n-card__content > ...` 这类层级上。Naive UI 内部结构不是稳定 API。
 

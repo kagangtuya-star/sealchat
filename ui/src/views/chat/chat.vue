@@ -6,6 +6,7 @@ import TTSQuickControl from '@/features/tts/TTSQuickControl.vue'
 import { speechAPI } from '@/features/tts/api'
 import type { RoleSpeechConfig } from '@/features/tts/types'
 import ChatItem from './components/chat-item.vue';
+import TypingPreviewRow from './components/TypingPreviewRow.vue';
 import MultiSelectFloatingBar from './components/MultiSelectFloatingBar.vue';
 import MessageForwardDialog from './components/MessageForwardDialog.vue';
 import { VirtualList } from 'vue-tiny-virtual-list';
@@ -289,6 +290,17 @@ import { useMentionSuggestions } from './composables/useMentionSuggestions';
 import { useChatAIPolish } from './composables/useChatAIPolish';
 import { useMessageSelection } from './composables/useMessageSelection';
 import { useTypingPreview, type EditingPreviewInfo, type TypingPreviewItem } from './composables/useTypingPreview';
+import { useTypingTimelineScroll } from './composables/useTypingTimelineScroll';
+import {
+  areTypingPreviewPlacementsEqual,
+  buildTypingPreviewTimeline,
+  isTypingPreviewContentTruncated,
+  isTypingPreviewTimelineItem,
+  isTypingPreviewVisibleInTimeline,
+  resolveRemoteTypingTimelineAnchor,
+  resolveSelfTypingTimelineAnchor,
+  type TypingPreviewTimelinePlacement,
+} from './typingPreviewTimeline';
 import { normalizeAvatarTextStyle } from '@/utils/channelIdentityAvatar';
 import { useChatEmoji } from './composables/useChatEmoji';
 import {
@@ -10431,11 +10443,13 @@ const {
   resetTypingPreview,
   resetDraftOrderContext,
   removeTypingPreview,
+  clearTypingPreviewAfterMessageCreated,
   removeSelfTypingPreview,
   upsertTypingPreview,
   syncSelfTypingPreview,
   editingPreviewActive,
   inputPreviewEnabled,
+  typingPreviewTimelineMode,
   toggleTypingPreview,
   activeIdentityForPreview,
   activeIdentityVariantShortcutContext,
@@ -10465,6 +10479,7 @@ const {
   isContentMeaningful: (mode, content) => isContentMeaningful(mode, content),
   isNearBottom: () => isNearBottom(),
   scrollToBottom: () => scrollToBottom(),
+  resolveDraftTimelineStartMs: () => resolveSelfDraftTimelineStartMs(),
 });
 
 // 输入预览只套用名字样式与气泡底面（不渲染图层），让对方提前看到同一份装扮的大致观感。
@@ -10496,6 +10511,119 @@ const getTypingPreviewBubbleSkinStyle = (preview: { userId: string; indicatorOnl
   if (!render || render.layout !== 'bubble' || preview.indicatorOnly) return undefined;
   return render.contentStyle;
 };
+
+// 实时预览融入消息流：只在展示层把预览插入正式消息之间，正式 rows、分页游标、多选、
+// 导出、未读与 TTS 仍只看 visibleRowEntries / rows。历史窗口与搜索定位期间不混入草稿。
+const typingTimelineLive = computed(() => (
+  typingPreviewTimelineMode.value
+  && !historyLocked.value
+  && !(searchBrowseSession.active && searchBrowseSession.channelId === (chat.curChannel?.id || ''))
+));
+const typingTimelinePreviewItems = computed(() => {
+  const filters = { ...chat.filterState, ...roleFilterState.value };
+  return typingPreviewItems.value.filter((preview) => isTypingPreviewVisibleInTimeline(preview, filters));
+});
+const typingPreviewTimelineKey = (preview: TypingPreviewItem) => `${preview.userId || ''}-${preview.mode}`;
+const resolveSelfDraftTimelineStartMs = (): number | null => {
+  // 与 resolveSendDisplayOrder 一致：只有按输入起点排序、且没有手动调序或指定位置插话时才声明起点。
+  if (activeMessageInsertTarget.value || selfPreviewOrderModified.value) {
+    return null;
+  }
+  if (resolveConfiguredMessageSortBasis() !== 'typing_start') {
+    return null;
+  }
+  const startedAt = Number(draftStartedAtMs.value);
+  return Number.isFinite(startedAt) && startedAt > 0 ? startedAt : null;
+};
+const EMPTY_TYPING_TIMELINE_PLACEMENTS: TypingPreviewTimelinePlacement[] = [];
+// 预览内容变化不改变落位时复用上一份结果，避免每次输入重排整个消息流。
+const typingTimelinePlacements = computed<TypingPreviewTimelinePlacement[]>((previous) => {
+  if (!typingTimelineLive.value || !typingTimelinePreviewItems.value.length) {
+    return EMPTY_TYPING_TIMELINE_PLACEMENTS;
+  }
+  const sortBasis = resolveConfiguredMessageSortBasis();
+  const selfId = selfPreviewUserId.value;
+  const selfStartedAt = resolveSelfDraftTimelineStartMs();
+  const offset = Number(chat.serverTimeOffsetMs);
+  const selfStartedAtServerMs = selfStartedAt !== null
+    ? Math.floor(selfStartedAt - (Number.isFinite(offset) ? offset : 0))
+    : null;
+  const next = typingTimelinePreviewItems.value.map((preview) => ({
+    key: typingPreviewTimelineKey(preview),
+    rank: preview.orderKey,
+    anchor: preview.userId === selfId
+      ? resolveSelfTypingTimelineAnchor({
+        insertTargetMessageId: activeMessageInsertTarget.value?.messageId,
+        manualOrder: selfPreviewOrderModified.value,
+        sortBasis,
+        startedAtServerMs: selfStartedAtServerMs,
+      })
+      : resolveRemoteTypingTimelineAnchor({ sortBasis, startedAt: preview.startedAt }),
+  }));
+  return previous && areTypingPreviewPlacementsEqual(previous, next) ? previous : next;
+});
+const typingTimelineHasPreview = computed(() => typingTimelinePlacements.value.length > 0);
+const typingPreviewTimelineMap = computed(() => {
+  const map: Record<string, TypingPreviewItem> = {};
+  typingTimelinePreviewItems.value.forEach((preview) => {
+    map[typingPreviewTimelineKey(preview)] = preview;
+  });
+  return map;
+});
+const resolveTypingTimelinePreviewList = (key: string): TypingPreviewItem[] => {
+  const preview = typingPreviewTimelineMap.value[key];
+  return preview ? [preview] : [];
+};
+const messageTimelineEntries = computed(() => buildTypingPreviewTimeline(
+  visibleRowEntries.value,
+  typingTimelinePlacements.value,
+  (entry) => getMessageDisplayOrderValue(entry.message),
+  (entry) => String(entry.message?.id || ''),
+));
+const typingTimelineLayoutSignature = computed(() => {
+  if (!typingTimelineHasPreview.value) {
+    return '';
+  }
+  const list = messageTimelineEntries.value;
+  const parts: string[] = [];
+  let followingMessageKey = '';
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const entry = list[index];
+    if (isTypingPreviewTimelineItem(entry)) {
+      // 相邻预览增删不能把未换位的自己也算作变化；位置始终相对下一条正式消息。
+      parts.push(`${entry.previewKey}@${followingMessageKey}`);
+    } else {
+      followingMessageKey = entry.entryKey;
+    }
+  }
+  return parts.reverse().join('|');
+});
+const isTypingTimelinePreviewSelf = (preview: TypingPreviewItem) => preview.userId === selfPreviewUserId.value;
+const isTypingTimelinePreviewTruncated = (preview: TypingPreviewItem) => (
+  !isTypingTimelinePreviewSelf(preview)
+  && isTypingPreviewContentTruncated(preview.content, isTipTapJson(preview.content))
+);
+const typingTimelineRowClass = (preview: TypingPreviewItem) => ({
+  'message-row': true,
+  'typing-preview-timeline-row': true,
+  'message-row--self': isTypingTimelinePreviewSelf(preview),
+  [`message-row--tone-${preview.tone}`]: true,
+});
+const typingTimelineSurfaceClass = (preview: TypingPreviewItem) => [
+  'message-row__surface',
+  `message-row__surface--tone-${preview.tone}`,
+];
+const { registerTypingTimelineRow } = useTypingTimelineScroll({
+  containerRef: messagesListRef,
+  enabled: typingTimelineLive,
+  layoutSignature: typingTimelineLayoutSignature,
+  shouldFollowBottom: (changedKeys) => {
+    if (display.settings.autoScrollTypingPreview === true && changedKeys.has(`${selfPreviewUserId.value}-typing`)) {
+      return true;
+    }
+    return !inHistoryMode.value && !historyLocked.value;
+  },
+});
 
 const stripDiceChipMarkup = (html: string) => {
   if (!html || !html.includes('dice-chip')) {
@@ -13702,6 +13830,22 @@ const isChannelDefaultDiceCommandResponse = (messageData: unknown): messageData 
   && String((messageData as Record<string, unknown>).id || '').startsWith('channel-default-dice-command:')
 );
 
+// 输入框在发送时已清空；回执到达前用户若已开始输入下一条，保留新草稿（连同其预览与输入起点），
+// 只移除不再被引用的本条图片，避免第一条回执清除第二条草稿。
+const clearComposerAfterSendAck = () => {
+  if (isContentMeaningful(inputMode.value, textToSend.value)) {
+    if (inputMode.value === 'plain') {
+      syncInlineMarkersWithText(textToSend.value);
+    }
+    return;
+  }
+  resetInlineImages();
+  pendingInlineSelection = null;
+  textToSend.value = '';
+  syncSessionDraftSnapshot();
+  clearInputModeCache();
+};
+
 const performSend = async (options?: {
   identityIdOverride?: string
   identityVariantIdOverride?: string
@@ -14054,11 +14198,7 @@ const performSend = async (options?: {
       if (index !== -1) {
         rows.value.splice(index, 1);
       }
-      resetInlineImages();
-      pendingInlineSelection = null;
-      textToSend.value = '';
-      syncSessionDraftSnapshot();
-      clearInputModeCache();
+      clearComposerAfterSendAck();
       ensureInputFocus();
       message.success(`默认骰已设为 ${String(newMsg.content || '')}`);
       sendOutcome = { ok: true, messageId: String(newMsg.id) };
@@ -14141,12 +14281,7 @@ const performSend = async (options?: {
         }
       }
     }
-    resetInlineImages();
-    pendingInlineSelection = null;
-
-    textToSend.value = '';
-    syncSessionDraftSnapshot();
-    clearInputModeCache();
+    clearComposerAfterSendAck();
     const shouldDeferInputFocusToInterjectFlow = Boolean(interjectSession.value);
     if (!shouldDeferInputFocusToInterjectFlow) {
       ensureInputFocus();
@@ -14495,6 +14630,9 @@ watch(() => chat.whisperTargets.map((target) => target.id).join(','), (targetIds
   }
   stopTypingPreviewNow();
   emitTypingPreview();
+  if (typingPreviewTimelineMode.value) {
+    syncSelfTypingPreview();
+  }
 });
 
 watch(() => identityForm.color, (value) => {
@@ -14943,7 +15081,7 @@ const handleMessageCreated = (e?: Event) => {
         recordDetachedRealtimeMessage(matchedPending);
       }
       notifyNewMessageHighlight(matchedPending);
-      removeTypingPreview(incoming.user?.id);
+      clearTypingPreviewAfterMessageCreated(incoming.user?.id);
       removeTypingPreview(incoming.user?.id, 'editing');
       if (shouldInsert && shouldAutoScrollForSelfMessage(matchedPending)) {
         toBottom();
@@ -15010,7 +15148,7 @@ const handleMessageCreated = (e?: Event) => {
   if (!shouldInsertCreatedMessageIntoWindow(incoming)) {
     recordDetachedRealtimeMessage(incoming);
     notifyNewMessageHighlight(incoming);
-    removeTypingPreview(incoming.user?.id);
+    clearTypingPreviewAfterMessageCreated(incoming.user?.id);
     removeTypingPreview(incoming.user?.id, 'editing');
     return;
   }
@@ -15018,7 +15156,7 @@ const handleMessageCreated = (e?: Event) => {
   if (!isSelf) {
     notifyNewMessageHighlight(incoming);
   }
-  removeTypingPreview(incoming.user?.id);
+  clearTypingPreviewAfterMessageCreated(incoming.user?.id);
   removeTypingPreview(incoming.user?.id, 'editing');
   if (isSelf) {
     if (shouldAutoScrollForSelfMessage(incoming)) {
@@ -17548,15 +17686,90 @@ onBeforeUnmount(() => {
       class="chat overflow-y-auto h-full px-4 pt-6"
       data-sc-ui="message-list"
       :class="[`chat--layout-${display.layout}`, `chat--palette-${display.palette}`, { 'chat--no-avatar': !display.showAvatar, 'chat--show-drag-indicator': display.settings.showDragIndicator, 'chat--has-background': !!channelBackgroundStyle, 'chat--background-tone-enabled': display.settings.backgroundMessageToneEnabled }]"
-      v-show="rows.length > 0 || messageWindow.loadingLatest"
+      :data-sc-typing-preview-placement="typingPreviewTimelineMode ? 'timeline' : 'standalone'"
+      v-show="rows.length > 0 || messageWindow.loadingLatest || typingTimelineHasPreview"
       @scroll="onScroll"
       @dragover="handleGalleryDragOver" @drop="handleGalleryDrop"
       ref="messagesListRef">
       <!-- <VirtualList itemKey="id" :list="rows" :minSize="50" ref="virtualListRef" @scroll="onScroll"
               @toBottom="reachBottom" @toTop="reachTop"> -->
       <div ref="topSentinelRef" class="message-sentinel message-sentinel--top"></div>
-      <template v-for="(entry, index) in visibleRowEntries" :key="`${listRevision}-${entry.entryKey}`">
+      <template
+        v-for="entry in messageTimelineEntries"
+        :key="isTypingPreviewTimelineItem(entry) ? entry.entryKey : `${listRevision}-${entry.entryKey}`"
+      >
+        <template v-if="isTypingPreviewTimelineItem(entry)">
+          <div
+            v-for="preview in resolveTypingTimelinePreviewList(entry.previewKey)"
+            :key="entry.entryKey"
+            :class="typingTimelineRowClass(preview)"
+            data-sc-ui="typing-preview"
+            data-sc-typing-preview-placement="timeline"
+            :data-sc-typing-preview-self="isTypingTimelinePreviewSelf(preview) ? 'true' : 'false'"
+            :data-sc-typing-preview-state="preview.indicatorOnly ? 'indicator' : 'content'"
+            :data-sc-tone="preview.tone"
+            data-ui-text-replace-ignore
+            :ref="el => registerTypingTimelineRow(el as HTMLElement | null, entry.previewKey)"
+          >
+            <div :class="typingTimelineSurfaceClass(preview)" :data-tone="preview.tone">
+              <template v-if="compactInlineGridLayout">
+                <div class="message-row__grid">
+                  <div class="message-row__grid-handle">
+                    <div class="message-row__handle message-row__handle--placeholder" aria-hidden="true">
+                      <span class="message-row__dot" v-for="n in 3" :key="n"></span>
+                    </div>
+                  </div>
+                  <div class="message-row__grid-name">
+                    <div class="message-row__name-wrap">
+                      <span
+                        class="message-row__name"
+                        :style="getTypingPreviewNameStyle(preview)"
+                        data-sc-typing-preview-part="name"
+                      >{{ preview.displayName }}</span>
+                    </div>
+                  </div>
+                  <div class="message-row__grid-colon">
+                    <span class="message-row__colon">：</span>
+                  </div>
+                  <div class="message-row__grid-content">
+                    <TypingPreviewRow
+                      :preview="preview"
+                      :chat-skin="preview.chatSkin"
+                      :html="preview.indicatorOnly ? '' : renderPreviewContent(preview.content)"
+                      :layout="display.layout"
+                      :palette="display.palette"
+                      :skin-enabled="display.settings.chatSkinEnabled"
+                      :is-self="isTypingTimelinePreviewSelf(preview)"
+                      :show-avatar="false"
+                      :hide-avatar="false"
+                      :body-only="true"
+                      :truncated="isTypingTimelinePreviewTruncated(preview)"
+                    />
+                  </div>
+                </div>
+              </template>
+              <template v-else>
+                <div class="message-row__handle message-row__handle--placeholder" aria-hidden="true">
+                  <span class="message-row__dot" v-for="n in 3" :key="n"></span>
+                </div>
+                <TypingPreviewRow
+                  :preview="preview"
+                  :chat-skin="preview.chatSkin"
+                  :html="preview.indicatorOnly ? '' : renderPreviewContent(preview.content)"
+                  :layout="display.layout"
+                  :palette="display.palette"
+                  :skin-enabled="display.settings.chatSkinEnabled"
+                  :is-self="isTypingTimelinePreviewSelf(preview)"
+                  :show-avatar="getTypingPreviewAvatarRenderState(preview).showAvatar"
+                  :hide-avatar="getTypingPreviewAvatarRenderState(preview).hideAvatar"
+                  :truncated="isTypingTimelinePreviewTruncated(preview)"
+                />
+              </template>
+            </div>
+          </div>
+        </template>
         <div
+          v-else
           :class="rowClass(entry.message)"
           :data-message-id="entry.message.id"
           data-sc-ui="message"
@@ -17722,11 +17935,13 @@ onBeforeUnmount(() => {
         </div>
       </template>
 
-      <div class="typing-preview-viewport" v-if="typingPreviewItems.length" ref="typingPreviewViewportRef">
+      <div class="typing-preview-viewport" v-if="typingPreviewItems.length && !typingPreviewTimelineMode" ref="typingPreviewViewportRef">
         <div
           v-for="preview in typingPreviewItems"
           :key="`${preview.userId}-typing`"
           :class="typingPreviewItemClass(preview)"
+          data-sc-ui="typing-preview"
+          data-sc-typing-preview-placement="standalone"
           :ref="el => registerTypingPreviewRow(el as HTMLElement | null, preview)"
         >
           <div :class="typingPreviewSurfaceClass(preview)" :data-tone="preview.tone">
@@ -17853,7 +18068,7 @@ onBeforeUnmount(() => {
             </VirtualList> -->
     </div>
     <div
-      v-if="rows.length === 0 && (!display.settings.showPinnedMessages || pinnedRows.length === 0) && !messageWindow.loadingLatest"
+      v-if="rows.length === 0 && (!display.settings.showPinnedMessages || pinnedRows.length === 0) && !messageWindow.loadingLatest && !typingTimelineHasPreview"
       class="flex h-full items-center text-2xl justify-center text-gray-400"
     >说点什么吧</div>
 

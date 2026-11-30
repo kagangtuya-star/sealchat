@@ -513,6 +513,8 @@ type ConnInfo struct {
 	TypingIdentityID             string
 	TypingIdentityVariantID      string
 	TypingOrderKey               float64
+	TypingDraftID                string
+	TypingStartedAt              int64
 	Focused                      bool
 	MobileBrowser                bool
 	SuppressExternalNotification bool
@@ -1995,6 +1997,7 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int) {
 						State:   protocol.TypingStateSilent,
 						Enabled: false,
 						Content: "",
+						DraftID: curConnInfo.TypingDraftID,
 					},
 				}
 				tone := curConnInfo.TypingIcMode
@@ -2018,6 +2021,8 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int) {
 			curConnInfo.TypingIdentityID = ""
 			curConnInfo.TypingIdentityVariantID = ""
 			curConnInfo.TypingOrderKey = 0
+			curConnInfo.TypingDraftID = ""
+			curConnInfo.TypingStartedAt = 0
 		}
 
 		// 连接断开时删除该 conn 在所有用户映射中的残留，避免历史脏数据泄漏。
