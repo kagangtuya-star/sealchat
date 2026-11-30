@@ -951,6 +951,19 @@ const themeManagerMetaLabel = computed(() => `平台主题 ${display.platformThe
       <section v-if="activeSettingsCategory === 'input'" class="display-settings__section">
         <header>
           <div>
+            <p class="section-title">PDF 复制粘贴优化</p>
+            <p class="section-desc">粘贴普通文本时按中文模式去除空格与换行，并将全角字母、数字转为半角；英文单词间空格和段落换行也会被移除。命令、代码及消息标记保持原样</p>
+          </div>
+        </header>
+        <n-switch v-model:value="draft.pdfPasteOptimizationEnabled">
+          <template #checked>已开启</template>
+          <template #unchecked>已关闭</template>
+        </n-switch>
+      </section>
+
+      <section v-if="activeSettingsCategory === 'input'" class="display-settings__section">
+        <header>
+          <div>
             <p class="section-title">左滑引用消息</p>
             <p class="section-desc">移动端向左拉动消息，右侧圆环填满即引用，无需长按或松手，保留已有草稿</p>
           </div>

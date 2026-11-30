@@ -105,6 +105,7 @@ export interface DisplaySettings {
   avatarBorderRadius: number    // 头像圆角 (0-50, 50为圆形)
   showInputPreview: boolean
   typingPreviewPlacement: TypingPreviewPlacement
+  pdfPasteOptimizationEnabled: boolean
   editingSelfActionsPlacement: EditingSelfActionsPlacement
   autoScrollTypingPreview: boolean
   mergeNeighbors: boolean
@@ -606,6 +607,7 @@ export const createDefaultDisplaySettings = (): DisplaySettings => ({
   avatarBorderRadius: AVATAR_BORDER_RADIUS_DEFAULT,
   showInputPreview: true,
   typingPreviewPlacement: 'standalone',
+  pdfPasteOptimizationEnabled: false,
   editingSelfActionsPlacement: 'right',
   autoScrollTypingPreview: false,
   mergeNeighbors: true,
@@ -894,6 +896,7 @@ const parseStoredSettingsInternal = (
       ),
       showInputPreview: coerceBoolean(parsed.showInputPreview),
       typingPreviewPlacement: coerceTypingPreviewPlacement((parsed as any)?.typingPreviewPlacement),
+      pdfPasteOptimizationEnabled: (parsed as any)?.pdfPasteOptimizationEnabled === true,
       editingSelfActionsPlacement: coerceEditingSelfActionsPlacement((parsed as any)?.editingSelfActionsPlacement),
       autoScrollTypingPreview: coerceBoolean((parsed as any)?.autoScrollTypingPreview ?? false),
       mergeNeighbors: coerceBoolean(parsed.mergeNeighbors),
@@ -1225,6 +1228,10 @@ const normalizeWith = (base: DisplaySettings, patch?: Partial<DisplaySettings>):
     patch && Object.prototype.hasOwnProperty.call(patch, 'typingPreviewPlacement')
       ? coerceTypingPreviewPlacement((patch as any).typingPreviewPlacement)
       : base.typingPreviewPlacement,
+  pdfPasteOptimizationEnabled:
+    patch && Object.prototype.hasOwnProperty.call(patch, 'pdfPasteOptimizationEnabled')
+      ? patch.pdfPasteOptimizationEnabled === true
+      : base.pdfPasteOptimizationEnabled,
   editingSelfActionsPlacement:
     patch && Object.prototype.hasOwnProperty.call(patch, 'editingSelfActionsPlacement')
       ? coerceEditingSelfActionsPlacement((patch as any).editingSelfActionsPlacement)
