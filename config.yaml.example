@@ -131,6 +131,7 @@
 
   export:
     storageDir: ./data/exports
+    retentionDays: 30           # 本地消息/LOG 导出结果保留天数，<= 0 关闭自动清理
     downloadBandwidthKBps: 0     # 0 表示不限速
     downloadBurstKB: 0           # 0 表示使用与带宽相同的突发窗口
     htmlPageSizeDefault: 100

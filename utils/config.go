@@ -544,6 +544,7 @@ type StatusPageConfig struct {
 
 type ExportConfig struct {
 	StorageDir            string          `json:"storageDir" yaml:"storageDir"`
+	RetentionDays         int             `json:"retentionDays" yaml:"retentionDays"` // 本地导出结果保留天数，<= 0 关闭自动清理
 	DownloadBandwidthKBps int             `json:"downloadBandwidthKBps" yaml:"downloadBandwidthKBps"`
 	DownloadBurstKB       int             `json:"downloadBurstKB" yaml:"downloadBurstKB"`
 	HTMLPageSizeDefault   int             `json:"htmlPageSizeDefault" yaml:"htmlPageSizeDefault"`
@@ -662,6 +663,7 @@ func ReadConfig() *AppConfig {
 		},
 		Export: ExportConfig{
 			StorageDir:            defaultExportStorageDir,
+			RetentionDays:         30,
 			DownloadBandwidthKBps: 0,
 			DownloadBurstKB:       0,
 			HTMLPageSizeDefault:   defaultExportHTMLPageSize,
@@ -2141,6 +2143,7 @@ func WriteConfigChecked(config *AppConfig) error {
 		_ = candidateK.Set("sqlite.autoVacuumEnabled", config.SQLite.AutoVacuumEnabled)
 		_ = candidateK.Set("sqlite.autoVacuumIntervalHours", config.SQLite.AutoVacuumIntervalHours)
 		_ = candidateK.Set("export.storageDir", config.Export.StorageDir)
+		_ = candidateK.Set("export.retentionDays", config.Export.RetentionDays)
 		_ = candidateK.Set("export.downloadBandwidthKBps", config.Export.DownloadBandwidthKBps)
 		_ = candidateK.Set("export.downloadBurstKB", config.Export.DownloadBurstKB)
 		_ = candidateK.Set("export.htmlPageSizeDefault", config.Export.HTMLPageSizeDefault)

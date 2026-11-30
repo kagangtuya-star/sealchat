@@ -281,6 +281,7 @@ func main() {
 	exportWorkerMu.Lock()
 	exportWorkerDone = service.StartMessageExportWorker(ctx, service.MessageExportWorkerConfig{
 		StorageDir:          config.Export.StorageDir,
+		RetentionDays:       config.Export.RetentionDays,
 		HTMLPageSizeDefault: config.Export.HTMLPageSizeDefault,
 		HTMLPageSizeMax:     config.Export.HTMLPageSizeMax,
 		HTMLMaxConcurrency:  config.Export.HTMLMaxConcurrency,

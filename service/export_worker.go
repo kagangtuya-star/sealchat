@@ -19,6 +19,7 @@ import (
 
 type MessageExportWorkerConfig struct {
 	StorageDir          string
+	RetentionDays       int
 	HTMLPageSizeDefault int
 	HTMLPageSizeMax     int
 	HTMLMaxConcurrency  int
@@ -31,7 +32,7 @@ var (
 )
 
 // StartMessageExportWorker 启动后台导出任务处理协程。
-// 返回通道在 worker 及其 PDF 任务完成清理后关闭，供 shutdown 等待。
+// 返回通道在 worker、历史结果清理及其 PDF 任务退出后关闭，供 shutdown 等待。
 func StartMessageExportWorker(ctx context.Context, cfg MessageExportWorkerConfig) <-chan struct{} {
 	if cfg.StorageDir == "" {
 		cfg.StorageDir = "./data/exports"
@@ -62,6 +63,17 @@ func StartMessageExportWorker(ctx context.Context, cfg MessageExportWorkerConfig
 }
 
 func runMessageExportWorker(ctx context.Context, cfg MessageExportWorkerConfig) {
+	cleanupCtx, stopCleanup := context.WithCancel(ctx)
+	cleanupDone := make(chan struct{})
+	go func() {
+		defer close(cleanupDone)
+		runMessageExportCleanup(cleanupCtx, cfg.RetentionDays)
+	}()
+	defer func() {
+		stopCleanup()
+		<-cleanupDone
+	}()
+
 	var pdfJobs sync.WaitGroup
 	defer pdfJobs.Wait()
 	ticker := time.NewTicker(2 * time.Second)
