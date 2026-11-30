@@ -258,9 +258,6 @@ func validateChannelIdentityVariantInput(input *ChannelIdentityVariantInput) err
 	default:
 		return errors.New("无效的差分匹配式")
 	}
-	if input.SelectorEmoji == "" {
-		return errors.New("差分选择表情不能为空")
-	}
 	if utf8.RuneCountInString(input.SelectorEmoji) > 64 {
 		return errors.New("差分选择表情过长")
 	}

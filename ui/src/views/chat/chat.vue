@@ -6645,10 +6645,6 @@ const submitIdentityVariantForm = async (options: { closeDialog?: boolean; succe
   const note = String(identityVariantForm.note || '').trim();
   const rawColor = normalizeColorDraftText(identityVariantColorDraft.value);
   const normalizedColor = rawColor ? normalizeHexColor(rawColor) : '';
-  if (!selectorEmoji) {
-    message.warning('请选择差分表情');
-    return false;
-  }
   if (!keyword) {
     message.warning('请输入匹配内容');
     return false;
