@@ -24,6 +24,7 @@ import { sortObserverRoleOptions } from '@/utils/observerRoleOptions';
 import { useDisplayStore } from '@/stores/display';
 import { resolveOtherChannelUnreadAggregate } from './channelAggregateBadge';
 import ObserverFilterModal from './ObserverFilterModal.vue';
+import { connectApi, type ConnectLaunchSite } from '@/api/connect';
 
 const AdminSettings = defineAsyncComponent(() => import('../admin/admin-settings.vue'));
 
@@ -190,6 +191,19 @@ const openAdminUpdateSettings = () => {
 const iFormButtonActive = computed(() => iFormStore.drawerVisible || iFormStore.hasInlinePanels || iFormStore.hasFloatingWindows);
 const iFormHasAttention = computed(() => iFormStore.hasAttention);
 
+// 平台认可的外部网站入口；打开后由网站发起 SealChat Connect 登录并自动完成认证。
+const connectSites = ref<ConnectLaunchSite[]>([]);
+watch(() => user.info.id, async (userId) => {
+  connectSites.value = [];
+  if (!userId) return;
+  try {
+    const items = (await connectApi.sites()).data.items;
+    if (user.info.id === userId) connectSites.value = items;
+  } catch {
+    // 入口列表只是便捷功能，读取失败时不打扰用户。
+  }
+}, { immediate: true });
+
 const options = computed(() => [
   {
     label: t('headerMenu.profile'),
@@ -207,6 +221,11 @@ const options = computed(() => [
     label: t('headerMenu.appNotification'),
     key: 'appNotification',
   },
+  connectSites.value.length ? {
+    label: t('headerMenu.connectSites'),
+    key: 'connect',
+    children: connectSites.value.map(site => ({ label: site.name, key: `connect:${site.id}` })),
+  } : null,
   user.checkPerm('mod_admin') ? {
     label: t('headerMenu.admin'),
     key: 'admin',
@@ -494,6 +513,11 @@ const handleSelect = async (key: string | number) => {
       break;
 
     default:
+      if (typeof key == "string" && key.startsWith('connect:')) {
+        const site = connectSites.value.find(item => `connect:${item.id}` === key);
+        if (site) window.open(site.launchUrl, '_blank', 'noopener');
+        break;
+      }
       if (typeof key == "string" && key.startsWith('lang:')) {
         if (key == 'lang:auto') {
           setLocaleByNavigator();

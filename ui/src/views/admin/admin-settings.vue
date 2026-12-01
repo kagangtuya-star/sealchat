@@ -16,10 +16,11 @@ import AdminSettingsUpdate from './admin-settings-update.vue'
 import AdminSettingsChannelEmbedTools from './admin-settings-channel-embed-tools.vue'
 import AdminSettingsCharacterCardTemplates from './admin-settings-character-card-templates.vue'
 import AdminMCPSettings from './AdminMCPSettings.vue'
+import AdminConnectSites from './AdminConnectSites.vue'
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
-type AdminTab = 'basic' | 'update' | 'backup-storage' | 'bot' | 'user' | 'external-glossary' | 'audio' | 'theme-style' | 'ai' | 'ai-speech' | 'certificate' | 'export-pdf' | 'channel-embed-tools' | 'character-card-templates' | 'mcp'
+type AdminTab = 'basic' | 'update' | 'backup-storage' | 'bot' | 'user' | 'external-glossary' | 'audio' | 'theme-style' | 'ai' | 'ai-speech' | 'certificate' | 'export-pdf' | 'channel-embed-tools' | 'character-card-templates' | 'mcp' | 'connect'
 
 type AdminSettingsTabExpose = {
   save: () => Promise<void>
@@ -163,6 +164,7 @@ const saveCurrentTab = async () => {
         />
       </n-tab-pane>
       <n-tab-pane name="mcp" tab="MCP 接入"><AdminMCPSettings ref="mcpSettingsRef" /></n-tab-pane>
+      <n-tab-pane name="connect" tab="外站登录"><AdminConnectSites /></n-tab-pane>
       <n-tab-pane name="ai-speech" tab="AI语音配置">
         <AdminSpeechSettings ref="speechSettingsRef" />
       </n-tab-pane>

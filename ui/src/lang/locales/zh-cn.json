@@ -50,6 +50,7 @@
     "inputStats": "输入统计",
     "display": "常规设置",
     "appNotification": "消息推送",
+    "connectSites": "外部网站",
     "logout": "退出登录"
   },
   "appNotificationSettings": {

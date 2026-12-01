@@ -40,6 +40,7 @@
     "inputStats": "Input Stats",
     "display": "General Settings",
     "appNotification": "Message Push",
+    "connectSites": "External Sites",
     "logout": "Log Out"
   },
   "appNotificationSettings": {

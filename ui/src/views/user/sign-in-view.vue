@@ -12,6 +12,7 @@ import { useLoginGlass } from '@/composables/useLoginGlass';
 import { useCapWidget } from '@/composables/useCapWidget';
 import { normalizePageDescription } from '@/utils/pageDescription';
 import { getInviteRedirect, getSignInRedirect } from '@/utils/authRedirect';
+import { CONNECT_REQUEST_ID_PATTERN } from '@/api/connect';
 import { detectQuickLoginRequesterEnvironment, useQuickLoginStore } from '@/stores/quickLogin';
 
 declare global {
@@ -181,6 +182,10 @@ const returnAfterSignIn = () => {
   const request = router.currentRoute.value.query.mcpOAuthRequest;
   if (typeof request === 'string' && /^[A-Za-z0-9_-]{43}$/.test(request)) {
     return router.replace({ name: 'mcp-oauth-consent', query: { request } });
+  }
+  const connectRequest = router.currentRoute.value.query.connectRequest;
+  if (typeof connectRequest === 'string' && CONNECT_REQUEST_ID_PATTERN.test(connectRequest)) {
+    return router.replace({ name: 'connect-authorize', query: { request: connectRequest } });
   }
   const redirect = getSignInRedirect(router.currentRoute.value.query.redirect);
   if (redirect) {

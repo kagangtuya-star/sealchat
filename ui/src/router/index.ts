@@ -45,6 +45,11 @@ const router = createRouter({
       component: () => import('@/views/user/MCPOAuthConsent.vue'),
     },
     {
+      path: '/connect/authorize',
+      name: 'connect-authorize',
+      component: () => import('@/views/user/ConnectAuthorize.vue'),
+    },
+    {
       path: '/user/signup',
       name: 'user-signup',
       component: UserSignupVue
