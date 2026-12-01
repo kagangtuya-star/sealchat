@@ -12,7 +12,7 @@ import type { WorkbenchPanel, WorkbenchSource } from './types'
 // 聊天走 Embed Chat，小剧场走 /theater 路由；外部网页只做 http(s) 校验并强制沙箱。
 
 /** 与 IForm 外链 iframe 相同的沙箱；同源地址在解析时已被拒绝，因此 allow-same-origin 只作用于对方站点自身。 */
-export const WORKBENCH_WEB_SANDBOX = 'allow-same-origin allow-scripts allow-forms allow-pointer-lock allow-popups'
+export const WORKBENCH_WEB_SANDBOX = 'allow-same-origin allow-scripts allow-forms allow-pointer-lock allow-popups allow-popups-to-escape-sandbox'
 
 export interface WorkbenchSourceContext {
   worldId: string

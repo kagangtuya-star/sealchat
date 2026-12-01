@@ -237,7 +237,7 @@ const showsFrame = computed(() => (
         :data-stage-object-id="props.objectId"
         :style="frameStyle"
         allow="autoplay; fullscreen; microphone; camera; clipboard-read; clipboard-write"
-        sandbox="allow-same-origin allow-scripts allow-forms allow-pointer-lock allow-popups"
+        sandbox="allow-same-origin allow-scripts allow-forms allow-pointer-lock allow-popups allow-popups-to-escape-sandbox"
         referrerpolicy="no-referrer"
         loading="lazy"
       ></iframe>
