@@ -91,7 +91,7 @@ WS 事件 `channel-workbench-updated`（`channelWorkbench: { channelId, layoutRe
 
 ## 5. 外部网页安全边界
 
-外部网页面板使用 `sandbox="allow-same-origin allow-scripts allow-forms allow-pointer-lock allow-popups"`、`referrerpolicy="no-referrer"`，并拒绝与 SealChat 同源的地址，因此网页不会获得 SealChat 登录态、API 或内部权限，也不会接入 Channel Embed Bridge（需要 Bridge 的内容请使用 IForm 面板，沿用 IForm 的授权模型）。拒绝被嵌入（X-Frame-Options / CSP）的网站不做任何绕过：长时间未加载时提示“新窗口打开”，也可以把面板设为链接卡片。
+外部网页面板使用 `sandbox="allow-same-origin allow-scripts allow-forms allow-pointer-lock allow-popups allow-popups-to-escape-sandbox"`、`referrerpolicy="no-referrer"`，并拒绝与 SealChat 同源的地址，因此网页不会获得 SealChat 登录态、API 或内部权限，也不会接入 Channel Embed Bridge（需要 Bridge 的内容请使用 IForm 面板，沿用 IForm 的授权模型）。用户操作打开的登录弹窗可脱离 sandbox，原 iframe 保持隔离；跨站应用会话接入见 [Connect 示例](sealchat-connect-site-demo/README.md)。拒绝被嵌入（X-Frame-Options / CSP）的网站不做任何绕过：长时间未加载时提示“新窗口打开”，也可以把面板设为链接卡片。
 
 ## 6. 界面自定义
 

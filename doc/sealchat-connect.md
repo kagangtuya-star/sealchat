@@ -130,15 +130,16 @@ client_id=…&client_secret=…&code=…&redirect_uri=…
    - 当前账号已绑定另一个 `sub` → 拒绝，要求先解除绑定；
    - 不得静默覆盖任何已有绑定。
 5. **会话**：拿到身份后建立网站自己的会话（Cookie 等）。SealChat 不提供刷新令牌，也不会通知网站用户已退出 SealChat；网站会话有效期由网站自行决定。
-6. **弹窗模式**：用 `window.open` 打开网站自己的发起地址（如 `/auth/sealchat/start?popup=1`），回调页建立会话后 `window.opener.postMessage(…, location.origin)` 并关闭；主页面校验 `event.origin` 后刷新。弹窗被拦截时退回整页跳转。
+6. **弹窗模式**：用 `window.open` 打开网站自己的发起地址（如 `/auth/sealchat/start?popup=1`），独立页面可在回调建立 Cookie 会话后通知原窗口刷新。消息接收方核对 `event.origin`、`event.source` 和本次请求 ID；跨站嵌入按下一项交接应用会话。弹窗必须由用户点击触发；iframe 中被拦截时应提示重试，不回退到 iframe 内的 Cookie 登录。
 7. **静默检测**：未登录访问时可用 `prompt=none` 跳转一次并记录“已尝试”，避免循环；收到 `login_required` / `interaction_required` 时直接显示网站自己的登录页。
-8. **在 SealChat iframe 内运行时**：网站自身 Cookie 在 iframe 中属于第三方 Cookie，可能被浏览器拦截，请使用弹窗模式（iForm 需允许弹窗）。
+8. **跨站 iframe 会话**：弹窗认证成功不代表 iframe 能读取网站会话 Cookie。使用应用后端签发的短时一次性交接码，通过 `postMessage` 回传；iframe 提交自己预先生成并绑定到本次请求的随机校验凭据兑换应用令牌，后续 API 使用 `Authorization: Bearer`、`credentials: 'omit'`。应用后端负责凭据 / 来源绑定、交接码一次性消费、令牌有效期和撤销，不传递 SealChat 登录凭证。实现和接口见 [示例说明](sealchat-connect-site-demo/README.md#跨站会话流程与接口)。
+9. **sandbox**：SealChat 的 IForm、工作台和相关外链容器允许 `allow-popups allow-popups-to-escape-sandbox`，登录弹窗不继承 iframe sandbox；原 iframe 保留隔离。手写嵌入代码和其他宿主需要配置相同权限，并核对全部祖先 iframe。opaque origin 的 HTML 嵌入无需开启 `allow-same-origin`；接收消息时仍必须验证服务来源、窗口和请求 ID。
 
 ## 6. 示例
 
 [`sealchat-connect-site-demo/server.mjs`](sealchat-connect-site-demo/server.mjs) 是零依赖的 Node.js 18+ 示例网站，演示本站账号注册/登录、跳转登录、弹窗登录、`prompt=none` 静默检测、绑定与冲突处理、解除绑定。
 
-服务启动后，访问 `/demo` 可打开只有认证按钮和身份 JSON 的最小测试页。也可将 [`demo.html`](sealchat-connect-site-demo/demo.html) 直接嵌入 HTML / iframe；端口配置、嵌入代码和运行方法见[示例说明](sealchat-connect-site-demo/README.md)。密钥和 code 兑换始终由配套服务处理。
+服务启动后，访问 `/demo` 可验证跨站弹窗认证、一次性交接码兑换、应用令牌访问受保护 API 和注销，整个 iframe 流程不依赖第三方 Cookie。也可将 [`demo.html`](sealchat-connect-site-demo/demo.html) 直接嵌入 HTML / iframe，包括 opaque origin 的 `srcdoc`。端口配置、接口契约和运行方法见[示例说明](sealchat-connect-site-demo/README.md)。密钥和 SealChat code 兑换始终由配套服务处理；`/` 保留独立页面的账号绑定演示。
 
 ```bash
 SEALCHAT_URL=http://chat.example.com:5230 \

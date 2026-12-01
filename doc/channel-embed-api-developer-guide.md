@@ -197,6 +197,8 @@ if (window.parent !== window && config?.hostOrigin) {
 
 独立网页模式需要识别 SealChat 用户时，使用 [SealChat Connect](sealchat-connect.md) 登录或绑定网站账号；它只提供身份，不提供 Embed API 的频道能力。
 
+同一工具在跨站 iframe 中访问自己的后端时，不能假设弹窗登录后第三方 Cookie 可用。使用 [跨站会话示例](sealchat-connect-site-demo/README.md#跨站会话流程与接口) 的“一次性交接码 + 发起页随机校验凭据 + 应用 Bearer 令牌”流程，API 请求设置 `credentials: 'omit'`。默认 IForm sandbox 允许登录弹窗脱离沙箱，HTML `srcdoc` 可保留 opaque origin；手写 iframe 还需配置相应弹窗权限。Embed API 的用户摘要用于前端上下文，不能作为工具后端的身份凭证，应用令牌也不授予 Embed API capability。
+
 ## 3. API 一览
 
 ### 上下文与账号

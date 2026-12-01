@@ -1,10 +1,10 @@
 # SealChat Connect 示例网站
 
-零依赖的 Node.js 18+ 示例，演示本站注册/登录、SealChat 跳转与弹窗登录、静默检测、绑定冲突拒绝和解除绑定。完整协议见 [SealChat Connect](../sealchat-connect.md)。
+零依赖的 Node.js 18+ 示例。`/demo` 演示不依赖第三方 Cookie 的完整跨站应用会话；`/` 保留独立页面的本站注册/登录、SealChat 跳转与弹窗登录、静默检测、绑定冲突拒绝和解除绑定。身份认证协议见 [SealChat Connect](../sealchat-connect.md)。
 
 ## 最小测试页
 
-[`demo.html`](demo.html) 只包含「使用 SealChat 认证」按钮和身份 JSON 结果，没有框架、构建步骤或外部资源。服务启动后直接访问 **`http://localhost:5173/demo`**。原有完整账号绑定示例仍在 `/`。
+[`demo.html`](demo.html) 包含认证、读取受保护 API 和注销操作，没有框架、构建步骤或外部资源。服务启动后直接访问 **`http://localhost:5173/demo`**。用户信息来自携带应用令牌的 API 请求，弹窗消息不直接返回用户身份或长期凭证。
 
 支持三种打开方式：
 
@@ -21,9 +21,45 @@
 ></iframe>
 ```
 
-认证通过弹窗完成，兑换结果直接回传给测试页，因此内嵌页不需要读取第三方 Cookie。页面验证消息的来源窗口、服务 origin 和本次请求随机 ID。opaque origin 的 HTML 嵌入页也可接收结果。iForm 的实际 sandbox 必须允许弹窗并允许弹窗脱离 sandbox；若被浏览器拦截，请允许弹窗后重试。
+任意 HTTP(S) 来源的跨站 iframe、opaque origin 的 `srcdoc` / 本地 HTML 都可使用此流程，不要求应用与 SealChat 同站。所有嵌入 API 请求显式使用 `credentials: 'omit'`；弹窗作为顶层窗口完成认证，只有弹窗中的 `state` 校验使用本站 Cookie。
 
-HTML 页仅负责展示，**仍需要配套 Node 服务兑换 code**；`client_secret` 只配置在服务端。这个测试工具允许从不同网页嵌入，适合接入验证，不作为生产授权组件。
+SealChat 的 IForm URL、HTML `srcdoc`、工作台网页及相关外链窗口默认允许登录弹窗脱离 sandbox，原 iframe 的隔离保持不变。手写 `<iframe>` 或其他宿主也必须允许 `allow-popups allow-popups-to-escape-sandbox`；嵌套 iframe 的祖先限制也会生效。HTML 嵌入不需要额外开启 `allow-same-origin`。弹窗被拦截时页面显示错误，不回退到仍依赖 Cookie 的 iframe 内跳转。
+
+HTML 页**仍需要配套 Node 服务兑换 SealChat code、签发交接码和应用令牌**。`client_secret` 只配置在服务端。页面中的 Demo 服务地址、服务端 `PUBLIC_URL` 和 SealChat 登记的回调地址必须对应同一公开服务；示例会拒绝跳转到与输入服务不同 origin 的认证地址。
+
+## 跨站会话流程与接口
+
+```text
+iframe ── POST /api/embed/prepare（随机 requestId、verifier）──▶ 应用后端
+       ◀─ startUrl（不含 verifier）─────────────────────────
+弹窗 ── startUrl → SealChat 授权 → 应用回调 ────────────────▶ 后端兑换身份
+iframe ◀─ postMessage（requestId、一次性交接码）──────────── 弹窗
+iframe ── POST /api/embed/exchange（交接码、requestId、verifier）▶ 应用后端
+       ◀─ sessionToken、expiresIn ──────────────────────────
+iframe ── Authorization: Bearer <应用令牌> ─────────────────▶ 受保护 API
+```
+
+1. 用户点击时同步打开空白弹窗，避免异步请求丢失浏览器的用户激活。iframe 用 `crypto.getRandomValues` 生成 16 字节请求 ID 和 32 字节校验凭据 `verifier`，以十六进制编码。凭据保留在本页内存，仅通过请求体发送给应用后端，不放入 URL 或弹窗消息。
+2. `POST /api/embed/prepare` 接受 `{ requestId, verifier }`。后端保存凭据的 SHA-256 哈希，绑定浏览器请求的 `Origin`、请求 ID 和 10 分钟有效期，返回 `{ startUrl }`。弹窗导航到此地址；准备记录只允许发起一次。
+3. 弹窗发起 SealChat Connect。每次授权使用独立的 `sc_state_<state>` HttpOnly、`SameSite=Lax` Cookie，避免多个嵌入页并发登录互相覆盖。回调核对 Cookie 与服务端记录，兑换身份并校验 `clientId`、`intent`；这些步骤发生在弹窗顶层，不依赖 iframe 的第三方 Cookie。
+4. 后端生成 **60 秒、一次性** 的交接码，只保存其哈希，绑定本次请求、凭据哈希、来源和应用用户。回调发送 `{ type: 'sealchat-connect-demo.result', requestId, ok, handoffCode, message }`。普通 origin 使用精确 `targetOrigin`；opaque origin 必须使用 `'*'`，因此接收方还必须核对 `event.origin`、`event.source` 和随机请求 ID，兑换时必须提交原始凭据。
+5. `POST /api/embed/exchange` 接受 `{ handoffCode, requestId, verifier }`。后端在核对来源、凭据和有效期后消费交接码，返回 `{ sessionToken, expiresIn: 900 }`。错误凭据或来源不能消费合法交接码，已成功兑换的交接码不能重放。
+6. `GET /api/embed/session` 必须携带 `Authorization: Bearer <sessionToken>`，返回 `{ user: { id, username, displayName, sealchatSub }, expiresAt }`。令牌独立于 SealChat 登录凭证，后端只保存令牌哈希，并绑定来源；此接口不会回退到 Cookie 认证。
+7. `POST /api/embed/logout` 携带同一请求头，立即撤销令牌。页面清除内存令牌；页面关闭或刷新后也丢失令牌。令牌 15 分钟过期后 API 返回 `401`，页面要求重新认证；示例不提供刷新令牌。
+
+调用示例（省略错误处理，完整实现见 `demo.html`）：
+
+```js
+const response = await fetch(`${service}/api/embed/session`, {
+  credentials: 'omit',
+  headers: { Authorization: `Bearer ${sessionToken}` },
+})
+const { user } = await response.json()
+```
+
+所有 `/api/embed/*` 接口支持无凭据的 CORS 预检，允许 `Content-Type`、`Authorization` 请求头，使用 `Access-Control-Allow-Origin: *`，不启用 `Access-Control-Allow-Credentials`。允许任意来源是本示例的公开嵌入契约；API 的授权依赖应用令牌与交接凭据，不能仅凭 CORS 或 `Origin` 判断用户身份。不要把这个 CORS 配置直接套到依赖 Cookie 的管理、账号绑定或其他私有接口。
+
+相较旧版直接回传 `identity` 的测试页，本版消息改为返回 `handoffCode`；旧的 `demo_request` / `opener_origin` 发起参数由 `/api/embed/prepare` 取代。复制过旧版示例的应用需同时更新页面、服务端和消息处理代码，不能混用两版。SealChat Connect 的授权和兑换接口保持兼容。
 
 ## 启动服务
 
@@ -58,9 +94,11 @@ node doc/sealchat-connect-site-demo/server.mjs
 
 例如局域网部署可设置 `SEALCHAT_URL=http://192.168.1.10:5230`、`PUBLIC_URL=http://192.168.1.20:8080`、`PORT=8080`、`HOST=0.0.0.0`，登记回调 `http://192.168.1.20:8080/auth/sealchat/callback`，再打开 `http://192.168.1.20:8080/demo`。HTTP 会明文传输认证信息；HTTPS 宿主嵌入 HTTP iframe 仍可能被浏览器拦截，可使用 HTTP 宿主或直接打开示例。
 
-示例将随机 `state` 同时保存在内存和浏览器 HttpOnly Cookie 中，回调时检查两者，校验兑换结果的 `intent`、`clientId`；绑定时还会检查当前本站账号与发起时一致，并拒绝覆盖已有绑定。`client_secret` 仅由示例后端使用。
+`/` 的账号绑定演示仍使用本站 Cookie，仅面向独立页面；需要嵌入时请使用 `/demo` 和上述请求头会话接口。绑定时会检查当前本站账号与发起时一致，并拒绝覆盖已有绑定。跨站登录不会授予频道、世界或 Embed Bridge 权限，也不会转发 SealChat 登录凭证。
 
-账号、会话、绑定关系和待处理请求均只保存在内存，重启即清空。该示例用于验证接入流程，不是生产账号系统。不要把真实密钥写入源码或提交到仓库。
+账号、会话、绑定关系和待处理请求均只保存在内存，重启即清空。生产实现应使用持久化账号、共享会话存储、原子消费交接码、限流和 HTTPS；不要将令牌放入 URL、日志、HTML、`localStorage` 或 `sessionStorage`。应用的交接凭据机制不改变 SealChat Connect 协议，也不是向 SealChat 增加 PKCE。
+
+本方案解决第三方 Cookie 被禁用时的应用认证与 API 会话。宿主仍须允许脚本和弹窗；CSP `frame-ancestors`、`X-Frame-Options`、HTTPS 混合内容、浏览器本地网络访问策略，以及切断 `window.opener` 的 COOP 配置仍可能阻止接入。生产环境应使用公网 HTTPS 服务，并保持认证弹窗的 opener 通信可用。
 
 相关回归测试：
 
@@ -71,4 +109,12 @@ node --check doc/sealchat-connect-site-demo/server.mjs
 node --test doc/sealchat-connect-site-demo/demo-regression.mjs
 ```
 
-最小页回归测试使用本机模拟 SealChat，无需配置真实站点或密钥；覆盖后端兑换、嵌入结果回传、opaque origin、伪造消息拒绝和回调重放拒绝。
+回归使用本机模拟 SealChat，无需配置真实站点或密钥；覆盖后端兑换、交接码凭据 / 来源绑定与重放拒绝、无 Cookie 的受保护 API、注销、opaque origin、CORS 预检、并发 state Cookie、取消授权、伪造消息拒绝和异步取消。实际接入时还应在启用第三方 Cookie 限制的浏览器中验证 URL iframe 和 HTML `srcdoc` 两种方式。
+
+浏览器回归可使用本机测试夹具（仅生成模拟身份，不连接真实 SealChat）：
+
+```bash
+node doc/sealchat-connect-site-demo/browser-fixture.mjs
+```
+
+打开 `http://localhost:19080/url` 测试跨站 URL iframe，打开 `http://localhost:19080/html` 测试不带 `allow-same-origin` 的 opaque `srcdoc`。夹具从实际 IForm 组件读取 sandbox 权限，应用服务位于 `http://127.0.0.1:19081`，使用 19082 端口模拟 SealChat。点击认证、读取 API、退出会话；开发者工具中应看到 iframe 的 `/api/embed/*` 请求没有 Cookie，会话 API 携带 Bearer 请求头，HTML 模式请求的 `Origin` 为 `null`。用 Ctrl+C 停止夹具，不要将模拟认证服务用于部署。
