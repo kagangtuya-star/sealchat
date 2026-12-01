@@ -195,6 +195,8 @@ if (window.parent !== window && config?.hostOrigin) {
 
 对于通过 SealChat 创建的外部 URL iForm，宿主会提供 `hostOrigin` 与 `sdkUrl` 等接入信息；第三方工具应优先使用宿主提供的实际配置，不要硬编码某个固定 SealChat 实例地址。
 
+独立网页模式需要识别 SealChat 用户时，使用 [SealChat Connect](sealchat-connect.md) 登录或绑定网站账号；它只提供身份，不提供 Embed API 的频道能力。
+
 ## 3. API 一览
 
 ### 上下文与账号

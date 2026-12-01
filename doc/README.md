@@ -20,6 +20,7 @@
 
 - [角色卡模板开发](character-sheet-template-development.md)：人物卡 iframe 的数据流、模板 API、事件约定和调试方式；参考模板位于 [template/](template/)。
 - [Channel Embed API 开发指南](channel-embed-api-developer-guide.md)：为频道 iForm 或第三方 iframe 开发受控嵌入应用。
+- [SealChat Connect](sealchat-connect.md)：让平台认可的独立网站复用 SealChat 登录态登录，或绑定网站已有账号；附零依赖示例网站。
 - [UI 自定义包开发指南](ui-customization-package/ui-customization-package-development-guide.md)：开发主题、世界皮肤和高级 CSS/JavaScript UI 包；同目录附带可导入的赛博朋克 Demo 和 CSS 源码。
 - [LOG 排版样式开发指南](log-layout-style-authoring.md)：开发 LOG 自定义样式包、模板绑定、CSS、资源与兼容规则。
 - [聊天装扮（Chat Skin）](chat-skin.md)：频道角色消息外观的数据结构、继承与快照规则、资源引用、DOM 约定和各输出端接入状态。
