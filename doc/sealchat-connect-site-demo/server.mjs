@@ -1,6 +1,6 @@
 // SealChat Connect 独立网站示例（Node.js 18+，零依赖）。
 //
-// 演示：本站自有账号体系 + “使用 SealChat 登录”（跳转 / 弹窗 / 静默检测）+ 绑定已有账号。
+// 演示：独立页面的账号绑定 + 跨站 iframe 的弹窗、一次性交接和 Bearer 应用会话。
 // 数据只存在内存中，重启即清空；仅用于理解接入流程，不是生产实现。
 //
 // 运行：
@@ -13,7 +13,7 @@
 //   入口地址：<PUBLIC_URL>/auth/sealchat/start
 
 import { createServer } from 'node:http'
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
 const SEALCHAT_URL = (process.env.SEALCHAT_URL || '').replace(/\/+$/, '') // 含 SealChat 的 webUrl 前缀
@@ -23,6 +23,7 @@ const PORT = Number(process.env.PORT || new URL(process.env.PUBLIC_URL || 'http:
 const PUBLIC_URL = (process.env.PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/+$/, '')
 const REDIRECT_URI = `${PUBLIC_URL}/auth/sealchat/callback`
 const SECURE_COOKIE = PUBLIC_URL.startsWith('https://')
+const PUBLIC_ORIGIN = new URL(PUBLIC_URL).origin
 const demoHTML = readFileSync(new URL('./demo.html', import.meta.url), 'utf8')
 
 if (!SEALCHAT_URL || !CLIENT_ID || !CLIENT_SECRET) {
@@ -35,8 +36,15 @@ if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) throw new Error('PORT �
 const users = new Map() // id -> { id, username, passwordHash, displayName, sealchatSub }
 const sessions = new Map() // sid -> userId
 const authStates = new Map() // state -> { intent, popup, prompt, userId, expiresAt }
+const embedRequests = new Map() // prepareId -> 发起 iframe 的来源、随机请求 ID 和校验凭据哈希
+const handoffs = new Map() // 交接码哈希 -> 本次请求、用户、60 秒有效期
+const bearerSessions = new Map() // 应用会话令牌哈希 -> 用户、来源、15 分钟有效期
+const EMBED_SESSION_SECONDS = 15 * 60
+const EMBED_LIMIT = 1000
 
 const newId = (bytes = 18) => randomBytes(bytes).toString('base64url')
+const digest = value => createHash('sha256').update(value).digest('hex')
+const stateCookieName = state => `sc_state_${state}`
 const hashPassword = (password, salt = newId(12)) => `${salt}:${scryptSync(password, salt, 32).toString('hex')}`
 const checkPassword = (password, stored) => {
   const [salt, hash] = stored.split(':')
@@ -67,6 +75,76 @@ const login = user => {
   const sid = newId()
   sessions.set(sid, user.id)
   return [cookie('demo_sid', sid), cookie('sc_state', '', 0)]
+}
+
+// ---- 跨站 iframe 会话：不读取 Cookie，不签发或传递 SealChat 登录 Token ----
+const validOrigin = origin => {
+  if (origin === 'null') return true // sandbox srcdoc / file 的 opaque origin
+  try { return ['http:', 'https:'].includes(new URL(origin).protocol) && new URL(origin).origin === origin } catch { return false }
+}
+const requestOrigin = req => req.headers.origin || PUBLIC_ORIGIN
+const json = (res, status, body) => send(res, status, JSON.stringify(body), {
+  'Content-Type': 'application/json; charset=utf-8',
+  'Access-Control-Allow-Origin': '*', // 公开接入；请求必须 credentials: 'omit'，不允许凭 Cookie 认证
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  'X-Content-Type-Options': 'nosniff',
+})
+const prune = map => {
+  for (const [key, entry] of map) if (entry.expiresAt <= Date.now()) map.delete(key)
+}
+const readJSON = async req => {
+  if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') throw new Error('需要 application/json')
+  let body = ''
+  for await (const chunk of req) {
+    body += chunk
+    if (Buffer.byteLength(body) > 8192) throw new Error('请求体过大')
+  }
+  const value = JSON.parse(body)
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('无效 JSON 对象')
+  return value
+}
+const publicUser = user => ({ id: user.id, username: user.username, displayName: user.displayName, sealchatSub: user.sealchatSub })
+
+async function embedAPI(req, res, pathname) {
+  if (req.method === 'OPTIONS') return json(res, 204, null)
+  const origin = requestOrigin(req)
+  if (!validOrigin(origin)) return json(res, 400, { error: 'invalid_origin' })
+  for (const map of [embedRequests, handoffs, bearerSessions]) prune(map)
+  if (req.method === 'POST' && pathname === '/api/embed/prepare') {
+    const { requestId, verifier } = await readJSON(req)
+    if (typeof requestId !== 'string' || !/^[a-f0-9]{32}$/.test(requestId) || typeof verifier !== 'string' || !/^[a-f0-9]{64}$/.test(verifier)) return json(res, 400, { error: 'invalid_request' })
+    if (embedRequests.size >= EMBED_LIMIT) return json(res, 429, { error: 'too_many_requests' })
+    const prepareId = newId(32)
+    embedRequests.set(prepareId, { requestId, origin, verifierHash: digest(verifier), expiresAt: Date.now() + 10 * 60_000 })
+    return json(res, 200, { startUrl: `${PUBLIC_URL}/auth/sealchat/start?demo=1&popup=1&flow=${prepareId}` })
+  }
+  if (req.method === 'POST' && pathname === '/api/embed/exchange') {
+    const { handoffCode, requestId, verifier } = await readJSON(req)
+    if (typeof handoffCode !== 'string' || typeof requestId !== 'string' || typeof verifier !== 'string' || !/^[a-f0-9]{64}$/.test(verifier)) return json(res, 400, { error: 'invalid_request' })
+    const key = digest(handoffCode)
+    const entry = handoffs.get(key)
+    // 错误来源或错误凭据不消费交接码，避免他人抢先烧毁合法请求。
+    if (!entry || entry.origin !== origin || entry.requestId !== requestId || !timingSafeEqual(Buffer.from(entry.verifierHash, 'hex'), Buffer.from(digest(verifier), 'hex'))) return json(res, 400, { error: 'invalid_handoff' })
+    if (bearerSessions.size >= EMBED_LIMIT) return json(res, 429, { error: 'too_many_requests' })
+    handoffs.delete(key) // 校验与消费之间没有 await；同进程中只允许一次兑换。
+    const sessionToken = newId(32)
+    bearerSessions.set(digest(sessionToken), { userId: entry.userId, origin, expiresAt: Date.now() + EMBED_SESSION_SECONDS * 1000 })
+    return json(res, 200, { sessionToken, expiresIn: EMBED_SESSION_SECONDS })
+  }
+  if (pathname === '/api/embed/session' || pathname === '/api/embed/logout') {
+    const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization || '')?.[1]
+    const key = token ? digest(token) : ''
+    const session = bearerSessions.get(key)
+    const user = session?.origin === origin ? users.get(session.userId) : null
+    if (!user) return json(res, 401, { error: 'unauthorized' })
+    if (req.method === 'GET' && pathname === '/api/embed/session') return json(res, 200, { user: publicUser(user), expiresAt: new Date(session.expiresAt).toISOString() })
+    if (req.method === 'POST' && pathname === '/api/embed/logout') {
+      bearerSessions.delete(key)
+      return json(res, 200, { ok: true })
+    }
+  }
+  return json(res, 404, { error: 'not_found' })
 }
 
 // ---- 页面 ----
@@ -114,10 +192,21 @@ const homePage = (user, notice) => user
     </section>`, notice)
 
 // 弹窗模式回到 opener；跳转模式回到首页。
-const finish = (res, flow, message, cookies = [], identity = null) => {
+const finish = (res, flow, message, cookies = [], identity = null, user = null) => {
   if (flow?.demo) {
-    const payload = JSON.stringify({ type: 'sealchat-connect-demo.result', requestId: flow.demoRequest, ok: !!identity, identity, message }).replace(/</g, '\\u003c')
-    const targetOrigin = JSON.stringify(flow.openerOrigin === 'null' ? '*' : flow.openerOrigin)
+    let handoffCode
+    if (identity && user) {
+      message = 'SealChat 认证已完成，请兑换应用会话'
+      prune(handoffs)
+      if (handoffs.size >= EMBED_LIMIT) message = '服务繁忙，请重试'
+      else {
+        handoffCode = newId(32)
+        handoffs.set(digest(handoffCode), { ...flow.embed, userId: user.id, expiresAt: Date.now() + 60_000 })
+      }
+    }
+    // 消息只携带一次性交接码；身份和会话必须用 iframe 独有的 verifier 向后端兑换。
+    const payload = JSON.stringify({ type: 'sealchat-connect-demo.result', requestId: flow.embed.requestId, ok: !!handoffCode, handoffCode, message }).replace(/</g, '\\u003c')
+    const targetOrigin = JSON.stringify(flow.embed.origin === 'null' ? '*' : flow.embed.origin)
     return send(res, 200, `<!doctype html><meta charset="utf-8"><title>SealChat Connect</title><p>${escapeHtml(message)}</p>
 <script>
   if (window.opener) {
@@ -143,24 +232,23 @@ function startAuth(req, res, url) {
   const prompt = url.searchParams.get('prompt') === 'none' ? 'none' : ''
   const popup = url.searchParams.get('popup') === '1'
   const demo = url.searchParams.get('demo') === '1'
-  const demoRequest = url.searchParams.get('demo_request') || ''
-  const openerOrigin = url.searchParams.get('opener_origin') || ''
+  let embed
   if (demo) {
-    let validOrigin = openerOrigin === 'null'
-    try {
-      const origin = new URL(openerOrigin)
-      validOrigin = ['http:', 'https:'].includes(origin.protocol) && origin.origin === openerOrigin
-    } catch { /* sandbox srcdoc / file 页面使用 opaque origin */ }
-    if (intent !== 'login' || !popup || !/^[a-f0-9]{32}$/.test(demoRequest) || !validOrigin) return send(res, 400, '<p>Demo 认证参数无效</p>')
+    const prepareId = url.searchParams.get('flow') || ''
+    embed = embedRequests.get(prepareId)
+    if (intent !== 'login' || !popup || !embed || embed.expiresAt <= Date.now()) return send(res, 400, '<p>请从测试页重新发起认证</p>')
+    embedRequests.delete(prepareId)
   }
-  if (intent === 'login' && user && !demo) return redirect(res, '/') // 已登录本站：入口直接进入
+  if (intent === 'login' && user && !demo) return popup ? finish(res, { popup }, '已登录本站账号') : redirect(res, '/')
   if (intent === 'bind' && !user) return redirect(res, '/?notice=' + encodeURIComponent('请先登录本站账号再绑定'))
+  prune(authStates)
+  if (authStates.size >= EMBED_LIMIT) return send(res, 429, '<p>服务繁忙，请稍后重试</p>')
   const state = newId()
-  authStates.set(state, { intent, popup, prompt, demo, demoRequest, openerOrigin, userId: user?.id || null, expiresAt: Date.now() + 10 * 60_000 })
+  authStates.set(state, { intent, popup, prompt, demo, embed, userId: user?.id || null, expiresAt: Date.now() + 10 * 60_000 })
   const authorize = new URL(`${SEALCHAT_URL}/api/v1/connect/authorize`)
   authorize.search = new URLSearchParams({ client_id: CLIENT_ID, redirect_uri: REDIRECT_URI, state, intent, ...(prompt ? { prompt } : {}) })
   // state 同时写入本浏览器 Cookie，回调时比对，防止登录 CSRF / 绑定劫持。
-  redirect(res, authorize.href, [cookie('sc_state', state, 600)])
+  redirect(res, authorize.href, [cookie(stateCookieName(state), state, 600)])
 }
 
 async function exchangeCode(code) {
@@ -179,8 +267,8 @@ async function callback(req, res, url) {
   const state = url.searchParams.get('state') || ''
   const flow = authStates.get(state)
   authStates.delete(state)
-  const clearState = cookie('sc_state', '', 0)
-  if (!flow || flow.expiresAt < Date.now() || parseCookies(req).sc_state !== state) {
+  const clearState = cookie(/^[A-Za-z0-9_-]{24}$/.test(state) ? stateCookieName(state) : 'sc_state', '', 0)
+  if (!flow || flow.expiresAt < Date.now() || parseCookies(req)[stateCookieName(state)] !== state) {
     return finish(res, flow, '登录请求无效或已过期，请重试', [clearState])
   }
   const error = url.searchParams.get('error')
@@ -195,7 +283,7 @@ async function callback(req, res, url) {
   } catch (err) {
     return finish(res, flow, `兑换身份失败：${err.message}`, [clearState])
   }
-  if (identity.intent !== flow.intent || identity.clientId !== CLIENT_ID) {
+  if (identity.intent !== flow.intent || identity.clientId !== CLIENT_ID || typeof identity.sub !== 'string' || !identity.sub || typeof identity.username !== 'string' || !identity.username) {
     return finish(res, flow, '身份信息与请求不匹配', [clearState])
   }
   const sealchatName = identity.nickname || identity.username
@@ -217,13 +305,17 @@ async function callback(req, res, url) {
     user = { id: newId(), username: `sealchat_${identity.username}`, passwordHash: '', displayName: sealchatName, sealchatSub: identity.sub, sealchatName }
     users.set(user.id, user)
   }
-  return finish(res, flow, `已用 SealChat 账号 ${sealchatName} 登录`, login(user), identity)
+  return finish(res, flow, `已用 SealChat 账号 ${sealchatName} 登录`, flow.demo ? [clearState] : [...login(user), clearState], identity, user)
 }
 
 // ---- 路由 ----
 createServer(async (req, res) => {
   const url = new URL(req.url, PUBLIC_URL)
   try {
+    if (url.pathname.startsWith('/api/embed/')) {
+      try { return await embedAPI(req, res, url.pathname) }
+      catch { return json(res, 400, { error: 'invalid_request' }) }
+    }
     if (req.method === 'GET' && (url.pathname === '/demo' || url.pathname === '/demo.html')) {
       return send(res, 200, demoHTML.replace('value="http://localhost:5173"', `value="${escapeHtml(PUBLIC_URL)}"`))
     }
