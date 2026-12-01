@@ -6,6 +6,7 @@ import baseCss from './logFrame.css?raw';
 import type { LogPageSettings } from '@/types/log';
 import type { LogImageResize } from '../logImageLayout';
 import { LogFrameChannel } from './logFrameChannel';
+import { logHistoryShortcut, type LogHistoryAction } from './logHistoryShortcut';
 
 export interface FrameBlock {
   id: string;
@@ -53,6 +54,7 @@ export type FrameEvent =
   | { type: 'action'; nodeId: string; action: 'edit' | 'insert-before' | 'insert-after' | 'jump-source' }
   | { type: 'anchor'; anchor: FrameAnchor | null; nearEnd?: boolean }
   | { type: 'key'; key: string }
+  | { type: 'historyAction'; action: LogHistoryAction }
   /** 设计态在原消息上打开右键菜单；x/y 为 iframe 视口坐标。 */
   | { type: 'context'; nodeId: string; x: number; y: number }
   | { type: 'progress'; revision: number; done: number; total: number }
@@ -142,7 +144,8 @@ const buildSrcdoc = (token: string, nonce: string) => {
     "form-action 'none'",
     "base-uri 'none'",
   ].join('; ');
-  const script = runtimeSource.replace("'__LOG_FRAME_TOKEN__'", JSON.stringify(token));
+  const script = `const logHistoryShortcut = ${logHistoryShortcut.toString()};\n`
+    + runtimeSource.replace("'__LOG_FRAME_TOKEN__'", JSON.stringify(token));
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">`
     + `<meta http-equiv="Content-Security-Policy" content="${csp}">`
     + `<meta name="referrer" content="no-referrer">`

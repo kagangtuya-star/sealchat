@@ -35,7 +35,7 @@ import LogSourceInspector from './LogSourceInspector.vue';
 const props = defineProps<{
   show: boolean;
   draft: LogDraft;
-  update: (mutate: (d: LogDraft) => void) => boolean;
+  update: import('../composables/useLogDraft').UpdateLogDraft;
   checkSourceRange: (sectionId: string) => Promise<LogSourceRangeCheck>;
   worldId: string;
   canManage: boolean;
@@ -165,20 +165,20 @@ watch(resolved, (r) => {
 });
 
 // ---- 写入 ----
-const commit = (next: LogChapterLayoutEntry[]) => {
+const commit = (next: LogChapterLayoutEntry[], mergeKey?: string) => {
   let keys: Map<string, string> | null = null;
   props.update((d) => {
     keys = writeLayout(d, next);
-  });
+  }, mergeKey ? { mergeKey } : undefined);
   const sel = selection.value;
   const mapped = sel?.kind === 'chapter' ? (keys as Map<string, string> | null)?.get(sel.key) : undefined;
   if (sel?.kind === 'chapter' && mapped) selection.value = { kind: 'chapter', key: mapped };
 };
 
-const mutateSection = (id: string, fn: (s: LogSection) => void) => props.update((d) => {
+const mutateSection = (id: string, fn: (s: LogSection) => void, field?: string) => props.update((d) => {
   const s = d.sections.find((x) => x.id === id);
   if (s) fn(s);
-});
+}, field ? { mergeKey: `section:${id}:${field}` } : undefined);
 
 /** 在 mutate 内部追加片段并按 place 计算的布局写回。 */
 const insertSection = (section: LogSection, place: (base: LogChapterLayoutEntry[]) => LogChapterLayoutEntry[]) => {
@@ -224,8 +224,8 @@ const continueSection = (id: string) => {
   }));
 };
 
-const onRenameChapter = (key: string, title: string) => commit(renameChapter(layout.value, key, title.slice(0, 200)));
-const onRenameSection = (id: string, title: string) => mutateSection(id, (x) => (x.title = title.slice(0, 200)));
+const onRenameChapter = (key: string, title: string) => commit(renameChapter(layout.value, key, title.slice(0, 200)), `chapter:${key}:title`);
+const onRenameSection = (id: string, title: string) => mutateSection(id, (x) => (x.title = title.slice(0, 200)), 'title');
 const onPatchSource = (id: string, patch: Partial<LogSourceSpec>) => {
   mutateSection(id, (x) => Object.assign(x.source, patch));
   if (patch.channelId) void loadIdentities(patch.channelId);

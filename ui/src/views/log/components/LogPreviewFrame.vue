@@ -14,6 +14,7 @@ import {
   type FrameRelocation,
 } from '@/services/log/pagination/logFrameHost';
 import type { PreparedLogFrame } from '../composables/useLogAssets';
+import type { LogHistoryAvailability } from '@/services/log/pagination/logHistoryShortcut';
 
 const props = withDefaults(defineProps<{
   doc: FrameDocument | null;
@@ -26,6 +27,7 @@ const props = withDefaults(defineProps<{
   canResizeImages?: boolean;
   canMoveElements?: boolean;
   selection?: string[];
+  history?: LogHistoryAvailability | null;
   /** 校对审阅层：批注与审阅状态（编辑器辅助 UI，不进入排版结果）。 */
   proofMarks?: FrameProofNode[] | null;
   proofView?: FrameProofView | null;
@@ -135,6 +137,7 @@ onMounted(() => {
   engine.value = new LogFrameEngine(iframeRef.value, onEvent);
   void engine.value.ready.then(() => {
     engine.value?.zoom(props.zoom);
+    engine.value?.history(props.history ?? null);
     engine.value?.proofView(toRaw(props.proofView) ?? null);
     engine.value?.proofMarks(toRaw(props.proofMarks) ?? null);
     engine.value?.collab(props.collabMarks.map((m) => ({ ...m })));
@@ -147,6 +150,7 @@ watch(() => [props.doc, props.frameRevision, props.mode, props.spread, props.des
   void run();
 });
 watch(() => props.selection, (ids) => engine.value?.select(ids.slice()), { deep: false });
+watch(() => props.history, active => engine.value?.history(active ?? null));
 watch(() => props.proofMarks, (nodes) => engine.value?.proofMarks(toRaw(nodes) ?? null));
 watch(() => props.proofView, (view) => engine.value?.proofView(toRaw(view) ?? null));
 watch(() => props.relocation, (state) => engine.value?.relocate(props.design ? state : null));

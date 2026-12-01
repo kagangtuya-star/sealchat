@@ -190,7 +190,11 @@ func logExclusionsPut(c *fiber.Ctx) error {
 	}
 	result, err := service.UpdateLogExclusionsWithPlacements(c.Params("id"), c.Params("sectionId"), u.ID, input)
 	if err == nil {
-		notifyLogDraftViewers(c.Params("id"), result.DraftVersion, "exclusions")
+		reason := "exclusions"
+		if len(result.ChangedMessageIDs) == 0 && len(result.Placements) == 0 {
+			reason = "draft"
+		}
+		notifyLogDraftViewers(c.Params("id"), result.DraftVersion, reason)
 	}
 	return logResponse(c, result, err)
 }

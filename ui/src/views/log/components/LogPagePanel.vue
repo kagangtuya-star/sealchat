@@ -7,11 +7,12 @@ import type { PlatformFontAsset } from '@/services/font/platformFontTypes';
 import { cloneJson, packageFontAssets } from '../logDraftOps';
 import { pageBackgroundRef, setPageBackgroundRef, type LogImageRef } from '../logAssetRefs';
 import type { LogAssetLibrary } from '../composables/useLogAssetLibrary';
+import type { UpdateLogDraft } from '../composables/useLogDraft';
 import LogImagePicker from './LogImagePicker.vue';
 
 const props = defineProps<{
   draft: LogDraft;
-  update: (mutate: (d: LogDraft) => void) => boolean;
+  update: UpdateLogDraft;
   stylePackage: LogStylePackage | null;
   canEdit: boolean;
   library: LogAssetLibrary;
@@ -41,17 +42,17 @@ const validate = (p: LogPageSettings): string => {
 };
 const error = computed(() => validate(local.value));
 
-const commit = () => {
+const commit = (field?: string) => {
   if (error.value) return;
   const next = cloneJson(local.value);
   props.update((d) => {
     d.page = next;
-  });
+  }, field ? { mergeKey: `page:${field}` } : undefined);
 };
 
 const set = <K extends keyof LogPageSettings>(key: K, value: LogPageSettings[K]) => {
   local.value = { ...local.value, [key]: value };
-  commit();
+  commit(key === 'backgroundColor' ? key : undefined);
 };
 /** 背景图：样式资源写 backgroundAssetId，工程素材写 backgroundProjectAssetId，二者互斥。 */
 const setBackground = (image: LogImageRef | null) => {
@@ -63,14 +64,14 @@ const setBackground = (image: LogImageRef | null) => {
 const setMargin = (key: 'top' | 'right' | 'bottom' | 'left', value: number | null) => {
   if (value === null) return;
   local.value = { ...local.value, marginsMm: { ...local.value.marginsMm, [key]: value } };
-  commit();
+  commit(`marginsMm:${key}`);
 };
 const setNum = (key: 'widthMm' | 'heightMm' | 'gutterMm' | 'fontSizePt' | 'lineHeight', value: number | null) => {
   if (value === null) return;
   const next = { ...local.value, [key]: value };
   if (key === 'widthMm' || key === 'heightMm') next.preset = 'custom';
   local.value = next;
-  commit();
+  commit(key);
 };
 const setPreset = (preset: 'a4' | 'a5' | 'custom') => {
   const next = { ...local.value, preset };

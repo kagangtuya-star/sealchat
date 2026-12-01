@@ -1780,6 +1780,9 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int) {
 					case "message.reorder.log":
 						apiWrap(ctx, msg, apiLogMessageReorder)
 						solved = true
+					case "message.reorder.restore":
+						apiWrap(ctx, msg, apiLogMessageReorderRestore)
+						solved = true
 					case "log.presence.update":
 						apiWrap(ctx, msg, apiLogPresenceUpdate)
 						solved = true

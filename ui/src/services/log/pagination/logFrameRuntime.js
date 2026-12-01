@@ -20,6 +20,7 @@
   var drag = null;
   var imageResize = null;
   var printBusy = false;
+  var historyAvailability = null;
 
   function post(msg) { if (port) port.postMessage(msg); }
 
@@ -38,6 +39,7 @@
       case 'assets': receiveAssets(msg.items || []); break;
       case 'render': render(msg).catch(function (err) { post({ type: 'error', revision: msg.revision, message: String(err && err.message || err) }); }); break;
       case 'select': current.selection = new Set(msg.ids || []); applySelection(); break;
+      case 'history': historyAvailability = msg.state || null; break;
       case 'relocate': current.relocation = msg.state || null; applyRelocation(); break;
       case 'multi': current.multi = msg.active === true; applyMulti(); break;
       case 'collab': current.collab = sanitizeCollab(msg.marks); applyCollab(); break;
@@ -1049,6 +1051,14 @@
     if (e.key === 'Escape' && imageResize) endImageResize(false);
     if (e.key === 'Escape' && drag) { endDrag(false); reportViewport(); return; }
     if (e.key === 'Escape') { post({ type: 'key', key: 'Escape' }); return; }
+    if (current.design && historyAvailability && !imageResize && !drag && typeof logHistoryShortcut === 'function') {
+      var action = logHistoryShortcut(e, historyAvailability);
+      if (action) {
+        e.preventDefault();
+        post({ type: 'historyAction', action: action });
+        return;
+      }
+    }
     // 审阅快捷键交给外层统一处理（与外层窗口获得焦点时相同）。
     var proofKey = String(e.key || '').toLowerCase();
     var keyTarget = e.target && e.target.closest ? e.target.closest('input, textarea, select, button, a[href], [contenteditable], [role="textbox"], [role="dialog"], [role="combobox"], [role="menu"], [role="listbox"]') : null;

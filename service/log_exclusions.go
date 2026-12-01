@@ -17,16 +17,19 @@ type LogExclusionRestore struct {
 }
 
 type LogExclusionUpdate struct {
-	ExpectedVersion int64                 `json:"expectedVersion"`
-	MessageIDs      []string              `json:"messageIds"`
-	Excluded        *bool                 `json:"excluded"`
-	Restore         []LogExclusionRestore `json:"restore,omitempty"`
+	ExpectedVersion  int64                 `json:"expectedVersion"`
+	MessageIDs       []string              `json:"messageIds"`
+	Excluded         *bool                 `json:"excluded"`
+	Restore          []LogExclusionRestore `json:"restore,omitempty"`
+	RestoreOnExclude bool                  `json:"restoreOnExclude,omitempty"`
+	RequireChange    bool                  `json:"requireChange,omitempty"`
 }
 
 type LogExclusionResult struct {
-	DraftVersion int64                 `json:"draftVersion"`
-	Placements   []LogElementPlacement `json:"placements"`
-	Undo         []LogExclusionRestore `json:"undo"`
+	DraftVersion      int64                 `json:"draftVersion"`
+	Placements        []LogElementPlacement `json:"placements"`
+	Undo              []LogExclusionRestore `json:"undo"`
+	ChangedMessageIDs []string              `json:"changedMessageIds"`
 }
 
 // UpdateLogExclusions preserves the version-only service contract for existing callers.
@@ -46,7 +49,7 @@ func UpdateLogExclusionsWithPlacements(projectID, sectionID, userID string, inpu
 	if !admin {
 		return nil, logError("PERMISSION_DENIED", "仅管理者可以修改排除集合")
 	}
-	if input.ExpectedVersion < 1 || input.ExpectedVersion >= LogMaxVersion || input.Excluded == nil || len(input.MessageIDs) < 1 || len(input.MessageIDs) > 200 || len(input.Restore) > 10000 || (*input.Excluded && len(input.Restore) > 0) {
+	if input.ExpectedVersion < 1 || input.ExpectedVersion >= LogMaxVersion || input.Excluded == nil || len(input.MessageIDs) < 1 || len(input.MessageIDs) > 200 || len(input.Restore) > 10000 || (*input.Excluded && len(input.Restore) > 0 && !input.RestoreOnExclude) {
 		return nil, logError("INVALID_INPUT", "排除参数无效")
 	}
 	if p.DraftVersion != input.ExpectedVersion {
@@ -64,7 +67,7 @@ func UpdateLogExclusionsWithPlacements(projectID, sectionID, userID string, inpu
 		selected[id] = true
 	}
 	readAll := CanUserReadAllWhispersInChannel(userID, s.Source.ChannelID)
-	result := &LogExclusionResult{DraftVersion: p.DraftVersion + 1, Placements: []LogElementPlacement{}, Undo: []LogExclusionRestore{}}
+	result := &LogExclusionResult{DraftVersion: p.DraftVersion + 1, Placements: []LogElementPlacement{}, Undo: []LogExclusionRestore{}, ChangedMessageIDs: []string{}}
 	err = model.GetDB().Transaction(func(tx *gorm.DB) error {
 		// Serialize with source writers (whose DB triggers advance this row), then
 		// take the project CAS. All neighbor reads use the same transaction.
@@ -90,6 +93,22 @@ func UpdateLogExclusionsWithPlacements(projectID, sectionID, userID string, inpu
 		if count != int64(len(input.MessageIDs)) {
 			return logError("NOT_FOUND", "消息不存在")
 		}
+		var previous []string
+		if err := tx.Model(&model.LogMessageExclusionModel{}).Where("project_id = ? AND section_id = ? AND message_id IN ?", p.ID, sectionID, input.MessageIDs).Pluck("message_id", &previous).Error; err != nil {
+			return err
+		}
+		wasExcluded := make(map[string]bool, len(previous))
+		for _, id := range previous {
+			wasExcluded[id] = true
+		}
+		for _, id := range input.MessageIDs {
+			if wasExcluded[id] != *input.Excluded {
+				result.ChangedMessageIDs = append(result.ChangedMessageIDs, id)
+			}
+		}
+		if input.RequireChange && len(result.ChangedMessageIDs) != len(input.MessageIDs) {
+			return logError("VERSION_CONFLICT", "消息的排除状态已变化，无法回放")
+		}
 		if *input.Excluded {
 			rows := make([]model.LogMessageExclusionModel, 0, len(input.MessageIDs))
 			for _, id := range input.MessageIDs {
@@ -114,6 +133,22 @@ func UpdateLogExclusionsWithPlacements(projectID, sectionID, userID string, inpu
 		}
 		if *input.Excluded {
 			result.Placements, err = logExcludedElementPlacements(sectionID, elements, selected, source)
+			if err == nil && len(input.Restore) != 0 {
+				var restored []LogElementPlacement
+				restored, err = logRestoredElementPlacements(sectionID, elements, input.Restore, source(false))
+				if err == nil && len(restored) > 0 {
+					byID := make(map[string]bool, len(restored))
+					for _, placement := range restored {
+						byID[placement.ElementID] = true
+					}
+					for _, placement := range result.Placements {
+						if !byID[placement.ElementID] {
+							restored = append(restored, placement)
+						}
+					}
+					result.Placements = restored
+				}
+			}
 		} else {
 			result.Placements, err = logRestoredElementPlacements(sectionID, elements, input.Restore, source(false))
 		}

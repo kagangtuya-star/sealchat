@@ -1,4 +1,4 @@
-// LOG 排版器 v1 wire DTO（doc/log-layout/01-contract.md）。
+// LOG 排版器 v1 wire DTO。
 // 新 LOG REST 为 camelCase；消息命令仍沿用既有 snake_case 协议。
 
 export interface LogCapabilities {
@@ -13,6 +13,7 @@ export interface LogCapabilities {
   supportsContentOverrides?: boolean;
   /** 服务端支持协作在线状态、消息编辑锁与个人书签；旧版服务端缺少该字段。 */
   supportsCollaboration?: boolean;
+  supportsReorderHistory?: boolean;
 }
 
 export type LogBookmarkVisibility = 'private' | 'shared';
@@ -134,6 +135,13 @@ export interface LogExclusionResult {
   /** 旧服务端只返回版本号。 */
   placements?: LogElementAnchorChange[];
   undo?: LogExclusionRestore[];
+  changedMessageIds?: string[];
+}
+
+export interface LogReorderHistoryReceipt {
+  token: string;
+  source_version: number;
+  changed: boolean;
 }
 
 export interface LogPageSettings {

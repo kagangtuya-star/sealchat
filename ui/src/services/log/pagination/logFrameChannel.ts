@@ -13,6 +13,7 @@ import type {
   FrameRelocation,
   LayoutRequest,
 } from './logFrameHost';
+import type { LogHistoryAvailability } from './logHistoryShortcut';
 
 export class LogFrameChannel {
   protected channel: MessageChannel | null = null;
@@ -74,6 +75,9 @@ export class LogFrameChannel {
         entry.reject(new Error(String(msg.message || '打印准备失败')));
         break;
       }
+      case 'historyAction':
+        if (msg.action === 'undo' || msg.action === 'redo') this.onEvent({ type: 'historyAction', action: msg.action });
+        break;
       case 'select':
       case 'imageResize':
       case 'open':
@@ -133,6 +137,10 @@ export class LogFrameChannel {
 
   select(ids: string[]) {
     this.channel?.port1.postMessage({ type: 'select', ids });
+  }
+
+  history(state: LogHistoryAvailability | null) {
+    this.channel?.port1.postMessage({ type: 'history', state: state ? { ...state } : null });
   }
 
   relocate(state: FrameRelocation | null) {

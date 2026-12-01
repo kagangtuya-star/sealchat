@@ -230,7 +230,7 @@ func isUniqueConstraintError(err error) bool {
 	return false
 }
 
-func resolveMessageDisplayOrderForPlacement(db *gorm.DB, channelID string, placement messageOrderPlacement, currentMessageID string, fallback float64, reset *bool) (float64, error) {
+func resolveMessageDisplayOrderForPlacement(db *gorm.DB, channelID string, placement messageOrderPlacement, currentMessageID string, fallback float64, reset *bool, allowRebalance bool) (float64, error) {
 	beforeID := strings.TrimSpace(placement.BeforeID)
 	afterID := strings.TrimSpace(placement.AfterID)
 	currentMessageID = strings.TrimSpace(currentMessageID)
@@ -294,6 +294,9 @@ func resolveMessageDisplayOrderForPlacement(db *gorm.DB, channelID string, place
 	switch {
 	case beforeMsg.ID != "" && afterMsg.ID != "":
 		if !hasDisplayOrderSpace(afterMsg.DisplayOrder, beforeMsg.DisplayOrder, 1) {
+			if !allowRebalance {
+				return 0, service.ErrLogReorderNeedsRebalance
+			}
 			if err := model.RebalanceChannelDisplayOrderTx(db, channelID); err != nil {
 				return 0, err
 			}
@@ -2453,7 +2456,7 @@ func apiMessageCreate(ctx *ChatContext, data *struct {
 		resolvedOrder, err := resolveMessageDisplayOrderForPlacement(db, channelId, messageOrderPlacement{
 			BeforeID: data.BeforeID,
 			AfterID:  data.AfterID,
-		}, "", displayOrder, &reset)
+		}, "", displayOrder, &reset, true)
 		if reset {
 			broadcastDisplayOrderReset(ctx, channelId)
 		}
@@ -3814,6 +3817,7 @@ func messageReorder(ctx *ChatContext, data *messageReorderRequest, logDraft *ser
 	}
 	var draftCommit *service.LogMessageReorderCommit
 	var draftVersion int64
+	var historyCheck func(*gorm.DB, []string) (service.LogSection, error)
 	if logDraft != nil {
 		if data.ExpectedVersion == nil {
 			return nil, fmt.Errorf("INVALID_INPUT: 缺少消息版本")
@@ -3823,12 +3827,23 @@ func messageReorder(ctx *ChatContext, data *messageReorderRequest, logDraft *ser
 			return nil, err
 		}
 		draftVersion = draftCommit.DraftVersion()
+		if logDraft.History != nil {
+			historyCheck, err = service.PrepareLogReorderHistory(ctx.User.ID, data.ChannelID, logDraft.ProjectID, logDraft.SectionID)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	reset := false
-	err = db.Transaction(func(tx *gorm.DB) error {
-		if draftCommit != nil {
-			if err := draftCommit.Apply(tx); err != nil {
+	var historyResponse map[string]any
+	err = service.RunLogReorderTransaction(db, data.ChannelID, []string{data.MessageID}, historyCheck != nil, func(tx *gorm.DB, allowRebalance bool) error {
+		var history *service.LogReorderHistory
+		if historyCheck != nil {
+			var err error
+			history, err = service.CaptureLogReorderHistory(tx, ctx.User.ID, data.ClientOpID, data.ChannelID, *logDraft, draftCommit,
+				[]string{data.MessageID}, []string{data.BeforeID, data.AfterID}, historyCheck)
+			if err != nil {
 				return err
 			}
 		}
@@ -3836,11 +3851,16 @@ func messageReorder(ctx *ChatContext, data *messageReorderRequest, logDraft *ser
 			return err
 		}
 		if data.BeforeID != "" || data.AfterID != "" {
-			newOrder, err := resolveMessageDisplayOrderForPlacement(tx, data.ChannelID, messageOrderPlacement{BeforeID: data.BeforeID, AfterID: data.AfterID}, data.MessageID, msg.DisplayOrder, &reset)
+			newOrder, err := resolveMessageDisplayOrderForPlacement(tx, data.ChannelID, messageOrderPlacement{BeforeID: data.BeforeID, AfterID: data.AfterID}, data.MessageID, msg.DisplayOrder, &reset, allowRebalance)
 			if err != nil {
 				return err
 			}
 			if err := model.MessageUpdateTx(tx, msg.ID, nil, map[string]any{"display_order": newOrder}); err != nil {
+				return err
+			}
+		}
+		if draftCommit != nil {
+			if err := draftCommit.Apply(tx); err != nil {
 				return err
 			}
 		}
@@ -3851,13 +3871,24 @@ func messageReorder(ctx *ChatContext, data *messageReorderRequest, logDraft *ser
 		if draftCommit != nil {
 			result["draft_version"] = draftVersion
 		}
-		return service.RecordMessageOperation(tx, ctx.User.ID, data.ClientOpID, opHash, result)
+		if history != nil {
+			if err := history.Finish(tx, data.ClientOpID, result); err != nil {
+				return err
+			}
+			historyResponse = result
+		}
+		return history.Record(tx, ctx.User.ID, data.ClientOpID, opHash, result)
 	})
 	if err != nil {
+		if historyCheck != nil {
+			if replay := service.ReplayCommittedMessageOperation(ctx.User.ID, data.ClientOpID, opHash); replay != nil {
+				return replay, nil
+			}
+		}
 		return nil, err
 	}
 	_ = service.SyncBattleReportOrderFromDisplayMessage(data.ChannelID)
-	if draftCommit != nil {
+	if draftCommit != nil && draftVersion != logDraft.ExpectedVersion {
 		notifyLogDraftChange(ctx, logDraft.ProjectID, draftVersion)
 	}
 	if reset && msg.IsWhisper {
@@ -3918,6 +3949,9 @@ func messageReorder(ctx *ChatContext, data *messageReorderRequest, logDraft *ser
 		ctx.BroadcastEventInChannelForBot(data.ChannelID, ev)
 	}
 
+	if historyResponse != nil {
+		return historyResponse, nil
+	}
 	return &struct {
 		MessageID    string  `json:"message_id"`
 		ChannelID    string  `json:"channel_id"`
@@ -4229,6 +4263,7 @@ func apiMessageRelocateBatch(ctx *ChatContext, data *messageRelocateBatchRequest
 	}
 	targetIDs := lo.Map(groups, func(group messageRelocateGroup, _ int) string { return group.TargetMessageID })
 	var commit *service.LogMessageReorderCommit
+	var historyCheck func(*gorm.DB, []string) (service.LogSection, error)
 	if data.LogDraft != nil {
 		if (len(groups) != 1 && !data.LogDraft.VisualStep) || data.ExpectedVersions == nil || data.ClientOpID == "" {
 			return nil, fmt.Errorf("INVALID_INPUT: 批量元素落点需要消息版本和操作 ID")
@@ -4237,10 +4272,25 @@ func apiMessageRelocateBatch(ctx *ChatContext, data *messageRelocateBatchRequest
 		if err != nil {
 			return nil, err
 		}
+		if data.LogDraft.History != nil {
+			historyCheck, err = service.PrepareLogReorderHistory(ctx.User.ID, channelID, data.LogDraft.ProjectID, data.LogDraft.SectionID)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	results := make([]reorderResult, 0, len(ids))
 	reset := false
-	err = db.Transaction(func(tx *gorm.DB) error {
+	var historyResponse map[string]any
+	err = service.RunLogReorderTransaction(db, channelID, ids, historyCheck != nil, func(tx *gorm.DB, allowRebalance bool) error {
+		var history *service.LogReorderHistory
+		if historyCheck != nil {
+			var err error
+			history, err = service.CaptureLogReorderHistory(tx, ctx.User.ID, data.ClientOpID, channelID, *data.LogDraft, commit, ids, targetIDs, historyCheck)
+			if err != nil {
+				return err
+			}
+		}
 		loadMessages := func() ([]model.MessageModel, error) {
 			var messages []model.MessageModel
 			q := tx.Preload("User", func(db *gorm.DB) *gorm.DB {
@@ -4313,6 +4363,9 @@ func apiMessageRelocateBatch(ctx *ChatContext, data *messageRelocateBatchRequest
 					s.upper, s.hasUpper = remaining[gap+1].DisplayOrder, true
 				}
 				if s.hasLower && s.hasUpper && !hasDisplayOrderSpace(s.lower, s.upper, len(selected[gi])) {
+					if !allowRebalance {
+						return service.ErrLogReorderNeedsRebalance
+					}
 					if err := model.RebalanceChannelDisplayOrderTx(tx, channelID); err != nil {
 						return err
 					}
@@ -4398,16 +4451,27 @@ func apiMessageRelocateBatch(ctx *ChatContext, data *messageRelocateBatchRequest
 		if placement != "after" {
 			record["placement"] = placement
 		}
-		return service.RecordMessageOperation(tx, ctx.User.ID, data.ClientOpID, opHash, record)
+		if history != nil {
+			if err := history.Finish(tx, data.ClientOpID, record); err != nil {
+				return err
+			}
+			historyResponse = record
+		}
+		return history.Record(tx, ctx.User.ID, data.ClientOpID, opHash, record)
 	})
 	if err != nil {
+		if historyCheck != nil {
+			if replay := service.ReplayCommittedMessageOperation(ctx.User.ID, data.ClientOpID, opHash); replay != nil {
+				return replay, nil
+			}
+		}
 		return nil, err
 	}
 
 	if reset {
 		broadcastDisplayOrderReset(ctx, channelID)
 	}
-	if commit != nil {
+	if commit != nil && commit.DraftVersion() != data.LogDraft.ExpectedVersion {
 		notifyLogDraftChange(ctx, data.LogDraft.ProjectID, commit.DraftVersion())
 	}
 	channelData := channel.ToProtocolType()
@@ -4457,6 +4521,9 @@ func apiMessageRelocateBatch(ctx *ChatContext, data *messageRelocateBatchRequest
 		}
 	}
 
+	if historyResponse != nil {
+		return historyResponse, nil
+	}
 	response := struct {
 		MessageIDs       []string `json:"message_ids"`
 		TargetMessageID  string   `json:"target_message_id"`
@@ -4477,6 +4544,27 @@ func apiMessageRelocateBatch(ctx *ChatContext, data *messageRelocateBatchRequest
 		response.Placement = placement
 	}
 	return &response, nil
+}
+
+func apiLogMessageReorderRestore(ctx *ChatContext, data *service.LogReorderRestoreRequest) (any, error) {
+	channel, err := model.ChannelGet(data.ChannelID)
+	if err != nil {
+		return nil, err
+	}
+	result, err := service.RestoreLogMessageReorder(ctx.User.ID, *data, canReorderAllMessages(ctx.User.ID, channel), hasDisplayOrderSpace, displayOrderGap)
+	if err != nil {
+		return nil, err
+	}
+	if committed, ok := result.(map[string]any); ok {
+		if committed["reordered"] == true {
+			broadcastDisplayOrderReset(ctx, data.ChannelID)
+			_ = service.SyncBattleReportOrderFromDisplayMessage(data.ChannelID)
+		}
+		if version, ok := committed["draft_version"].(int64); ok && version != data.ExpectedVersion {
+			notifyLogDraftChange(ctx, data.ProjectID, version)
+		}
+	}
+	return result, nil
 }
 
 func apiMessageEditHistory(ctx *ChatContext, data *struct {

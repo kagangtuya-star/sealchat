@@ -14,7 +14,8 @@ type LogMessageReorderDraft struct {
 	ExpectedVersion int64                 `json:"expectedVersion"`
 	Placements      []LogElementPlacement `json:"placements"`
 	// VisualStep keeps unselected elements in visual order, including beside stationary messages.
-	VisualStep bool `json:"visualStep,omitempty"`
+	VisualStep bool                      `json:"visualStep,omitempty"`
+	History    *LogReorderHistoryRequest `json:"history,omitempty"`
 }
 
 type LogElementPlacement struct {
@@ -27,6 +28,7 @@ type LogMessageReorderCommit struct {
 	projectID string
 	version   int64
 	draftJSON string
+	changes   []LogExclusionRestore
 }
 
 // PrepareLogMessageReorder checks design access before entering the message write transaction.
@@ -40,7 +42,7 @@ func PrepareLogMessagesReorder(userID, channelID string, messageIDs []string, in
 	if err != nil {
 		return nil, err
 	}
-	if input.ExpectedVersion < 1 || input.ExpectedVersion >= LogMaxVersion || len(input.Placements) == 0 || len(input.Placements) > 10000 {
+	if input.ExpectedVersion < 1 || input.ExpectedVersion >= LogMaxVersion || (len(input.Placements) == 0 && input.History == nil) || len(input.Placements) > 10000 {
 		return nil, logError("INVALID_INPUT", "元素落点无效")
 	}
 	if p.DraftVersion != input.ExpectedVersion {
@@ -52,6 +54,9 @@ func PrepareLogMessagesReorder(userID, channelID string, messageIDs []string, in
 	}
 	if section.Source.ChannelID != channelID {
 		return nil, logError("PERMISSION_DENIED", "消息不属于当前来源片段")
+	}
+	if input.History != nil && len(input.Placements) == 0 {
+		return &LogMessageReorderCommit{projectID: p.ID, version: p.DraftVersion}, nil
 	}
 	var count int64
 	owners := map[string]bool{}
@@ -100,6 +105,7 @@ func PrepareLogMessagesReorder(userID, channelID string, messageIDs []string, in
 		byID[id] = element
 	}
 	seen := map[string]bool{}
+	changes := make([]LogExclusionRestore, 0, len(input.Placements))
 	for _, placement := range input.Placements {
 		element := byID[placement.ElementID]
 		if element == nil || seen[placement.ElementID] || placement.Order < 0 || placement.Order > LogMaxVersion {
@@ -113,6 +119,13 @@ func PrepareLogMessagesReorder(userID, channelID string, messageIDs []string, in
 		a := placement.Anchor
 		if oldAnchor.SectionID != input.SectionID || a.SectionID != input.SectionID || a.Kind != "message" || !owners[a.MessageID] || (a.Side != "before" && a.Side != "after") {
 			return nil, logError("INVALID_INPUT", "元素落点不能跨来源片段")
+		}
+		var oldOrder int64
+		if err := json.Unmarshal(element["order"], &oldOrder); err != nil {
+			return nil, err
+		}
+		if oldAnchor != a || oldOrder != placement.Order {
+			changes = append(changes, LogExclusionRestore{Before: LogElementPlacement{placement.ElementID, oldAnchor, oldOrder}, After: placement})
 		}
 		element["anchor"], err = json.Marshal(a)
 		if err != nil {
@@ -134,10 +147,17 @@ func PrepareLogMessagesReorder(userID, channelID string, messageIDs []string, in
 	if len(encoded) > 2<<20 {
 		return nil, logError("TOO_LARGE", "草稿超过 2MB")
 	}
-	return &LogMessageReorderCommit{projectID: p.ID, version: p.DraftVersion, draftJSON: string(encoded)}, nil
+	commit := &LogMessageReorderCommit{projectID: p.ID, version: p.DraftVersion, draftJSON: string(encoded), changes: changes}
+	if input.History != nil && len(changes) == 0 {
+		commit.draftJSON = ""
+	}
+	return commit, nil
 }
 
 func (c *LogMessageReorderCommit) Apply(tx *gorm.DB) error {
+	if c.draftJSON == "" {
+		return checkLogReorderDraftVersion(tx, c.projectID, c.version)
+	}
 	r := tx.Model(&model.LogProjectModel{}).Where("id = ? AND enabled = ? AND draft_version = ?", c.projectID, true, c.version).
 		Updates(map[string]any{"draft_json": c.draftJSON, "draft_version": gorm.Expr("draft_version + 1")})
 	if r.Error != nil {
@@ -149,7 +169,12 @@ func (c *LogMessageReorderCommit) Apply(tx *gorm.DB) error {
 	return nil
 }
 
-func (c *LogMessageReorderCommit) DraftVersion() int64 { return c.version + 1 }
+func (c *LogMessageReorderCommit) DraftVersion() int64 {
+	if c.draftJSON == "" {
+		return c.version
+	}
+	return c.version + 1
+}
 
 func LogDraftChangeRecipients(projectID string, online func(string) bool) []string {
 	db := model.GetDB()

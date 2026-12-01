@@ -14,6 +14,8 @@ import { resolvePublicLinkBase } from '@/utils/publicLinkBase';
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowBackUp,
+  ArrowForwardUp,
   Book2,
   Bookmark,
   Components,
@@ -45,11 +47,14 @@ import {
 } from '@/services/log/logApi';
 import {
   listWorldChannels,
+  newClientOpId,
   relocateMessagesBatch,
   removeMessage,
   removeMessagesBatch,
   reorderMessage,
   reorderLogMessage,
+  restoreLogMessageOrder,
+  type LogMessageReorderDraft,
 } from '@/services/log/logMessageCommands';
 import {
   buildFrameDocument,
@@ -61,9 +66,10 @@ import {
 import type { FrameAnchor, FrameCollabMark, FrameDocument, FrameEvent, FrameLayoutResult, FramePrintRange, FrameProofNode, FrameProofView } from '@/services/log/pagination/logFrameHost';
 import { updateDraftImageWidth } from '@/services/log/logImageLayout';
 import { buildTemplateLibrary, messageTemplateIds } from '@/services/log/logTemplateCompiler';
-import type { LogAnchor, LogBookmark, LogBookmarkVisibility, LogDesignMessage, LogElement, LogElementType, LogExclusionRestore, LogExclusionResult, LogPresence, LogProjectContext, LogProtocolMessage, LogSection, LogStylePackage } from '@/types/log';
+import type { LogAnchor, LogBookmark, LogBookmarkVisibility, LogDesignMessage, LogElement, LogElementPlacement, LogElementType, LogExclusionRestore, LogExclusionResult, LogPresence, LogProjectContext, LogProtocolMessage, LogReorderHistoryReceipt, LogSection, LogStylePackage } from '@/types/log';
 import { LOG_ELEMENT_TYPES } from '@/types/log';
-import { useLogDraft } from '../composables/useLogDraft';
+import { useLogDraft, type LogHistoryDirection } from '../composables/useLogDraft';
+import { logHistoryShortcut } from '@/services/log/pagination/logHistoryShortcut';
 import { useLogMessageWindow } from '../composables/useLogMessageWindow';
 import { useLogAssets } from '../composables/useLogAssets';
 import { useLogAssetLibrary } from '../composables/useLogAssetLibrary';
@@ -209,7 +215,7 @@ const onDraftChanged = async (event: { projectId: string; draftVersion: number; 
   if (event.reason !== 'draft' && event.draftVersion > messageReloadedThrough) {
     pendingMessageReloadVersion = Math.max(pendingMessageReloadVersion, event.draftVersion);
   }
-  const adopted = await draftCtl.invalidate(event.draftVersion, () => known ? Promise.resolve(known) : resolveLogLayout(props.slug));
+  const adopted = await draftCtl.invalidate(event.draftVersion, () => known ? Promise.resolve(known) : resolveLogLayout(props.slug), event.reason === 'exclusions');
   if (!receivingDraftChanges || event.projectId !== projectId.value) return;
   if (adopted) commitQuerySection();
   if (pendingMessageReloadVersion && draftCtl.draftVersion.value >= pendingMessageReloadVersion) {
@@ -650,6 +656,7 @@ const openEditor = async (messageId: string, tab: 'content' | 'identity' | 'appe
   editorShow.value = true;
 };
 const onEditorSaved = (message: LogProtocolMessage, version: number, expectedOverride?: string) => {
+  draftCtl.clearHistory();
   win.applyServerMessage({ ...message, version });
   if (expectedOverride !== undefined && caps.value.editDraft) {
     let synchronized = false;
@@ -738,6 +745,69 @@ const collabTitle = computed(() => collab.others.value.map((p) => `${presenceNam
 // ---- 原消息命令 ----
 const busy = ref(false);
 const sourceChannelId = computed(() => querySection.value?.source.channelId || '');
+const sourceHeads = new Map<string, LogReorderHistoryReceipt>();
+watch(draftCtl.historyEpoch, () => sourceHeads.clear(), { flush: 'sync' });
+watch([win.sourceVersion, sourceChannelId, busy, draftCtl.historyBusy], ([version, channel, pending, replaying]) => {
+  const head = sourceHeads.get(channel);
+  // 失败的消息窗口刷新可能仍显示自己的旧版本，只有更新的来源版本才是外部修改。
+  if (head && version !== null && !pending && !replaying && version > head.source_version) draftCtl.clearHistory();
+});
+const commitReorderHistory = (
+  pid: string, sec: LogSection, placements: DraftPlacement[],
+  send: (payload: LogMessageReorderDraft) => Promise<{ draft_version?: number; history?: LogReorderHistoryReceipt }>,
+  afterCommit: () => void, visualStep = false,
+) => {
+  const channel = sec.source.channelId;
+  return draftCtl.placeElements(placements, async expectedVersion => {
+    const messagePlacements = placements.filter((placement): placement is LogElementPlacement => placement.anchor.kind === 'message');
+    if (messagePlacements.length !== placements.length) throw new Error('消息移动的元素落点无效');
+    const sourceVersion = win.sourceVersion.value;
+    const head = sourceHeads.get(channel);
+    if (!sourceVersion || (head && head.source_version !== sourceVersion)) {
+      throw new Error('来源消息版本已变化，请刷新后重试');
+    }
+    const result = await send({ projectId: pid, sectionId: sec.id, expectedVersion, placements: messagePlacements, visualStep,
+      history: { sourceVersion, sourceHead: head?.token } });
+    if (!result.history || (result.draft_version !== expectedVersion && result.draft_version !== expectedVersion + 1)) {
+      draftCtl.clearHistory();
+      throw new Error('服务端未返回有效的排序历史，请重新加载确认');
+    }
+    return { draftVersion: result.draft_version, history: result.history };
+  }, afterCommit, 'command', (result) => {
+    let token = result.history.token;
+    sourceHeads.set(channel, result.history);
+    if (!result.history.changed) return;
+    let attempt: { expectedVersion: number; sourceHead: string; clientOpId: string } | undefined;
+    return async () => {
+      const epoch = draftCtl.historyEpoch.value;
+      await draftCtl.placeElements([], async expectedVersion => {
+        const head = sourceHeads.get(channel);
+        if (projectId.value !== pid || !caps.value.editDraft || !head) throw new Error('工程、权限或来源已变化，无法恢复排序');
+        if (attempt?.expectedVersion !== expectedVersion || attempt.sourceHead !== head.token) {
+          attempt = { expectedVersion, sourceHead: head.token, clientOpId: newClientOpId('reorder-restore') };
+        }
+        try {
+          const restored = await restoreLogMessageOrder({ projectId: pid, sectionId: sec.id, channelId: channel, token, ...attempt });
+          return { draftVersion: restored.draft_version, placements: restored.placements, history: restored.history };
+        } catch (error) {
+          if (isLogError(error, 'SOURCE_CHANGED') && receivingDraftChanges
+            && projectId.value === pid && epoch === draftCtl.historyEpoch.value) {
+            draftCtl.clearHistory();
+            // Other sources are loaded afresh when selected.
+            if (sourceChannelId.value === channel) win.scheduleReload(0, true);
+          }
+          throw error;
+        }
+      }, undefined, 'replay').then(restored => {
+        if (projectId.value !== pid || epoch !== draftCtl.historyEpoch.value) return;
+        token = restored.history.token;
+        sourceHeads.set(channel, restored.history);
+        attempt = undefined;
+      });
+      await win.load({ preserveWindow: true });
+    };
+  });
+};
 const target = (item: LogDesignMessage) => ({ channelId: sourceChannelId.value, messageId: item.message.id, expectedVersion: item.version });
 const utils = useUtilsStore();
 const jumpToSource = (messageId: string) => {
@@ -759,6 +829,7 @@ const jumpToSource = (messageId: string) => {
 };
 
 const runCommand = async (label: string, fn: () => Promise<unknown>, after: () => void | Promise<void>) => {
+  if (busy.value || draftCtl.historyBusy?.value) return;
   busy.value = true;
   try {
     await fn();
@@ -766,7 +837,7 @@ const runCommand = async (label: string, fn: () => Promise<unknown>, after: () =
   } catch (error) {
     if (isLogError(error, 'VERSION_CONFLICT') && draftCtl.status.value === 'conflict') {
       toast.warning(draftCtl.lastError.value);
-    } else if (isLogError(error, 'VERSION_CONFLICT')) {
+    } else if (isLogError(error, 'VERSION_CONFLICT') || isLogError(error, 'SOURCE_CHANGED')) {
       toast.warning('消息已在别处被修改，已重新加载最新内容');
       win.scheduleReload(0, true);
     } else {
@@ -808,6 +879,19 @@ const executeVisualMove = (items: LogDesignMessage[], plan: LogDropPlan, destina
   const ids = items.map(it => it.message.id);
   const source = JSON.stringify(sec.source);
   const current = () => projectId.value === pid && querySection.value?.id === sec.id && JSON.stringify(currentSection.value?.source) === source;
+  if (caps.value.supportsReorderHistory) {
+    return runCommand('移动', () => commitReorderHistory(pid, sec, plan.placements, async payload => {
+      if (!current() || previewPublish.value || !caps.value.editDraft || items.some(it => !win.byId(it.message.id)?.capabilities.reorder)
+        || JSON.stringify(visualDestination(ids, destination)) !== JSON.stringify(plan)) throw new Error('来源、权限或落点已变化，请重新选择');
+      return single ? reorderLogMessage(commandTarget, plan, payload) : relocateMessagesBatch(batchInput, batch, payload);
+    }, () => {
+      if (current() && (plan.beforeId || plan.afterId)) win.placeLocal(ids, plan);
+    }), async () => {
+      if (!current()) return;
+      await afterBatchMove(items, !!(plan.beforeId || plan.afterId));
+      done?.();
+    });
+  }
   const send = () => plan.placements.length ? draftCtl.placeElements(plan.placements, async expectedVersion => {
     if (!current() || previewPublish.value || items.some(it => !win.byId(it.message.id)?.capabilities.reorder)
       || JSON.stringify(visualDestination(ids, destination)) !== JSON.stringify(plan)) throw new Error('来源、权限或落点已变化，请重新选择');
@@ -829,7 +913,7 @@ const saveElementMove = async (plan: () => DraftPlacement[]) => {
   const pid = projectId.value;
   const validate = () => {
     if (!sec || querySection.value !== sec || currentSection.value?.id !== sec.id || projectId.value !== pid
-      || !caps.value.editDraft || draftCtl.paused.value || previewPublish.value) throw new Error('来源或权限已变化，请重新选择');
+      || !caps.value.editDraft || draftCtl.paused.value || draftCtl.historyBusy.value || previewPublish.value) throw new Error('来源或权限已变化，请重新选择');
     if (draftCtl.status.value === 'conflict') throw new Error(draftCtl.lastError.value || '草稿版本冲突，请重新加载');
   };
   validate();
@@ -844,7 +928,7 @@ const saveElementMove = async (plan: () => DraftPlacement[]) => {
       return p ? { ...e, anchor: p.anchor, order: p.order } : e;
     });
     return (await saveLogDraft(pid, expected, { ...draft.value, elements })).draftVersion;
-  });
+  }, undefined, 'draft');
 };
 const relocateElement = (original: LogElement, anchor: LogAnchor) => saveElementMove(() => {
   const e = draft.value.elements.find(el => el.id === original.id);
@@ -1033,18 +1117,29 @@ const moveMulti = (dir: -1 | 1) => {
   const current = () => projectId.value === pid && querySection.value?.id === sec.id && JSON.stringify(currentSection.value?.source) === source;
   const input = batchTarget(items);
   const placements = plan.placements;
-  const send = () => placements?.length ? draftCtl.placeElements(placements, async expectedVersion => {
-    if (!current() || previewPublish.value || !caps.value.editDraft || draftCtl.paused.value
-      || items.some(it => !win.byId(it.message.id)?.capabilities.reorder)
-      || JSON.stringify(replan()) !== JSON.stringify(plan)) throw new Error('来源、权限或落点已变化，请重新选择');
-    return (await relocateMessagesBatch(input, plan, { projectId: pid, sectionId: sec.id, expectedVersion, placements, visualStep: true })).draft_version!;
-  }, () => {
+  const applyLocal = () => {
     if (!current()) return;
     for (const group of plan.groups) {
       if (group.targetMessageId) win.placeLocal(group.messageIds, plan.placement === 'before'
         ? { beforeId: group.targetMessageId } : { afterId: group.targetMessageId });
     }
-  }) : relocateMessagesBatch(input, plan);
+  };
+  if (caps.value.supportsReorderHistory) {
+    return runCommand('移动', () => commitReorderHistory(pid, sec, placements || [], async payload => {
+      if (!current() || previewPublish.value || !caps.value.editDraft || draftCtl.paused.value
+        || items.some(it => !win.byId(it.message.id)?.capabilities.reorder)
+        || JSON.stringify(replan()) !== JSON.stringify(plan)) throw new Error('来源、权限或落点已变化，请重新选择');
+      return relocateMessagesBatch(input, plan, payload);
+    }, applyLocal, true), () => {
+      if (current()) return afterBatchMove(items, plan.groups.some(group => !!group.targetMessageId));
+    });
+  }
+  const send = () => placements?.length ? draftCtl.placeElements(placements, async expectedVersion => {
+    if (!current() || previewPublish.value || !caps.value.editDraft || draftCtl.paused.value
+      || items.some(it => !win.byId(it.message.id)?.capabilities.reorder)
+      || JSON.stringify(replan()) !== JSON.stringify(plan)) throw new Error('来源、权限或落点已变化，请重新选择');
+    return (await relocateMessagesBatch(input, plan, { projectId: pid, sectionId: sec.id, expectedVersion, placements, visualStep: true })).draft_version!;
+  }, applyLocal) : relocateMessagesBatch(input, plan);
   return runCommand('移动', send, () => {
     if (current()) return afterBatchMove(items, plan.groups.some(group => !!group.targetMessageId));
   });
@@ -1140,17 +1235,43 @@ const removeSelected = () => {
 
 /** 本会话内的排除记录（服务端不提供排除列表读取接口，仅能撤销本会话内的操作）。 */
 const sessionExclusions = ref<Array<{ sectionId: string; ids: string[]; label: string; undo?: LogExclusionRestore[] }>>([]);
+watch(projectId, () => { sessionExclusions.value = []; }, { flush: 'sync' });
 const setExcluded = async (sectionIdValue: string, ids: string[], excluded: boolean, restore?: LogExclusionRestore[]) => {
-  if (busy.value || !caps.value.manageSources) return;
+  if (busy.value || draftCtl.historyBusy.value || !caps.value.manageSources) return;
   const pid = projectId.value;
   busy.value = true;
   try {
-    let result: LogExclusionResult | undefined;
-    await draftCtl.placeElements([], async (expected) => {
+    const write = (writeIds: string[], exclude: boolean, anchors?: LogExclusionRestore[], replaying = false) => draftCtl.placeElements([], async expected => {
       if (projectId.value !== pid || !caps.value.manageSources) throw new Error('工程或权限已变化，请重试');
-      result = await updateLogExclusions(pid, sectionIdValue, expected, ids, excluded, restore);
-      return result;
+      return updateLogExclusions(pid, sectionIdValue, expected, writeIds, exclude, anchors, replaying || undefined);
+    }, undefined, replaying ? 'replay' : 'command', (committed: LogExclusionResult) => {
+      let nextExcluded = !excluded;
+      let nextRestore = committed.undo;
+      const changed = committed.changedMessageIds ?? ids;
+      if (!changed.length) {
+        if (committed.placements?.length) draftCtl.clearHistory();
+        return;
+      }
+      return async () => {
+        const epoch = draftCtl.historyEpoch.value;
+        const existing = sessionExclusions.value.find(entry => entry.sectionId === sectionIdValue && changed.every(id => entry.ids.includes(id)));
+        const result = await write(changed, nextExcluded, !nextExcluded || caps.value.supportsReorderHistory ? nextRestore : undefined, true);
+        if (projectId.value !== pid || epoch !== draftCtl.historyEpoch.value) return;
+        nextRestore = result.undo;
+        sessionExclusions.value = sessionExclusions.value.flatMap(entry => {
+          if (entry.sectionId !== sectionIdValue || !entry.ids.some(id => changed.includes(id))) return [entry];
+          const remaining = entry.ids.filter(id => !changed.includes(id));
+          // Anchor repairs for a partially restored group no longer form a valid pair.
+          return remaining.length ? [{ ...entry, ids: remaining, undo: undefined, label: `${remaining.length} 条` }] : [];
+        });
+        if (nextExcluded) sessionExclusions.value = [...sessionExclusions.value, {
+          sectionId: sectionIdValue, ids: changed, undo: result.undo, label: existing?.label || `${changed.length} 条`,
+        }];
+        nextExcluded = !nextExcluded;
+        await win.load({ preserveWindow: true });
+      };
     });
+    const result = await write(ids, excluded, restore);
     return projectId.value === pid ? result : undefined;
   } catch (error) {
     toast.error(describeLogError(error, excluded ? '排除失败' : '恢复失败'));
@@ -1164,8 +1285,10 @@ const excludeSelected = async (items: LogDesignMessage[] = selectedMessages.valu
   const ids = items.map((it) => it.message.id);
   const result = await setExcluded(sec.id, ids, true);
   if (result) {
+    const changed = result.changedMessageIds ?? ids;
+    if (!changed.length) return;
     const first = nodeCache.get(ids[0])?.node;
-    sessionExclusions.value = [...sessionExclusions.value, { sectionId: sec.id, ids, undo: result.undo, label: `${ids.length} 条（${first?.speakerName || ''}：${(first?.plainText || '').slice(0, 16)}…）` }];
+    sessionExclusions.value = [...sessionExclusions.value, { sectionId: sec.id, ids: changed, undo: result.undo, label: `${changed.length} 条（${first?.speakerName || ''}：${(first?.plainText || '').slice(0, 16)}…）` }];
     selection.clear();
     void win.load({ preserveWindow: true });
     toast.success('已从本 LOG 排除，聊天原消息不受影响');
@@ -1234,6 +1357,9 @@ const onFrameEvent = (event: FrameEvent) => {
   if (ctxMenu.value.show && event.type !== 'progress' && event.type !== 'context') ctxMenu.value.show = false;
   if ((relocation.value.active || selection.multi.value) && ['imageResize', 'open', 'drop', 'action'].includes(event.type)) return;
   switch (event.type) {
+    case 'historyAction':
+      void runHistory(event.action);
+      break;
     case 'proofPick':
     case 'proofDecide':
     case 'proofNav':
@@ -1317,7 +1443,15 @@ const onEscape = () => {
   else selection.clear();
 };
 const onGlobalKey = (e: KeyboardEvent) => {
-  if (e.key === 'Escape') onEscape();
+  if (e.key === 'Escape') {
+    onEscape();
+    return;
+  }
+  const action = logHistoryShortcut(e, historyAvailability.value);
+  if (action && !batchDialog && !relocateDialog && !hasHistoryOverlay()) {
+    e.preventDefault();
+    void runHistory(action);
+  }
 };
 window.addEventListener('keydown', onGlobalKey);
 
@@ -1522,7 +1656,7 @@ const titleModel = computed({
   get: () => draft.value.title,
   set: (v: string) => draftCtl.update((d) => {
     d.title = v.slice(0, 200);
-  }),
+  }, { mergeKey: 'title' }),
 });
 // 单来源章节直接以章节出现；多来源章节分组列出其片段，选择的仍是来源片段。
 const sectionOptions = computed(() => chapters.value.map((c, i) => (c.sections.length === 1
@@ -1625,6 +1759,42 @@ const saveStatusText = computed(() => ({
   conflict: '冲突',
 }[draftCtl.status.value]));
 
+const historyOverlay = ref(false);
+const hasHistoryOverlay = () => Array.from(document.querySelectorAll<HTMLElement>('.n-modal, .n-drawer, .n-dialog, .n-popconfirm, .n-base-select-menu, .log-find__options, [aria-modal="true"]'))
+  .some(el => el.getClientRects().length > 0);
+let historyOverlayObserver: MutationObserver | undefined;
+onMounted(() => {
+  const refresh = () => { historyOverlay.value = hasHistoryOverlay(); };
+  historyOverlayObserver = new MutationObserver(refresh);
+  historyOverlayObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'hidden', 'aria-hidden'] });
+  refresh();
+});
+const historyAllowed = computed(() => caps.value.editDraft && !busy.value && !previewPublish.value
+  && !editorShow.value && !insertShow.value && !sectionsShow.value && !studioOpen.value && !proofView.value?.active
+  && !exportShow.value && !pdfShow.value && !printShow.value && !bookmarkCreateTarget.value && !historyOverlay.value);
+const historyAvailability = computed(() => ({
+  undo: historyAllowed.value && draftCtl.canUndo.value,
+  redo: historyAllowed.value && draftCtl.canRedo.value,
+}));
+const historyControls = computed(() => [
+  { action: 'undo' as const, icon: ArrowBackUp, label: `撤销（${draftCtl.undoCount.value} 步，Ctrl/Cmd+Z）`, count: draftCtl.undoCount.value },
+  { action: 'redo' as const, icon: ArrowForwardUp, label: `重做（${draftCtl.redoCount.value} 步，Ctrl+Y 或 Ctrl/Cmd+Shift+Z）`, count: draftCtl.redoCount.value },
+]);
+const runHistory = async (action: LogHistoryDirection) => {
+  if (!historyAvailability.value[action] || batchDialog || relocateDialog || hasHistoryOverlay()) return;
+  try {
+    if (!await draftCtl[action]()) return;
+    const ids = new Set(draft.value.elements.map(e => e.id));
+    if (focusElementId.value && !ids.has(focusElementId.value)) focusElementId.value = null;
+    if (failedMove.value && !ids.has(failedMove.value.elementId)) failedMove.value = null;
+    selection.prune(new Set(orderedIds.value));
+    const moving = relocation.value;
+    if (moving.active && (moving.sourceMessageIds.some(id => !win.byId(id)?.capabilities.reorder)
+      || (moving.target && !relocateDestination(moving.target)))) cancelRelocate();
+  } catch (error) {
+    toast.error(describeLogError(error, action === 'undo' ? '撤销失败' : '重做失败'));
+  }
+};
 const downloadLocalDraft = () => downloadJson(`log-draft-${projectId.value}-v${draftCtl.draftVersion.value}.json`, draftCtl.localSnapshotJson());
 
 const zoomSteps = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -1670,6 +1840,7 @@ onBeforeUnmount(() => {
   closeBatchDialog();
   if (buildTimer) clearTimeout(buildTimer);
   themeObserver?.disconnect();
+  historyOverlayObserver?.disconnect();
   window.removeEventListener('keydown', onGlobalKey);
   onResizeEnd();
 });
@@ -1792,6 +1963,12 @@ onBeforeUnmount(() => {
           </span>
           <span v-if="collabPeers.length > 3" class="log-wb__peer is-more">+{{ collabPeers.length - 3 }}</span>
         </button>
+        <div v-if="caps.editDraft" class="log-wb__history" role="group" aria-label="排版历史">
+          <n-button v-for="control in historyControls" :key="control.action" size="small" quaternary
+            :title="control.label" :aria-label="control.label" :disabled="!historyAvailability[control.action]" @click="runHistory(control.action)">
+            <n-icon :component="control.icon" size="16" /><span aria-hidden="true">{{ control.count }}</span>
+          </n-button>
+        </div>
         <span class="log-wb__save" :class="`is-${draftCtl.status.value}`" :aria-label="saveStatusText" :title="draftCtl.lastError.value || `${saveStatusText} · 草稿 v${draftCtl.draftVersion.value}`">
           <i class="log-wb__save-dot" aria-hidden="true" /><span class="log-wb__optional-label">{{ saveStatusText }}</span>
         </span>
@@ -1894,6 +2071,7 @@ onBeforeUnmount(() => {
           :collab-marks="collabMarks"
           :multi="multiMode"
           :selection="selection.selected.value"
+          :history="historyAvailability"
           :proof-marks="previewPublish ? null : proofMarks"
           :proof-view="previewPublish ? null : proofView"
           :zoom="zoom"
@@ -2326,6 +2504,21 @@ onBeforeUnmount(() => {
   flex: 0 1 auto;
   min-width: min-content;
   justify-content: flex-end;
+}
+
+.log-wb__history {
+  display: inline-flex;
+  flex: none;
+}
+
+.log-wb__history .n-button {
+  width: 35px;
+  padding-inline: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.log-wb__history :deep(.n-button__content) {
+  gap: 2px;
 }
 
 .log-wb__group--actions > .log-wb__find {
@@ -3111,6 +3304,7 @@ onBeforeUnmount(() => {
 
 .is-narrow .log-wb__group--actions {
   flex: 1 1 auto;
+  min-width: 0;
   order: 2;
 }
 

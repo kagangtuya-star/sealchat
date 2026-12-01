@@ -9,11 +9,12 @@ import type { LogDraft, LogStylePackage, LogStyleRule, LogStyleSummary, LogToken
 import { builtinStyleInfo } from '../logStyleCatalog';
 import type { StyleStudioRequest } from '../logStyleWorkingCopy';
 import type { LogStyleLibrary } from '../composables/useLogStyleLibrary';
+import type { UpdateLogDraft } from '../composables/useLogDraft';
 import LogStyleSketch from './LogStyleSketch.vue';
 
 const props = defineProps<{
   draft: LogDraft;
-  update: (mutate: (d: LogDraft) => void) => boolean;
+  update: UpdateLogDraft;
   stylePackage: LogStylePackage | null;
   canEdit: boolean;
   library: LogStyleLibrary;
@@ -89,7 +90,7 @@ const tokenValue = (k: string, base: LogTokenValue) => (k in props.draft.themeTo
 const setToken = (k: string, v: LogTokenValue | null) => props.update((d) => {
   if (v === null || v === undefined || (typeof v === 'string' && /[;{}\\<>@()]/.test(v))) return;
   d.themeTokens = { ...d.themeTokens, [k]: v };
-});
+}, typeof v === 'boolean' ? undefined : { mergeKey: `token:${k}` });
 const resetToken = (k: string) => props.update((d) => {
   const next = { ...d.themeTokens };
   delete next[k];

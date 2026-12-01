@@ -11,11 +11,12 @@ import { sameAnchor } from '../logDraftOps';
 import type { FailedElementMove } from '../logDropOps';
 import { elementImageRef, setElementImageRef, type LogImageRef } from '../logAssetRefs';
 import type { LogAssetLibrary } from '../composables/useLogAssetLibrary';
+import type { UpdateLogDraft } from '../composables/useLogDraft';
 import LogImagePicker from './LogImagePicker.vue';
 
 const props = defineProps<{
   draft: LogDraft;
-  update: (mutate: (d: LogDraft) => void) => boolean;
+  update: UpdateLogDraft;
   move: (element: LogElement, anchor: LogAnchor) => Promise<void>;
   stylePackage: LogStylePackage | null;
   anchorStates: Map<string, AnchorState> | null;
@@ -71,10 +72,10 @@ watch(() => props.focusElementId, async (id) => {
   listRef.value?.querySelector(`[data-element-id="${id}"]`)?.scrollIntoView({ block: 'nearest' });
 }, { immediate: true });
 
-const mutate = (id: string, fn: (e: LogElement, d: LogDraft) => void) => props.update((d) => {
+const mutate = (id: string, fn: (e: LogElement, d: LogDraft) => void, field?: string) => props.update((d) => {
   const e = d.elements.find((x) => x.id === id);
   if (e) fn(e, d);
-});
+}, field ? { mergeKey: `element:${id}:${field}` } : undefined);
 
 const remove = (id: string) => props.update((d) => {
   d.elements = d.elements.filter((x) => x.id !== id);
@@ -117,6 +118,13 @@ const messageOptions = computed(() => props.messages.map((m, i) => ({
 const currentKey = computed(() => {
   const e = props.draft.elements.find(x => x.id === relocating.value);
   return e && keyOf(e.anchor);
+});
+watch([currentKey, messageOptions], ([current, options]) => {
+  const target = relocateTarget.value;
+  if (!relocating.value || (current && (!target.startsWith('m:') || target === current || options.some(o => o.value === target)))) return;
+  relocating.value = null;
+  openedElement = null;
+  result.value = '';
 });
 // 默认虚拟列表会定位到选中值；有未提交选择时仍需显示已保存锚点。
 const targetNodeProps: NonNullable<SelectProps['nodeProps']> = option =>
@@ -193,7 +201,7 @@ const propFields = (e: LogElement): SchemaField[] => (props.stylePackage ? schem
 const setContent = (id: string, key: string, value: unknown) => mutate(id, (e) => {
   if (value === undefined) delete e.content[key];
   else e.content[key] = value;
-});
+}, key === 'fit' || key === 'level' || key === 'depth' ? undefined : `content:${key}`);
 const setTemplate = (id: string, templateId: string) => mutate(id, (e) => {
   e.templateId = templateId;
   if (!props.stylePackage?.settingsSchema?.[templateId]) e.style = {};
@@ -208,16 +216,19 @@ const setTemplate = (id: string, templateId: string) => mutate(id, (e) => {
     e.content.props = p;
   }
 });
-const setStyle = (id: string, key: string, value: unknown) => mutate(id, (e) => {
+const mergeableField = (field: SchemaField) => !field.enum && field.type !== 'boolean' ? field.key : undefined;
+const setStyle = (id: string, field: SchemaField, value: unknown) => mutate(id, (e) => {
+  const { key } = field;
   if (value === null || value === undefined || value === '') delete e.style[key];
   else e.style[key] = value;
-});
-const setProp = (id: string, key: string, value: unknown) => mutate(id, (e) => {
+}, mergeableField(field) && `style:${field.key}`);
+const setProp = (id: string, field: SchemaField, value: unknown) => mutate(id, (e) => {
+  const { key } = field;
   const p = { ...((e.content.props as Record<string, unknown>) || {}) };
   if (value === null || value === undefined || value === '') delete p[key];
   else p[key] = value;
   e.content.props = p;
-});
+}, mergeableField(field) && `props:${field.key}`);
 const propValue = (e: LogElement, key: string) => (e.content.props as Record<string, unknown> | undefined)?.[key];
 
 const levelOptions = [1, 2, 3].map((v) => ({ label: `${v}`, value: v }));
@@ -326,20 +337,20 @@ const anchorAt = (kind: 'sectionStart' | 'sectionEnd'): LogAnchor => ({ kind, se
           <template v-else-if="e.type === 'custom'">
             <p class="log-el__hint">代码组件：参数由模板的 settingsSchema 定义。</p>
             <n-form-item v-for="f in propFields(e)" :key="`p-${f.key}`" :label="f.title">
-              <n-switch v-if="f.type === 'boolean'" :value="propValue(e, f.key) === true" @update:value="(v: boolean) => setProp(e.id, f.key, v)" />
-              <n-select v-else-if="f.enum" :value="(propValue(e, f.key) as any) ?? null" clearable :options="f.enum.map((x) => ({ label: String(x), value: x }))" @update:value="(v: unknown) => setProp(e.id, f.key, v)" />
-              <n-input-number v-else-if="f.type !== 'string'" :value="(propValue(e, f.key) as number) ?? null" :min="f.minimum ?? undefined" :max="f.maximum ?? undefined" :precision="f.type === 'integer' ? 0 : undefined" clearable @update:value="(v: number | null) => setProp(e.id, f.key, v)" />
-              <n-input v-else :value="String(propValue(e, f.key) ?? '')" :type="f.multiline ? 'textarea' : 'text'" :autosize="f.multiline ? { minRows: 3, maxRows: 12 } : undefined" :maxlength="f.maxLength ?? 2000" @update:value="(v: string) => setProp(e.id, f.key, v)" />
+              <n-switch v-if="f.type === 'boolean'" :value="propValue(e, f.key) === true" @update:value="(v: boolean) => setProp(e.id, f, v)" />
+              <n-select v-else-if="f.enum" :value="(propValue(e, f.key) as any) ?? null" clearable :options="f.enum.map((x) => ({ label: String(x), value: x }))" @update:value="(v: unknown) => setProp(e.id, f, v)" />
+              <n-input-number v-else-if="f.type !== 'string'" :value="(propValue(e, f.key) as number) ?? null" :min="f.minimum ?? undefined" :max="f.maximum ?? undefined" :precision="f.type === 'integer' ? 0 : undefined" clearable @update:value="(v: number | null) => setProp(e.id, f, v)" />
+              <n-input v-else :value="String(propValue(e, f.key) ?? '')" :type="f.multiline ? 'textarea' : 'text'" :autosize="f.multiline ? { minRows: 3, maxRows: 12 } : undefined" :maxlength="f.maxLength ?? 2000" @update:value="(v: string) => setProp(e.id, f, v)" />
             </n-form-item>
           </template>
 
           <template v-if="styleFields(e).length">
             <div class="log-el__subtitle">局部样式</div>
             <n-form-item v-for="f in styleFields(e)" :key="`s-${f.key}`" :label="f.title">
-              <n-switch v-if="f.type === 'boolean'" :value="e.style[f.key] === true" @update:value="(v: boolean) => setStyle(e.id, f.key, v)" />
-              <n-select v-else-if="f.enum" :value="(e.style[f.key] as any) ?? null" clearable :options="f.enum.map((x) => ({ label: String(x), value: x }))" @update:value="(v: unknown) => setStyle(e.id, f.key, v)" />
-              <n-input-number v-else-if="f.type !== 'string'" :value="(e.style[f.key] as number) ?? null" :min="f.minimum ?? undefined" :max="f.maximum ?? undefined" :precision="f.type === 'integer' ? 0 : undefined" clearable @update:value="(v: number | null) => setStyle(e.id, f.key, v)" />
-              <n-input v-else :value="String(e.style[f.key] ?? '')" :maxlength="f.maxLength ?? 200" @update:value="(v: string) => setStyle(e.id, f.key, v)" />
+              <n-switch v-if="f.type === 'boolean'" :value="e.style[f.key] === true" @update:value="(v: boolean) => setStyle(e.id, f, v)" />
+              <n-select v-else-if="f.enum" :value="(e.style[f.key] as any) ?? null" clearable :options="f.enum.map((x) => ({ label: String(x), value: x }))" @update:value="(v: unknown) => setStyle(e.id, f, v)" />
+              <n-input-number v-else-if="f.type !== 'string'" :value="(e.style[f.key] as number) ?? null" :min="f.minimum ?? undefined" :max="f.maximum ?? undefined" :precision="f.type === 'integer' ? 0 : undefined" clearable @update:value="(v: number | null) => setStyle(e.id, f, v)" />
+              <n-input v-else :value="String(e.style[f.key] ?? '')" :maxlength="f.maxLength ?? 200" @update:value="(v: string) => setStyle(e.id, f, v)" />
             </n-form-item>
           </template>
           <p v-else class="log-el__hint">此模板没有可调的局部样式。</p>
