@@ -999,6 +999,8 @@ export interface SChannel extends Channel {
   characterApiReason?: string;
   backgroundAttachmentId?: string;
   backgroundSettings?: ChannelBackgroundSettings | string;
+  /** 非空表示该频道是从消息创建的讨论区，值为父频道 ID。 */
+  discussionParentId?: string;
 }
 
 export type APIMessageCreateResp = Message

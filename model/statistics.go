@@ -43,7 +43,8 @@ func CountWorlds() (int64, error) {
 // CountChannels 返回正常状态的公共频道数量（不含私聊）。
 func CountChannels() (int64, error) {
 	var count int64
-	err := db.Model(&ChannelModel{}).Where("status NOT IN ? AND is_private = ?", []string{ChannelStatusDeleted, ChannelStatusArchived}, false).Count(&count).Error
+	// 讨论区是消息衍生的会话，不计入频道数量。
+	err := db.Model(&ChannelModel{}).Where("status NOT IN ? AND is_private = ? AND COALESCE(discussion_parent_id, '') = ''", []string{ChannelStatusDeleted, ChannelStatusArchived}, false).Count(&count).Error
 	return count, err
 }
 

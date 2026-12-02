@@ -23,6 +23,8 @@ type Channel struct {
 	BotWhisperForwardConfig string      `json:"botWhisperForwardConfig"`
 	BackgroundAttachmentId  string      `json:"backgroundAttachmentId"`
 	BackgroundSettings      string      `json:"backgroundSettings"`
+	// DiscussionParentID 非空时表示该频道是讨论区，机器人应按独立会话处理其状态。
+	DiscussionParentID string `json:"discussionParentId,omitempty"`
 }
 
 type ChannelType int

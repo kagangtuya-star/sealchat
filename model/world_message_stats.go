@@ -43,9 +43,9 @@ func worldMessageStatsSelect(prefix string) string {
 		"COALESCE(SUM(CASE WHEN " + modeExpr + " = 'ooc' THEN 1 ELSE 0 END), 0) AS ooc_messages"
 }
 
-// worldStatsChannelScope 限定为世界内非私聊、未删除（含归档）的频道。
+// worldStatsChannelScope 限定为世界内非私聊、未删除（含归档）的频道；讨论区不作为独立频道统计。
 func worldStatsChannelScope(q *gorm.DB, worldID string) *gorm.DB {
-	return q.Where("c.world_id = ? AND c.is_private = ? AND c.status IN ?",
+	return q.Where("c.world_id = ? AND c.is_private = ? AND c.status IN ? AND COALESCE(c.discussion_parent_id, '') = ''",
 		worldID, false, []string{ChannelStatusActive, ChannelStatusArchived})
 }
 

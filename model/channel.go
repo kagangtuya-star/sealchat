@@ -44,6 +44,10 @@ type ChannelModel struct {
 	// DisplayMode 频道展示形态：空值为普通聊天频道，"workbench" 为布局工作台；不影响成员、权限与公开语义。
 	DisplayMode string `json:"displayMode,omitempty" gorm:"size:24"`
 
+	// DiscussionParentID 非空表示该频道是从消息创建的讨论区，值为父频道 ID。
+	// 讨论区不使用 ParentID/RootId 层级，详见 channel_discussion.go。
+	DiscussionParentID string `json:"discussionParentId,omitempty" gorm:"size:100;index"`
+
 	FriendInfo   *FriendModel `json:"friendInfo,omitempty" gorm:"-"`
 	MembersCount int          `json:"membersCount" gorm:"-"`
 }
@@ -252,6 +256,7 @@ func (c *ChannelModel) ToProtocolType() *protocol.Channel {
 		BotWhisperForwardConfig: c.BotWhisperForwardConfig,
 		BackgroundAttachmentId:  c.BackgroundAttachmentId,
 		BackgroundSettings:      c.BackgroundSettings,
+		DiscussionParentID:      c.DiscussionParentID,
 	}
 }
 
@@ -301,6 +306,9 @@ func ChannelPrivateNew(userID1, userID2 string) (ch *ChannelModel, isNew bool) {
 func ChannelGet(id string) (*ChannelModel, error) {
 	var item ChannelModel
 	err := db.Limit(1).Find(&item, "id = ?", id).Error
+	if err == nil {
+		applyChannelDiscussionEffectiveConfig(&item)
+	}
 	return &item, err
 }
 
