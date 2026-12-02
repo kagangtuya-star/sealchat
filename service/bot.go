@@ -159,6 +159,13 @@ func botEffectiveBindingRoleIDs(channel *model.ChannelModel) []string {
 	if channelID == "" {
 		return nil
 	}
+	if parentID := strings.TrimSpace(channel.DiscussionParentID); parentID != "" && parentID != channelID {
+		// 讨论区继承父频道的机器人绑定，但机器人看到的仍是讨论区自身的频道 ID，内部状态互不共享。
+		if parent, err := model.ChannelGet(parentID); err == nil && parent != nil && parent.ID != "" && parent.DiscussionParentID == "" {
+			return botEffectiveBindingRoleIDs(parent)
+		}
+		return nil
+	}
 	roleIDs := []string{fmt.Sprintf("ch-%s-bot", channelID)}
 	if rootID := strings.TrimSpace(channel.RootId); rootID != "" && rootID != channelID {
 		roleIDs = append(roleIDs, fmt.Sprintf("ch-%s-bot", rootID))

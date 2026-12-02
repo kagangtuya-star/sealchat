@@ -52,6 +52,7 @@ type ChannelIdentityManageCandidateResult struct {
 }
 
 func ResolveChannelIdentityActor(channelID, operatorUserID, requestedTargetUserID string) (*ChannelIdentityActorContext, error) {
+	channelID = ResolveChannelResourceID(channelID) // 讨论区共享父频道的身份资源
 	channelID = strings.TrimSpace(channelID)
 	operatorUserID = strings.TrimSpace(operatorUserID)
 	requestedTargetUserID = strings.TrimSpace(requestedTargetUserID)

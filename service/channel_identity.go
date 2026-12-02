@@ -187,6 +187,7 @@ func ApplyTemporaryIdentityActivateModes(userID string, identities []*model.Chan
 }
 
 func ChannelIdentityModeConfigSet(userID, channelID, icRoleID, oocRoleID string) (*model.ChannelIdentityModeConfigModel, error) {
+	channelID = ResolveChannelResourceID(channelID) // 讨论区共享父频道的身份资源
 	userID = strings.TrimSpace(userID)
 	channelID = strings.TrimSpace(channelID)
 	icRoleID = strings.TrimSpace(icRoleID)
@@ -309,6 +310,9 @@ func ChannelIdentityCreate(userID string, input *ChannelIdentityInput) (*model.C
 }
 
 func ChannelIdentityCreateWithAccess(ownerUserID string, operatorUserID string, input *ChannelIdentityInput) (*model.ChannelIdentityModel, error) {
+	if input != nil {
+		input.ChannelID = ResolveChannelResourceID(input.ChannelID) // 讨论区共享父频道的身份资源
+	}
 	if input != nil && input.TheaterPresentation == nil {
 		input.TheaterPresentation = WorldTheaterPresentationDefaultsForChannel(input.ChannelID)
 	}
@@ -971,6 +975,7 @@ func ChannelIdentityDelete(userID string, channelID string, identityID string) e
 }
 
 func ChannelIdentityDeleteWithAccess(ownerUserID string, operatorUserID string, channelID string, identityID string) error {
+	channelID = ResolveChannelResourceID(channelID) // 讨论区共享父频道的身份资源
 	identity, err := model.ChannelIdentityValidateOwnership(identityID, ownerUserID, channelID)
 	if err != nil {
 		return err
@@ -1054,6 +1059,7 @@ func channelIdentityReferencedTheaterAssetIDs(identity *model.ChannelIdentityMod
 }
 
 func ChannelIdentityResolve(userID string, channelID string, identityID string) (*model.ChannelIdentityModel, error) {
+	channelID = ResolveChannelResourceID(channelID) // 讨论区共享父频道的身份资源
 	if identityID == "" {
 		identity, err := model.ChannelIdentityFindDefault(channelID, userID)
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1069,6 +1075,7 @@ func ChannelIdentityResolve(userID string, channelID string, identityID string) 
 }
 
 func ChannelIdentityEnsureDefault(channelID string, userID string) error {
+	channelID = ResolveChannelResourceID(channelID) // 讨论区共享父频道的身份资源
 	_, err := model.ChannelIdentityFindDefault(channelID, userID)
 	if err == nil {
 		return nil
@@ -1124,6 +1131,14 @@ func ChannelIdentityValidateMessageIdentity(userID string, channelID string, ide
 		return nil, nil
 	}
 
+	if ResolveChannelResourceID(channelID) != channelID {
+		// 身份属于父频道；讨论区成员行会在发送时创建，不能把首次回复误判为不在频道内。
+		if !ChannelDiscussionCanRead(userID, channelID) {
+			return nil, fmt.Errorf("无权访问该讨论区")
+		}
+		return identity, nil
+	}
+
 	member, err := model.MemberGetByUserIDAndChannelIDBase(userID, channelID, "", false)
 	if err != nil {
 		return nil, err
@@ -1137,6 +1152,7 @@ func ChannelIdentityValidateMessageIdentity(userID string, channelID string, ide
 // EnsureHiddenDefaultIdentity 确保用户在频道内有一个隐形默认身份
 // 如果不存在则根据用户主页信息自动创建
 func EnsureHiddenDefaultIdentity(userID string, channelID string) (*model.ChannelIdentityModel, error) {
+	channelID = ResolveChannelResourceID(channelID) // 讨论区共享父频道的身份资源
 	userID = strings.TrimSpace(userID)
 	channelID = strings.TrimSpace(channelID)
 	if userID == "" || channelID == "" {

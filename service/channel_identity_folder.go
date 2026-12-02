@@ -22,6 +22,7 @@ type ChannelIdentityFolderInput struct {
 }
 
 func ChannelIdentityListByUser(channelID string, userID string) (*ChannelIdentityListResult, error) {
+	channelID = ResolveChannelResourceID(channelID) // 讨论区共享父频道的身份资源
 	// 使用 ListVisible 排除隐形身份，用户无法看到自动创建的隐形默认身份
 	items, err := model.ChannelIdentityListVisible(channelID, userID)
 	if err != nil {
@@ -75,6 +76,7 @@ func ChannelIdentityListByUser(channelID string, userID string) (*ChannelIdentit
 }
 
 func ChannelIdentityFoldersValidateOwnership(channelID string, userID string, folderIDs []string) ([]*model.ChannelIdentityFolderModel, error) {
+	channelID = ResolveChannelResourceID(channelID) // 讨论区共享父频道的身份资源
 	ids := sanitizeFolderIDs(folderIDs)
 	if len(ids) == 0 {
 		return []*model.ChannelIdentityFolderModel{}, nil
@@ -94,6 +96,9 @@ func ChannelIdentityFolderCreate(userID string, input *ChannelIdentityFolderInpu
 }
 
 func ChannelIdentityFolderCreateWithAccess(ownerUserID string, operatorUserID string, input *ChannelIdentityFolderInput) (*model.ChannelIdentityFolderModel, error) {
+	if input != nil {
+		input.ChannelID = ResolveChannelResourceID(input.ChannelID) // 讨论区共享父频道的身份资源
+	}
 	if input == nil {
 		return nil, errors.New("参数错误")
 	}
@@ -135,6 +140,7 @@ func ChannelIdentityFolderUpdate(userID string, channelID string, folderID strin
 }
 
 func ChannelIdentityFolderUpdateWithAccess(ownerUserID string, operatorUserID string, channelID string, folderID string, input *ChannelIdentityFolderInput) (*model.ChannelIdentityFolderModel, error) {
+	channelID = ResolveChannelResourceID(channelID) // 讨论区共享父频道的身份资源
 	if input == nil {
 		return nil, errors.New("参数错误")
 	}
@@ -164,6 +170,7 @@ func ChannelIdentityFolderDelete(userID string, channelID string, folderID strin
 }
 
 func ChannelIdentityFolderDeleteWithAccess(ownerUserID string, operatorUserID string, channelID string, folderID string) error {
+	channelID = ResolveChannelResourceID(channelID) // 讨论区共享父频道的身份资源
 	if _, err := model.ChannelIdentityFolderEnsureOwnership(folderID, ownerUserID, channelID); err != nil {
 		return err
 	}
@@ -180,6 +187,7 @@ func ChannelIdentityFolderToggleFavorite(userID string, channelID string, folder
 }
 
 func ChannelIdentityFolderToggleFavoriteWithAccess(ownerUserID string, operatorUserID string, channelID string, folderID string, favored bool) ([]string, error) {
+	channelID = ResolveChannelResourceID(channelID) // 讨论区共享父频道的身份资源
 	if _, err := model.ChannelIdentityFolderEnsureOwnership(folderID, ownerUserID, channelID); err != nil {
 		return nil, err
 	}
@@ -194,6 +202,7 @@ func ChannelIdentityFolderAssign(userID string, channelID string, identityIDs []
 }
 
 func ChannelIdentityFolderAssignWithAccess(ownerUserID string, operatorUserID string, channelID string, identityIDs []string, folderIDs []string, mode string) (map[string][]string, error) {
+	channelID = ResolveChannelResourceID(channelID) // 讨论区共享父频道的身份资源
 	ids := sanitizeIdentityIDs(identityIDs)
 	if len(ids) == 0 {
 		return nil, errors.New("请选择要操作的角色")

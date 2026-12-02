@@ -146,6 +146,9 @@ func CanReadChannelByUserId(userId, channelId string) bool {
 	if strings.TrimSpace(channelId) == "" {
 		return false
 	}
+	if ChannelDiscussionParentID(channelId) != "" {
+		return ChannelDiscussionCanRead(userId, channelId)
+	}
 	chIds, _ := readableChannelIDsByUserID(userId, []string{channelId})
 	return lo.Contains(chIds, channelId)
 }
@@ -218,7 +221,7 @@ func ChannelListQuery(userId, worldID string) (*gorm.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	return q.Where("world_id = ? AND status = ? AND is_private = ? AND id IN ?", worldID, "active", false, allowed), nil
+	return q.Where("world_id = ? AND status = ? AND is_private = ? AND COALESCE(discussion_parent_id, '') = '' AND id IN ?", worldID, "active", false, allowed), nil
 }
 
 func ChannelListByWorld(worldID string) ([]*model.ChannelModel, error) {
@@ -227,7 +230,7 @@ func ChannelListByWorld(worldID string) ([]*model.ChannelModel, error) {
 		return items, nil
 	}
 	err := model.GetDB().
-		Where("world_id = ? AND status = ? AND is_private = ?", worldID, "active", false).
+		Where("world_id = ? AND status = ? AND is_private = ? AND COALESCE(discussion_parent_id, '') = ''", worldID, "active", false).
 		Order("sort_order DESC").
 		Order("created_at ASC").
 		Find(&items).Error
@@ -365,7 +368,7 @@ func CanGuestAccessChannel(channelID string) (*model.ChannelModel, error) {
 	if IsChannelDeletedForAccess(channel) {
 		return nil, errors.New("频道已被解散")
 	}
-	if channel.IsPrivate || strings.ToLower(strings.TrimSpace(channel.PermType)) != "public" {
+	if channel.IsPrivate || channel.DiscussionParentID != "" || strings.ToLower(strings.TrimSpace(channel.PermType)) != "public" {
 		return nil, errors.New("频道不可公开访问")
 	}
 	if channel.RootId != "" {
@@ -417,7 +420,8 @@ func CanObserverAccessChannel(channelID, observerWorldID string) (*model.Channel
 	if channel == nil || strings.TrimSpace(channel.ID) == "" {
 		return nil, errors.New("频道不存在")
 	}
-	if channel.IsPrivate {
+	if channel.IsPrivate || channel.DiscussionParentID != "" {
+		// 讨论区首版不对 OB 旁观开放：其受众依赖父频道成员与来源消息可见性，旁观身份无法满足。
 		return nil, errors.New("频道不可旁观访问")
 	}
 	if strings.TrimSpace(channel.WorldID) != observerWorldID {
