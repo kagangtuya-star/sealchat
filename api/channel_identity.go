@@ -72,7 +72,7 @@ func ChannelIdentityList(c *fiber.Ctx) error {
 			ChannelID: channelID, TargetUserID: ctx.TargetUserID, OperatorUserID: ctx.OperatorUserID, Reason: "identity-repair",
 		})
 	}
-	config, err := model.ChannelIdentityModeConfigGet(ctx.TargetUserID, channelID)
+	config, err := model.ChannelIdentityModeConfigGet(ctx.TargetUserID, service.ResolveChannelResourceID(channelID))
 	if err != nil {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{
 			"error": err.Error(),

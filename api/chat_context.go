@@ -70,6 +70,14 @@ func (ctx *ChatContext) rangeChannelConnMaps(channelId string, f func(userId str
 	if ctx == nil || ctx.UserId2ConnInfo == nil || channelId == "" || f == nil {
 		return
 	}
+	allowed := channelDiscussionRecipientFilter(channelId)
+	visit := f
+	f = func(userID string, connMap *utils.SyncMap[*WsSyncConn, *ConnInfo], indexed bool) bool {
+		if !allowed(userID) {
+			return true
+		}
+		return visit(userID, connMap, indexed)
+	}
 	includeObservers := len(includeUnindexedObservers) > 0 && includeUnindexedObservers[0]
 	if ctx.ChannelUsersMap != nil {
 		if userSet, ok := ctx.ChannelUsersMap.Load(channelId); ok && userSet != nil {
@@ -554,7 +562,11 @@ func (ctx *ChatContext) BroadcastEventInChannelToUsers(channelId string, userIds
 	}
 	data.Timestamp = time.Now().Unix()
 	class := reliableClassForChannelEvent(data)
+	allowed := channelDiscussionRecipientFilter(channelId)
 	for userId := range targets {
+		if !allowed(userId) {
+			continue
+		}
 		value, ok := ctx.UserId2ConnInfo.Load(userId)
 		if !ok || value == nil {
 			continue

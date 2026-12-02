@@ -936,6 +936,7 @@ func apiMessageDelete(ctx *ChatContext, data *messageDeletePayload) (any, error)
 		}
 
 		_ = model.WebhookEventLogAppendForMessage(data.ChannelID, "message-deleted", item.ID)
+		go notifyChannelDiscussionMessagesChanged(data.ChannelID, item.ID)
 
 		return &struct {
 			Success bool `json:"success"`
@@ -1095,6 +1096,7 @@ func apiMessageRemove(ctx *ChatContext, data *messageRemovePayload) (any, error)
 
 		_ = model.WebhookEventLogAppendForMessage(channelID, "message-removed", msg.ID)
 	}
+	go notifyChannelDiscussionMessagesChanged(channelID, ids...)
 
 	return &messageRemoveResult{
 		Success:    true,
@@ -2124,6 +2126,14 @@ func apiMessageCreate(ctx *ChatContext, data *struct {
 		}
 	}
 
+	isDiscussionChannel := len(channelId) < 30 && service.ChannelDiscussionParentID(channelId) != ""
+	if isDiscussionChannel {
+		// 讨论区的归档、锁定与父频道状态在写入前统一校验，失败时明确返回原因（包括机器人回复）。
+		if err := service.ChannelDiscussionCheckSend(ctx.User.ID, channelId, ctx.User.IsBot); err != nil {
+			return nil, err
+		}
+	}
+
 	identity, err := service.ChannelIdentityValidateMessageIdentity(ctx.User.ID, data.ChannelID, data.IdentityID)
 	if err != nil {
 		return nil, err
@@ -2197,7 +2207,19 @@ func apiMessageCreate(ctx *ChatContext, data *struct {
 	channelData := channel.ToProtocolType()
 	if !ctx.User.IsBot {
 		if defaultDiceExpr, matched := parseConfiguredChannelDefaultDiceSetCommand(content); matched {
-			if _, err := updateChannelDefaultDice(ctx, channel.ID, defaultDiceExpr); err != nil {
+			if isDiscussionChannel {
+				// 讨论区内设置默认骰只写入讨论区的局部覆盖，不修改父频道。
+				if _, err := service.ChannelDiscussionUpdateConfig(ctx.User.ID, channel.ID, service.ChannelDiscussionConfigPatch{
+					DefaultDiceExpr: &service.ChannelDiscussionDefaultDicePatch{Value: defaultDiceExpr},
+				}); err != nil {
+					return nil, err
+				}
+				if refreshed, refreshErr := model.ChannelGet(channelId); refreshErr == nil && refreshed.ID != "" {
+					channel = refreshed
+					channelData = channel.ToProtocolType()
+				}
+				go broadcastChannelDiscussionUpdated(channel.ID, "config")
+			} else if _, err := updateChannelDefaultDice(ctx, channel.ID, defaultDiceExpr); err != nil {
 				return nil, err
 			}
 			if !service.IsBotFeatureEffectivelyEnabled(channel) {
@@ -2374,6 +2396,13 @@ func apiMessageCreate(ctx *ChatContext, data *struct {
 	if len(whisperRecipientIDs) > 10 {
 		return nil, fmt.Errorf("悄悄话收件人数量不能超过10人")
 	}
+	if isDiscussionChannel {
+		for _, id := range append([]string{whisperTo}, whisperRecipientIDs...) {
+			if id != "" && id != ctx.User.ID && !service.ChannelDiscussionCanRead(id, channelId) {
+				return nil, fmt.Errorf("悄悄话对象无法访问该讨论区")
+			}
+		}
+	}
 	if len(whisperRecipientIDs) > 0 && whisperTo == "" {
 		whisperTo = whisperRecipientIDs[0]
 	}
@@ -2386,6 +2415,10 @@ func apiMessageCreate(ctx *ChatContext, data *struct {
 		}
 		if len(channelId) < 30 {
 			member, _ := model.MemberGetByUserIDAndChannelIDBase(whisperTo, channelId, "", false)
+			if member == nil && isDiscussionChannel && service.ChannelDiscussionCanRead(whisperTo, channelId) {
+				// 讨论区成员行在首次进入时才创建；可访问讨论区的父频道成员同样可以成为悄悄话对象。
+				member, _ = model.MemberGetByUserIDAndChannelIDBase(whisperTo, channelId, "", true)
+			}
 			if member == nil {
 				return nil, nil
 			}
@@ -2705,11 +2738,13 @@ func apiMessageCreate(ctx *ChatContext, data *struct {
 		_ = model.WebhookEventLogAppend(data.ChannelID, "message-created", m.ID, "", "", "", "")
 		trace.StageDone(perfprofiler.MessageStageWebhook, webhookStarted)
 		notifyAppMessageCreated(m.ID)
-		go func(channelID string, message model.MessageModel) {
-			if err := service.RecordDigestWindowMessage(channelID, &message); err != nil {
-				log.Printf("digest-push: 记录消息摘要窗口失败 channel=%s message=%s err=%v", channelID, message.ID, err)
-			}
-		}(data.ChannelID, m)
+		if !isDiscussionChannel {
+			go func(channelID string, message model.MessageModel) {
+				if err := service.RecordDigestWindowMessage(channelID, &message); err != nil {
+					log.Printf("digest-push: 记录消息摘要窗口失败 channel=%s message=%s err=%v", channelID, message.ID, err)
+				}
+			}(data.ChannelID, m)
+		}
 
 		if isHiddenDice && len(channelId) < 30 {
 			go sendHiddenDicePrivateCopy(ctx, channelData, messageData)
@@ -2776,7 +2811,12 @@ func apiMessageCreate(ctx *ChatContext, data *struct {
 		}
 		noticeSource := worldMessageNoticeSourceFromProtocol(channel.WorldID, channelData, messageData, ctx.User.ID, m.SenderMemberName)
 		trace.StageDone(perfprofiler.MessageStageMention, mentionStarted)
-		if whisperUser != nil || channel.PermType == "private" {
+		if isDiscussionChannel {
+			discussionWhisperRecipients := lo.Uniq(append(append([]string{ctx.User.ID, whisperTo}, whisperRecipientIDs...)))
+			go afterChannelDiscussionMessageCreated(ctx, channel.Name, &m, discussionWhisperRecipients, mentionTargets, noticeSource.SpeakerName, buildWorldMessageNoticePreview(noticeSource.Content))
+			// 讨论区提醒只发给关注者与被提及者（见上）；世界级通知只维护已读状态，不推送提醒。
+			broadcastWorldMessageCreatedNotice(ctx, noticeSource, mentionTargets, false)
+		} else if whisperUser != nil || channel.PermType == "private" {
 			if !hasMention || mentionStateReady {
 				noticePreview := buildWorldMessageNoticePreview(noticeSource.Content)
 				for _, uid := range noticeTargets {
@@ -3686,6 +3726,9 @@ func apiMessageUpdateVersioned(ctx *ChatContext, data *messageUpdatePayload) (an
 			if err := model.ReplaceWhisperRecipientsTx(tx, msg.ID, pendingRecipientIDs); err != nil {
 				return err
 			}
+			if err := service.ChannelDiscussionSyncSourceAudienceTx(tx, msg.ID); err != nil {
+				return err
+			}
 		}
 		if err := tx.Where("id = ?", msg.ID).Take(&msg).Error; err != nil {
 			return err
@@ -3735,6 +3778,7 @@ func apiMessageUpdateVersioned(ctx *ChatContext, data *messageUpdatePayload) (an
 	}
 
 	_ = model.WebhookEventLogAppendForMessage(data.ChannelID, "message-updated", msg.ID)
+	go notifyChannelDiscussionMessagesChanged(data.ChannelID, msg.ID)
 
 	return &struct {
 		Message *protocol.Message `json:"message"`
