@@ -11,6 +11,7 @@ import MultiSelectFloatingBar from './components/MultiSelectFloatingBar.vue';
 import MessageForwardDialog from './components/MessageForwardDialog.vue';
 import { VirtualList } from 'vue-tiny-virtual-list';
 import { chatEvent, useChatStore, type InlineChatSplitOpenPayload, type PendingMessageJump } from '@/stores/chat';
+import type { DiscussionUpdatedEvent } from '@/features/channel-discussion/api';
 import type { Event, Message, User } from '@satorijs/protocol'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import type { AvatarDecoration, ChannelIdentity, ChannelIdentityFolder, ChannelIdentityManageCandidate, ChannelIdentityVariant, GalleryItem, SatoriMessage, UserInfo, SChannel, WhisperMeta } from '@/types'
@@ -1352,7 +1353,7 @@ const diceModeTooltip = computed(() => {
   }
   return '当前使用内置掷骰功能，点击齿轮可切换机器人掷骰模式';
 });
-const channelSendAllowed = ref(true);
+const channelSendAllowed = ref(false);
 let sendPermissionSeq = 0;
 const isBotPrivateChatChannel = (channel?: SChannel | null) => {
   if (!isPrivateChatChannel(channel)) {
@@ -1375,32 +1376,46 @@ const showDiceTrayTrigger = computed(() => shouldShowDiceTrayTrigger({
 }));
 const showDiceModeStatus = computed(() => canManageChannelFeatures.value || isCurrentBotPrivateChatChannel.value);
 const showDiceModeSettings = computed(() => canManageChannelFeatures.value && !isCurrentBotPrivateChatChannel.value);
-watch(
-  () => chat.curChannel?.id,
-  async (channelId) => {
-    const seq = ++sendPermissionSeq;
-    const currentChannel = chat.curChannel as SChannel | undefined;
-    if (!channelId || !currentChannel) {
+const refreshChannelSendPermission = async () => {
+  const seq = ++sendPermissionSeq;
+  const currentChannel = chat.curChannel;
+  const channelId = currentChannel?.id;
+  if (!channelId || !currentChannel) {
+    channelSendAllowed.value = false;
+    return;
+  }
+  if (isPrivateChatChannel(currentChannel)) {
+    channelSendAllowed.value = true;
+    return;
+  }
+  channelSendAllowed.value = false;
+  try {
+    const allowed = await chat.hasChannelPermission(channelId, 'func_channel_text_send', user.info.id);
+    if (seq === sendPermissionSeq) {
+      channelSendAllowed.value = !!allowed;
+    }
+  } catch (error) {
+    if (seq === sendPermissionSeq) {
       channelSendAllowed.value = false;
-      return;
     }
-    if (isPrivateChatChannel(currentChannel)) {
-      channelSendAllowed.value = true;
-      return;
-    }
-    try {
-      const allowed = await chat.hasChannelPermission(channelId, 'func_channel_text_send', user.info.id);
-      if (seq === sendPermissionSeq) {
-        channelSendAllowed.value = !!allowed;
-      }
-    } catch (error) {
-      if (seq === sendPermissionSeq) {
-        channelSendAllowed.value = false;
-      }
-    }
-  },
+  }
+};
+watch(
+  () => [chat.curChannel?.id, chat.curChannel?.discussionParentId, user.info.id] as const,
+  () => { void refreshChannelSendPermission(); },
   { immediate: true },
 );
+const handleDiscussionSendPermissionUpdated = (event?: DiscussionUpdatedEvent) => {
+  if (!chat.curChannel?.discussionParentId || event?.discussionId !== chat.curChannel.id || event.reason === 'message') {
+    return;
+  }
+  void refreshChannelSendPermission();
+};
+chatEvent.on('channel-discussion-updated', handleDiscussionSendPermissionUpdated);
+onBeforeUnmount(() => {
+  sendPermissionSeq += 1;
+  chatEvent.off('channel-discussion-updated', handleDiscussionSendPermissionUpdated);
+});
 const spectatorInputDisabled = computed(() => !channelSendAllowed.value);
 const webhookDrawerVisible = ref(false);
 const webhookManageAllowed = ref(false);

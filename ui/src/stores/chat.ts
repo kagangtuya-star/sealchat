@@ -30,6 +30,7 @@ import { normalizeStoredChannelIcOocMode, resolveChannelRestorePreference, resol
 import { isMobileBrowserRuntime, resolveWindowFocusState, shouldSuppressExternalNotification } from '@/utils/windowFocusState';
 import { canCreateChannelSession } from '@/utils/channelCreateGuard';
 import { buildAutoCorrectPunctuationExportPayload } from '@/utils/exportPunctuationOption';
+import { fetchDiscussion } from '@/features/channel-discussion/api';
 
 const inFlightChannelIdentityLoads = new Map<string, Promise<ChannelIdentity[]>>();
 const inFlightChannelIdentityVariantLoads = new Map<string, Promise<Record<string, ChannelIdentityVariant[]>>>();
@@ -2791,7 +2792,10 @@ export const useChatStore = defineStore({
         this.firstUnreadInfo = null;
       }
 
-      persistLastChannelForWorld(this.currentWorldId, id);
+      // 讨论区只在分屏中打开，不作为世界的“上次所在频道”。
+      if (!nextChannel.discussionParentId) {
+        persistLastChannelForWorld(this.currentWorldId, id);
+      }
       this.setIcMode(this.resolveChannelSessionRestoreMode(id).mode, id, undefined, { persist: false });
       this.setChannelUnreadCount(id, 0);
       this.setChannelMentionState(id, false);
@@ -4108,9 +4112,19 @@ export const useChatStore = defineStore({
       if (!channelId || !permKey) {
         return false;
       }
-      const targetUser = userId || useUserStore().info.id;
+      const currentUser = useUserStore().info.id;
+      const targetUser = userId || currentUser;
       if (!targetUser) {
         return false;
+      }
+      const channel = this.curChannel?.id === channelId ? this.curChannel : this.findChannelById(channelId);
+      if (channel?.discussionParentId && permKey === 'func_channel_text_send') {
+        // 讨论区不创建独立角色；发送能力还受受众、锁定与归档限制，以服务端当前用户视图为准。
+        if (this.observerMode || targetUser !== currentUser) {
+          return false;
+        }
+        const discussion = await fetchDiscussion(channelId);
+        return discussion.permissions?.canSend === true;
       }
       await this.ensureChannelPermissionCache(channelId);
       if (!this.channelMemberPermMap[channelId]) {
