@@ -3,7 +3,7 @@ import { chatEvent, useChatStore } from '@/stores/chat';
 import { useUserStore } from '@/stores/user';
 import { api } from '@/stores/_config';
 import { LayoutSidebarLeftCollapse, LayoutSidebarLeftExpand, Plus, Users, Palette, Photo, Send } from '@vicons/tabler';
-import { AppsOutline, MusicalNotesOutline, SearchOutline, BrowsersOutline, NotificationsOutline, DocumentTextOutline } from '@vicons/ionicons5';
+import { AppsOutline, MusicalNotesOutline, SearchOutline, BrowsersOutline, NotificationsOutline, DocumentTextOutline, ChatbubblesOutline } from '@vicons/ionicons5';
 import { NIcon, useDialog, useMessage } from 'naive-ui';
 import { computed, ref, shallowRef, type Component, h, defineAsyncComponent, onBeforeUnmount, onMounted, watch, withDefaults } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -25,6 +25,7 @@ import { useDisplayStore } from '@/stores/display';
 import { resolveOtherChannelUnreadAggregate } from './channelAggregateBadge';
 import ObserverFilterModal from './ObserverFilterModal.vue';
 import { connectApi, connectLaunchUrl, type ConnectLaunchSite } from '@/api/connect';
+import { useChannelDiscussionStore } from '@/features/channel-discussion/store';
 
 const AdminSettings = defineAsyncComponent(() => import('../admin/admin-settings.vue'));
 
@@ -764,6 +765,19 @@ const toggleChannelSearch = () => {
   channelSearch.togglePanel();
 };
 
+// 讨论区列表入口：普通群聊频道显示本频道讨论区，私聊等场景直接显示“我关注的”。
+const channelDiscussion = useChannelDiscussionStore();
+const discussionListActive = computed(() => channelDiscussion.panelOpen && channelDiscussion.panelView === 'list');
+const toggleDiscussionList = () => {
+  if (discussionListActive.value) {
+    channelDiscussion.closePanel();
+    return;
+  }
+  const channelId = String(chat.curChannel?.id || '');
+  const groupChannel = channelId.length > 0 && channelId.length < 30 && !(chat.curChannel as any)?.isPrivate;
+  channelDiscussion.openList(groupChannel ? channelId : '', chat.currentWorldId, groupChannel ? 'active' : 'followed');
+};
+
 const channelImagesPanelActive = computed(() => channelImages.panelVisible);
 const openChannelImagesPanel = () => {
   const channelId = chat.curChannel?.id;
@@ -1149,6 +1163,22 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
           </button>
         </template>
         <span>搜索频道消息</span>
+      </n-tooltip>
+
+      <n-tooltip v-if="chat.currentWorldId && channelDiscussion.hostMode === 'self' && !chat.isObserver" placement="bottom" trigger="hover">
+        <template #trigger>
+          <button
+            type="button"
+            class="sc-icon-button sc-search-button"
+            :class="{ 'is-active': discussionListActive }"
+            aria-label="讨论区"
+            @click="toggleDiscussionList"
+          >
+            <span v-if="channelDiscussion.followedUnreadTotal > 0" class="sc-icon-button__badge"></span>
+            <n-icon :component="ChatbubblesOutline" size="16" />
+          </button>
+        </template>
+        <span>讨论区</span>
       </n-tooltip>
 
       <n-tooltip placement="bottom" trigger="hover">

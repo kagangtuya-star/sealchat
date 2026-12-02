@@ -64,6 +64,7 @@ import {
 import { shouldRenderWhisperLabel } from '../messageMerge'
 import IdentityMetaInlineRow from './IdentityMetaInlineRow.vue'
 import MessageReactions from './MessageReactions.vue'
+import DiscussionChip from '@/features/channel-discussion/DiscussionChip.vue'
 import TwinLayerMessage from '@/components/chat/TwinLayerMessage.vue'
 import IFormEmbedFrame from '@/components/iform/IFormEmbedFrame.vue'
 import BattleReportEmbedCard from './BattleReportEmbedCard.vue'
@@ -3924,6 +3925,16 @@ const showSendingIndicator = computed(() => (
   && (props.item as any)?.showSendIndicator === true
 ));
 const canRetrySend = computed(() => props.isSelf && messageSendStatus.value === 'failed');
+
+// 讨论区摘要只在普通群聊频道的已发送消息下展示；讨论区内与私聊不再发起讨论区。
+const discussionChipChannelId = computed(() => {
+  const channel = chat.curChannel as SChannel | null | undefined;
+  const channelId = String(channel?.id || '');
+  if (!props.item?.id || props.readonly || messageSendStatus.value !== 'sent') return '';
+  if (!channelId || channelId.length >= 30 || channel?.discussionParentId) return '';
+  if (chat.observerMode || chat.isObserver) return '';
+  return channelId;
+});
 const shouldAutoplayPerformance = computed(() => {
   return shouldAutoplayPerformanceMessage(
     props.item?.createdAt,
@@ -4290,6 +4301,11 @@ const { progress: swipeReplyProgress, ready: swipeReplyReady } = swipeReply;
         :reactions="messageReactions"
         :message-id="props.item.id"
         @toggle="handleReactionToggle"
+      />
+      <DiscussionChip
+        v-if="discussionChipChannelId"
+        :channel-id="discussionChipChannelId"
+        :message-id="props.item!.id"
       />
     </div>
   </div>

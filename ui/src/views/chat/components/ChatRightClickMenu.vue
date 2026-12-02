@@ -20,6 +20,7 @@ import { copyTextWithFallback } from '@/utils/clipboard';
 import { describeMessageFavoriteError, type MessageFavoriteScope } from '@/features/message-favorites/api';
 import { summarizeFavoriteBatch } from '@/features/message-favorites/presentation';
 import { useMessageFavoriteStore } from '@/features/message-favorites/store';
+import { useChannelDiscussionStore } from '@/features/channel-discussion/store';
 const ReactionQuickPicker = defineAsyncComponent(() => import('./ReactionQuickPicker.vue'));
 const EmojiPickerModal = defineAsyncComponent(() => import('./EmojiPickerModal.vue'));
 const MultiNpcRepeatMessageModal = defineAsyncComponent(() => import('./MultiNpcRepeatMessageModal.vue'));
@@ -751,6 +752,41 @@ const clickForward = () => {
   } as any);
 };
 
+// 讨论区：只能从普通群聊频道的消息发起；讨论区内不嵌套。没有宿主面板的嵌入场景不提供入口。
+const discussionStore = useChannelDiscussionStore();
+const discussionMenu = computed(() => {
+  const raw = menuMessage.value.raw;
+  const messageId = String(raw?.id || '').trim();
+  const channel = chat.curChannel as any;
+  const channelId = String(channel?.id || '');
+  const sendStatus = String(raw?.sendStatus || 'sent').toLowerCase();
+  const available = Boolean(messageId)
+    && discussionStore.hostMode !== 'none'
+    && Boolean(channelId) && channelId.length < 30 && !channel?.discussionParentId
+    && !chat.observerMode && Boolean(user.info.id)
+    && sendStatus === 'sent' && raw?.failed !== true;
+  const existing = messageId ? discussionStore.summaryByMessage[messageId] : null;
+  return {
+    available,
+    label: existing ? '打开讨论区' : '从此消息创建讨论区',
+  };
+});
+
+const discussionOpening = ref(false);
+const clickDiscussion = async () => {
+  const messageId = String(menuMessage.value.raw?.id || '').trim();
+  chat.messageMenu.show = false;
+  if (!messageId || discussionOpening.value) return;
+  discussionOpening.value = true;
+  try {
+    await discussionStore.openForMessage(messageId);
+  } catch (error) {
+    message.error((error as Error)?.message || '打开讨论区失败');
+  } finally {
+    discussionOpening.value = false;
+  }
+};
+
 // 收藏：普通消息的主入口直接操作世界收藏；个人收藏保留为独立入口。
 const favoriteStore = useMessageFavoriteStore();
 const favoriteMenu = computed(() => {
@@ -984,6 +1020,7 @@ const clickArchiveMessagesBefore = () => {
     <context-menu-item v-if="canAddToClueBox" label="添加到线索箱" @click="clickAddToClueBox" />
     <context-menu-item v-if="canWhisper" :label="t('whisper.menu')" @click="clickWhisper" />
     <context-menu-item label="回复" @click="clickReplyTo" />
+    <context-menu-item v-if="discussionMenu.available" :label="discussionMenu.label" @click="clickDiscussion" />
     <context-menu-item v-if="canSetMessageInsertTarget" :label="insertTargetMenuLabel" @click="clickToggleMessageInsertTarget" />
     <context-menu-item v-if="canPinByRule" label="置顶消息" @click="clickPin" />
     <context-menu-item v-if="canUnpinByRule" label="取消置顶" @click="clickUnpin" />
