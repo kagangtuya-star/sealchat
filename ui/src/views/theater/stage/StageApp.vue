@@ -147,7 +147,7 @@ import {
 } from './stage-coordinate-space'
 import { buildStageLayerRows, stageLayerSelectionExpansionIds } from './stage-layer-tree'
 import { stageSelectionRootIds } from './stage-selection'
-import { stageSceneTransitionKeyframes, stageSceneTransitionOptions, stageSurfaceTransitionFrame } from './stage-scene-transition'
+import { stageSceneObjectVisualSignature, stageSceneTransitionKeyframes, stageSceneTransitionOptions, stageSurfaceTransitionFrame } from './stage-scene-transition'
 import { createSurfaceTransitionController } from './stage-surface-transition'
 import { snapStageResizeBox, type StageGridResizeSession } from './stage-grid-resize'
 import {
@@ -2085,7 +2085,7 @@ const updateEditingSceneTransition = (
   const current = editingSceneTransition.value
   if (patch.type === 'curtain') {
     editingSceneTransition.value = {
-      curtain: current.curtain,
+      ...current,
       enter: { ...current.enter, type: 'curtain' },
       exit: { ...current.exit, type: 'curtain' },
     }
@@ -2093,8 +2093,8 @@ const updateEditingSceneTransition = (
   }
   const phase = { ...current[direction], ...patch }
   editingSceneTransition.value = direction === 'enter'
-    ? { curtain: current.curtain, enter: phase, exit: { ...current.exit } }
-    : { curtain: current.curtain, enter: { ...current.enter }, exit: phase }
+    ? { ...current, enter: phase, exit: { ...current.exit } }
+    : { ...current, enter: { ...current.enter }, exit: phase }
 }
 
 const updateEditingSceneTransitionDuration = (direction: 'enter' | 'exit', value: number | null) => {
@@ -5570,6 +5570,7 @@ interface SceneMorphVisual {
 
 interface SceneMorphItem {
   object: StageObject
+  visualSignature: string
   visual: SceneMorphVisual
   ghost: Konva.Group | null
   textGhost: HTMLElement | null
@@ -5909,7 +5910,7 @@ const prepareSceneMorph = (captureCurrent: boolean, sceneId: string, previousSce
     started: false,
     completed: false,
   }
-  if (captureCurrent && sceneMorphStage) {
+  if (captureCurrent && sceneMorphStage && !nextTransition.disableObjectMorph && !previousTransition.disableObjectMorph) {
     const previousSceneObjects = props.store.state.scenes[previousSceneId]?.state.sceneObjects
       || props.store.state.liveState.sceneObjects
     const previous = new Map<string, SceneMorphItem>()
@@ -5927,6 +5928,7 @@ const prepareSceneMorph = (captureCurrent: boolean, sceneId: string, previousSce
       const textGhost = textElement ? textElement.cloneNode(true) as HTMLElement : null
       previous.set(object.id, {
         object: { ...object, transform: { ...object.transform }, metadata: { ...object.metadata } },
+        visualSignature: stageSceneObjectVisualSignature(object, previousSceneObjects),
         visual: {
           x: node.x(),
           y: node.y(),
@@ -6005,6 +6007,16 @@ const primeSceneMorphTargets = () => {
     const previous = snapshot.matches.get(object.id)
     if (!previous?.ghost) {
       snapshot.matches.delete(object.id)
+      return
+    }
+    if (
+      (Object.keys(target) as Array<keyof SceneMorphVisual>).every(key => previous.visual[key] === target[key])
+      && previous.visualSignature === stageSceneObjectVisualSignature(object, props.store.state.liveState.sceneObjects)
+    ) {
+      snapshot.matches.delete(object.id)
+      previous.ghost.remove()
+      previous.textGhost?.remove()
+      node.setAttrs(target)
       return
     }
     const morphRoot = sceneMorphRootFor(object.id)
@@ -10773,6 +10785,10 @@ onBeforeUnmount(() => {
                   @update:value="updateEditingSceneTransitionDuration('enter', $event)"
                 ><template #suffix>ms</template></n-input-number>
               </div>
+              <label class="theater-scene-editor__morph">
+                <span>关闭进出场景元件切换过渡</span>
+                <n-switch v-model:value="editingSceneTransition.disableObjectMorph" size="small" aria-label="关闭进出场景元件切换过渡" />
+              </label>
               <small
                 v-if="editingSceneTransition.enter.type === 'curtain' || editingSceneTransition.exit.type === 'curtain'"
                 class="theater-scene-editor__transition-hint"
@@ -12376,6 +12392,7 @@ onBeforeUnmount(() => {
 .theater-scene-music-preview li.is-current { color: var(--sc-primary, #63a8ff); }
 .theater-scene-editor__transition { display: grid; grid-template-columns: 58px minmax(0, 1fr) 104px; align-items: center; gap: 6px; color: var(--sc-text-secondary, #b5b5c5); font-size: 11px; }
 .theater-scene-editor__transition-hint { color: var(--sc-fg-muted, #71717a); font-size: 10px; line-height: 1.4; }
+.theater-scene-editor__morph { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--sc-text-secondary, #b5b5c5); font-size: 11px; }
 .theater-scene-editor__actions { display: flex; justify-content: flex-end; gap: 6px; }
 .theater-object-editor__transform { display: grid; grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 6px 8px; }
 .theater-object-editor__transform label { color: var(--sc-text-secondary, #b5b5c5); font-size: 12px; }

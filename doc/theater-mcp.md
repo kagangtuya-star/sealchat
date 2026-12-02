@@ -34,6 +34,8 @@
 
 场景 create 用 `sceneId, fields.name`；update 仅接受 name/switchText/order/folderId/locked/published。场景局部配置分别使用对应 operation，不能提交整份 state：surface_update 修改单个前景/背景图片、样式及场地尺寸；overlay_update/music_update/transition_update/sequence_update 分别接受 overlays/music（及 switchAudio）/transition/sequences。music_update 的 clear 清除音乐和切换音效。
 
+场景 `transition` 支持可选布尔字段 `disableObjectMorph`：为 true 时，进入或离开该场景均跳过元件之间的位置、缩放、旋转及交叉淡化补间；场景 enter/exit 和元件独立入场动画继续按原配置执行。前端新建场景默认 true，旧数据缺省为 false，复制继承原设置。允许补间时，视觉状态相同的元件（包括组合内子元件）直接显示，不播放无变化的补间。`transition_update` 整体替换 transition，修改前应读取并保留其他动画配置。
+
 对象 create 用 `objectId, sceneId, kind, fields`（sceneId 省略/null 为常驻）；update 用 objectId/fields。fields 支持名称、父组、位置、大小、旋转、缩放、z/orderKey、显隐、锁定、交互、可编辑、content/actions，以及仅 iframe 可用的 embedEventBindings（第二期）。content/actions/embedEventBindings 遵循整体替换语义，修改前先读取完整字段。`batch_update` 用 `updates[{objectId,fields}]` 复用原子 `object.batchUpdate`，只能更新已有对象；不支持混合创建、更新、删除事务。toggle 要求显式 visible 目标，重试不反向翻转。bind_character 用 identityId/ownerUserId，世界 Theater 的角色频道由 inputChannelId 指定；原生 character.bind 新增可选 inputChannelId，省略时保持原频道房间语义。
 
 每次持久化请求必须带新的 `mutationId` 和读取到的 `expectedRevision`。相同 Key、相同参数的成功请求可幂等重试；已失败 ID、跨 Key 或改参数/改 revision 的复用拒绝。revision conflict 返回 currentRevision；重新读取、规划并使用新 ID，不自动覆盖。局部 scene state 在相同 revision 读取完整状态、合并目标字段、调用原生 scene.update，保留另一 surface、音乐、叠层、序列和其他配置。MCP 来源通过原生 mutation/audit 的 `RequestSource=mcp` 与凭证关联记录。
