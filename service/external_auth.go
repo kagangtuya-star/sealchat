@@ -224,6 +224,22 @@ type ExternalAuthLaunchSite struct {
 	LaunchURL string `json:"launchUrl"`
 }
 
+// ResolveExternalAuthLaunchURL 每次点击均读取当前配置，拒绝旧菜单中的已停用/删除站点。
+func ResolveExternalAuthLaunchURL(id string) (string, error) {
+	site, err := getExternalAuthSite(id)
+	if err != nil {
+		return "", err
+	}
+	if !site.Enabled || site.LaunchURL == "" {
+		return "", ErrExternalAuthSiteNotFound
+	}
+	launch, ok := normalizeExternalAuthURL(site.LaunchURL)
+	if !ok {
+		return "", ErrExternalAuthSiteNotFound
+	}
+	return launch, nil
+}
+
 // ListExternalAuthLaunchSites 供 SealChat 内部入口展示已启用且配置了入口地址的网站。
 func ListExternalAuthLaunchSites() ([]ExternalAuthLaunchSite, error) {
 	sites := []model.ExternalAuthSiteModel{}
@@ -386,7 +402,12 @@ func (s *ExternalAuthStore) Begin(in ExternalAuthAuthorizeInput, sessionUserID s
 	if len(in.State) > externalAuthMaxStateLength {
 		return ExternalAuthBeginResult{}, externalAuthError("invalid_request")
 	}
-	r := externalAuthRequest{SiteID: site.ID, SiteName: site.Name, RedirectURI: in.RedirectURI, State: in.State, Intent: in.Intent, AutoApprove: site.AutoApprove}
+	// HTTP 层的参数可能引用 Fiber 复用的请求缓冲区；待确认请求和 code 跨请求存活，必须拥有自己的字符串。
+	r := externalAuthRequest{
+		SiteID: site.ID, SiteName: site.Name,
+		RedirectURI: strings.Clone(in.RedirectURI), State: strings.Clone(in.State), Intent: strings.Clone(in.Intent),
+		AutoApprove: site.AutoApprove,
+	}
 	if r.Intent == "" {
 		r.Intent = ExternalAuthIntentLogin
 	}

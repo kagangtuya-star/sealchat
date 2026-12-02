@@ -1091,6 +1091,10 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 		if err != nil {
 			return ctx.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": err.Error()})
 		}
+		newConfig.ConnectPublicURL, err = utils.NormalizeConnectPublicURL(newConfig.ConnectPublicURL)
+		if err != nil {
+			return ctx.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": err.Error()})
+		}
 		// External PDF tool paths are owned by PUT /admin/export-pdf; the general
 		// config form receives them sanitized and must not overwrite them.
 		if appConfig != nil {

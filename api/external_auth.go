@@ -77,9 +77,10 @@ func ExternalAuthToken(c *fiber.Ctx) error {
 	if len(c.Body()) > 8192 || c.BodyParser(&in) != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid_request"})
 	}
+	publicOrigin, webURL := externalAuthIdentityBase()
 	identity, err := externalAuthStore.Exchange(service.ExternalAuthTokenInput{
 		ClientID: strings.TrimSpace(in.ClientID), ClientSecret: in.ClientSecret, Code: in.Code, RedirectURI: in.RedirectURI,
-	}, currentAppPublicOrigin(), currentAppWebURL())
+	}, publicOrigin, webURL)
 	if err != nil {
 		code := externalAuthErrorCode(err)
 		status := fiber.StatusBadRequest
@@ -92,6 +93,17 @@ func ExternalAuthToken(c *fiber.Ctx) error {
 		return c.Status(status).JSON(fiber.Map{"error": code})
 	}
 	return c.JSON(identity)
+}
+
+func externalAuthIdentityBase() (string, string) {
+	configMutationMu.Lock()
+	defer configMutationMu.Unlock()
+	if appConfig != nil && appConfig.ConnectPublicURL != "" {
+		if u, err := url.Parse(appConfig.ConnectPublicURL); err == nil && u.Host != "" {
+			return u.Scheme + "://" + u.Host, u.EscapedPath()
+		}
+	}
+	return currentAppPublicOrigin(), currentAppWebURL()
 }
 
 func ExternalAuthRequestGet(c *fiber.Ctx) error {
@@ -139,11 +151,24 @@ func externalAuthRequestError(c *fiber.Ctx, err error) error {
 }
 
 func ExternalAuthLaunchSites(c *fiber.Ctx) error {
+	externalAuthNoStore(c)
 	items, err := service.ListExternalAuthLaunchSites()
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"message": "读取网站列表失败"})
 	}
 	return c.JSON(fiber.Map{"items": items})
+}
+
+func ExternalAuthLaunch(c *fiber.Ctx) error {
+	externalAuthNoStore(c)
+	launch, err := service.ResolveExternalAuthLaunchURL(c.Params("siteId"))
+	if errors.Is(err, service.ErrExternalAuthSiteNotFound) {
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"message": "网站不存在、已停用或未配置入口地址，请刷新菜单"})
+	}
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"message": "读取网站入口失败"})
+	}
+	return c.Redirect(launch, fiber.StatusFound)
 }
 
 func externalAuthAdminError(c *fiber.Ctx, err error) error {
@@ -159,6 +184,7 @@ func externalAuthAdminError(c *fiber.Ctx, err error) error {
 }
 
 func ExternalAuthAdminList(c *fiber.Ctx) error {
+	externalAuthNoStore(c)
 	items, err := service.ListExternalAuthSites()
 	if err != nil {
 		return externalAuthAdminError(c, err)
@@ -218,6 +244,7 @@ func bindExternalAuthUserRoutes(v1Auth fiber.Router) {
 	v1Auth.Get("/connect/requests/:requestId", ExternalAuthRequestGet)
 	v1Auth.Post("/connect/requests/:requestId", ExternalAuthRequestDecide)
 	v1Auth.Get("/connect/sites", ExternalAuthLaunchSites)
+	v1Auth.Get("/connect/sites/:siteId/launch", ExternalAuthLaunch)
 }
 
 func bindExternalAuthAdminRoutes(admin fiber.Router) {

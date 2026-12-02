@@ -761,6 +761,7 @@ export interface AdminAIQuotaListResult {
 }
 
 export interface ServerConfig {
+  connectPublicUrl?: string;
   mcp?: import('@/api/mcp').MCPConfig;
   serveAt: string;
   domain: string;

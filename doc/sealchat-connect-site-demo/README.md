@@ -90,6 +90,8 @@ node doc/sealchat-connect-site-demo/server.mjs
 
 `SEALCHAT_URL` 应包含实际部署前缀。打开 `http://localhost:5173`，未登录本站时会先尝试一次静默登录；需要绑定已有账号时，先使用示例的本站账号登录，再点击「绑定 SealChat 账号」。
 
+多网站接入时，每个示例服务使用各自独立的 `CLIENT_ID`、`CLIENT_SECRET` 和 `PUBLIC_URL`，`SEALCHAT_URL` 则与平台「外站登录」配置的 Connect 对外地址一致。平台入口和回调白名单不会修改本服务的环境变量；修改这些变量后需重启对应外站服务。完整的多网站对应关系及测试命令见 [多域名与多网站配置](../sealchat-connect.md#多域名与多网站配置)。
+
 可用 `PORT=8080` 修改监听端口；未配置 `PUBLIC_URL` 时默认生成 `http://localhost:8080`。可用 `HOST=0.0.0.0` 指定监听地址。部署在反向代理后时，`PUBLIC_URL` 填浏览器访问的公开地址，`PORT` 填实际监听端口，并在 SealChat 登记对应的完整回调地址。SealChat 和示例网站都可直接使用 HTTP，域名、局域网 IP 和本机地址均可，无需证书或额外开关。示例在 HTTP 下不会设置 Secure Cookie。
 
 例如局域网部署可设置 `SEALCHAT_URL=http://192.168.1.10:5230`、`PUBLIC_URL=http://192.168.1.20:8080`、`PORT=8080`、`HOST=0.0.0.0`，登记回调 `http://192.168.1.20:8080/auth/sealchat/callback`，再打开 `http://192.168.1.20:8080/demo`。HTTP 会明文传输认证信息；HTTPS 宿主嵌入 HTTP iframe 仍可能被浏览器拦截，可使用 HTTP 宿主或直接打开示例。

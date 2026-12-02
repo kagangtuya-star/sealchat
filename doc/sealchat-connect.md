@@ -44,6 +44,27 @@ SealChat Connect 让平台管理员认可的**独立网站**复用用户的 Seal
 
 保存后会显示一次 `client_id` 与 `client_secret`。密钥只保存哈希，丢失后只能「轮换密钥」（旧密钥立即失效）。删除或停用网站不会影响网站中已有的账号与会话。
 
+### 多域名与多网站配置
+
+在「外站登录」顶部设置 **SealChat Connect 对外地址**，填写浏览器和外站后端均可访问的完整 SealChat 地址，包含协议、端口和部署前缀，例如 `https://chat-b.example.com/sealchat`。对应配置键为 `connectPublicUrl`；保存后即时生效并持久化，重启仍保留。管理页的授权、兑换地址及身份响应中的 SealChat 头像地址使用此配置。
+
+留空时，管理页按当前前端 API 的访问地址展示联调地址，**不会选择 `domain` 列表的第一项**。为兼容已有部署，未配置时身份响应中的头像仍使用平台主域名。多域名部署建议明确指定一个稳定的登录域名；不同域名的浏览器登录态不共享，换到另一个域名可能需要重新登录。此设置不会强制改写外站已发出的授权请求，也不会修改外站进程的环境变量。
+
+每个独立网站以及测试/生产环境分别登记客户端，不要复用其他网站的 ID 和密钥：
+
+| 配置 | 网站 A | 网站 B |
+| --- | --- | --- |
+| 外站后端 `SEALCHAT_URL` | `https://chat-b.example.com/sealchat` | `https://chat-b.example.com/sealchat` |
+| 客户端 | A 的 `client_id` / 密钥 | B 的 `client_id` / 密钥 |
+| 菜单入口 | `https://a.example.com/auth/sealchat/start` | `https://b.example.com/auth/sealchat/start` |
+| 回调白名单与实际 `redirect_uri` | `https://a.example.com/auth/sealchat/callback` | `https://b.example.com/auth/sealchat/callback` |
+
+`launchUrl` 只决定菜单入口，`redirectUris` 只决定允许哪些回调；真正的回调由外站在授权请求中明确选择，兑换时必须提交同一个值。多个回调没有“默认第一项”的语义。外站同时支持多个域名时，应从预配置的域名映射中选择回调，并绑定到本次 `state`，不要直接拼接未经校验的 `Host` / 转发头。使用示例服务时，`PUBLIC_URL` 是该外站自身的公开地址，修改后需重启**外站服务**。
+
+菜单点击使用当前 SealChat 的 `GET /api/v1/connect/sites/{siteId}/launch`（包含部署前缀），携带现有登录 Cookie，由服务端实时检查站点并以不缓存的 `302` 跳转到当前入口。停用、删除或清空入口后返回 `404`，不再跳往旧地址；请求参数不能覆盖登记地址。菜单在管理员保存、展开和窗口恢复焦点时刷新。首次部署此修复时，需要刷新旧版本页面以加载新的菜单逻辑。
+
+联调时可使用每个网站的「打开入口联调」。如果仍进入错误网站，核对首次入口，以及外站返回的授权 URL 中的 `client_id`、`redirect_uri` 和授权接口所在域名；不要分享密钥、完整 code 或登录 Cookie。
+
 整个流程支持纯 HTTP 部署：SealChat、网站入口、授权跳转、回调及服务端身份兑换均不要求 HTTPS，也不需要额外开关。HTTP 会明文传输密钥、授权码和身份信息，这是为方便接入而接受的取舍。页面嵌入仍受浏览器混合内容规则约束：HTTPS 页面通常不能嵌入 HTTP iframe；纯 HTTP 场景可将宿主与示例也部署为 HTTP，或直接打开示例。
 
 ## 3. 使用流程

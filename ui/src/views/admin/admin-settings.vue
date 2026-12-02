@@ -30,7 +30,7 @@ type AdminSettingsTabExpose = {
 const props = withDefaults(defineProps<{ initialTab?: AdminTab }>(), {
   initialTab: 'basic',
 });
-const emit = defineEmits(['close']);
+const emit = defineEmits(['close', 'connect-sites-changed']);
 const router = useRouter();
 const activeTab = ref<AdminTab>(props.initialTab);
 const basicSettingsRef = ref<AdminSettingsTabExpose | null>(null);
@@ -164,7 +164,7 @@ const saveCurrentTab = async () => {
         />
       </n-tab-pane>
       <n-tab-pane name="mcp" tab="MCP 接入"><AdminMCPSettings ref="mcpSettingsRef" /></n-tab-pane>
-      <n-tab-pane name="connect" tab="外站登录"><AdminConnectSites /></n-tab-pane>
+      <n-tab-pane name="connect" tab="外站登录"><AdminConnectSites @changed="emit('connect-sites-changed')" /></n-tab-pane>
       <n-tab-pane name="ai-speech" tab="AI语音配置">
         <AdminSpeechSettings ref="speechSettingsRef" />
       </n-tab-pane>

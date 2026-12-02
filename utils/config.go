@@ -484,6 +484,7 @@ type ChannelEmbedToolsConfig struct {
 }
 
 type AppConfig struct {
+	ConnectPublicURL          string                    `json:"connectPublicUrl" yaml:"connectPublicUrl"`
 	MCP                       MCPConfig                 `json:"mcp" yaml:"mcp"`
 	ServeAt                   string                    `json:"serveAt" yaml:"serveAt"`
 	Domain                    string                    `json:"domain" yaml:"domain"`
@@ -895,6 +896,11 @@ func ReadConfig() *AppConfig {
 	config.UITextReplace = NormalizeUITextReplaceConfig(config.UITextReplace)
 	config.Certificate = NormalizeCertificateConfig(config.Certificate)
 	config.MCP = NormalizeMCPConfig(config.MCP)
+	connectPublicURL, err := NormalizeConnectPublicURL(config.ConnectPublicURL)
+	if err != nil {
+		panic(err)
+	}
+	config.ConnectPublicURL = connectPublicURL
 	if err := ValidateMCPConfig(config.MCP); err != nil {
 		panic(err)
 	}
@@ -2017,6 +2023,12 @@ func WriteConfigChecked(config *AppConfig) error {
 		return fmt.Errorf("配置复制失败: %w", err)
 	}
 	if config != nil {
+		publicURL, err := NormalizeConnectPublicURL(config.ConnectPublicURL)
+		if err != nil {
+			return err
+		}
+		config.ConnectPublicURL = publicURL
+		_ = candidateK.Set("connectPublicUrl", publicURL)
 		config.UICustomization = NormalizeUICustomizationPolicy(config.UICustomization)
 		if err := ValidateUICustomizationPolicy(config.UICustomization); err != nil {
 			return err

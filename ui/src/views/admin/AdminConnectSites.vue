@@ -2,8 +2,9 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useMessage } from 'naive-ui'
 import { useUtilsStore } from '@/stores/utils'
-import { connectAdminApi, type ConnectSite } from '@/api/connect'
+import { connectAdminApi, connectLaunchUrl, connectPublicBase, type ConnectSite } from '@/api/connect'
 
+const emit = defineEmits<{ (event: 'changed'): void }>()
 const utils = useUtilsStore()
 const message = useMessage()
 const items = ref<ConnectSite[]>([])
@@ -13,13 +14,30 @@ const editingId = ref('')
 const secret = ref<{ siteName: string, clientId: string, value: string } | null>(null)
 const form = reactive({ name: '', redirectUris: '', launchUrl: '', autoApprove: true, enabled: true })
 
-const apiBase = computed(() => {
-  const config = utils.config
-  const domain = (config?.domain || '').split(';').map(value => value.trim()).find(Boolean) || window.location.origin
-  const origin = domain.includes('://') ? new URL(domain).origin : `${window.location.protocol}//${domain}`
-  const base = (config?.webUrl || '').replace(/^\/+|\/+$/g, '')
-  return `${origin}/${base ? `${base}/` : ''}api/v1/connect`
-})
+const publicUrl = ref('')
+const savedPublicUrl = ref('')
+const publicUrlReady = ref(false)
+const publicUrlSaving = ref(false)
+const apiBase = computed(() => `${connectPublicBase(savedPublicUrl.value)}/api/v1/connect`)
+
+const loadPublicUrl = async () => {
+  await utils.configGet()
+  publicUrl.value = savedPublicUrl.value = utils.config?.connectPublicUrl || ''
+  publicUrlReady.value = true
+}
+
+const savePublicUrl = async () => {
+  publicUrlSaving.value = true
+  try {
+    await connectAdminApi.updatePublicUrl(publicUrl.value.trim())
+    await loadPublicUrl()
+    message.success('Connect 对外地址已保存；请同步更新各外站后端的 SEALCHAT_URL')
+  } catch (error) {
+    reportError(error, '保存 Connect 对外地址失败')
+  } finally {
+    publicUrlSaving.value = false
+  }
+}
 
 const reportError = (error: unknown, fallback: string) => {
   const text = (error as { response?: { data?: { message?: string } } })?.response?.data?.message
@@ -38,7 +56,7 @@ const load = async () => {
 }
 
 onMounted(() => {
-  void utils.configGet().catch(() => {})
+  void loadPublicUrl().catch(error => reportError(error, '读取 Connect 对外地址失败'))
   void load()
 })
 
@@ -72,6 +90,7 @@ const save = async () => {
       secret.value = { siteName: item.name, clientId: item.id, value: clientSecret }
     }
     editorVisible.value = false
+    emit('changed')
     await load()
   } catch (error) {
     reportError(error, '保存失败')
@@ -97,6 +116,7 @@ const remove = async (site: ConnectSite) => {
   loading.value = true
   try {
     await connectAdminApi.remove(site.id)
+    emit('changed')
     if (secret.value?.clientId === site.id) secret.value = null
     await load()
   } catch (error) {
@@ -123,10 +143,18 @@ const copy = async (text: string) => {
         为独立运行的第三方网站开启“使用 SealChat 登录 / 绑定 SealChat 账号”。网站只获得用户 ID、用户名、昵称和头像，
         不获得密码、SealChat 登录凭证或任何世界与频道权限。接入说明见文档 <code>doc/sealchat-connect.md</code>。
       </p>
-      <div class="connect-endpoints">
+      <n-form-item label="SealChat Connect 对外地址（包含部署前缀）">
+        <n-space vertical style="width: 100%">
+          <n-input v-model:value="publicUrl" :disabled="!publicUrlReady || publicUrlSaving" placeholder="https://chat.example.com/sealchat" />
+          <small class="connect-hint">留空使用当前访问地址。多域名部署建议明确指定登录域名，各外站后端的 SEALCHAT_URL 应与此一致。</small>
+          <n-button size="small" :loading="publicUrlSaving" :disabled="!publicUrlReady || publicUrl.trim() === savedPublicUrl" @click="savePublicUrl">保存对外地址</n-button>
+        </n-space>
+      </n-form-item>
+      <div v-if="publicUrlReady" class="connect-endpoints">
         <span>授权地址</span><code>{{ apiBase }}/authorize</code>
         <span>兑换地址</span><code>{{ apiBase }}/token</code>
       </div>
+      <p class="connect-hint">每个网站及测试/生产环境应分别登记客户端和密钥。入口地址只控制菜单跳转；外站实际发起的 redirect_uri 必须与该客户端登记的回调完全一致，修改白名单不会修改外站后端配置。</p>
 
       <n-alert v-if="secret" type="warning" class="connect-secret" closable @close="secret = null">
         <p><strong>{{ secret.siteName }}</strong> 的 client_secret 仅此次显示，请立即保存到网站后端配置中。</p>
@@ -153,6 +181,7 @@ const copy = async (text: string) => {
         <small>回调地址：<code v-for="uri in site.redirectUris" :key="uri" class="connect-uri">{{ uri }}</code></small>
         <small v-if="site.launchUrl">入口地址：<code class="connect-uri">{{ site.launchUrl }}</code></small>
         <n-space class="connect-actions" size="small">
+          <n-button v-if="site.enabled && site.launchUrl" size="small" tag="a" :href="connectLaunchUrl(site.id)" target="_blank" rel="noopener noreferrer">打开入口联调</n-button>
           <n-button size="small" @click="openEdit(site)">编辑</n-button>
           <n-popconfirm @positive-click="rotate(site)">
             <template #trigger><n-button size="small">轮换密钥</n-button></template>
