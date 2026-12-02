@@ -29,7 +29,7 @@ import {
   Users as UsersIcon,
   Volume as SpeechIcon,
 } from '@vicons/tabler'
-import { DocumentTextOutline, MailOutline, NotificationsOutline } from '@vicons/ionicons5'
+import { ChatbubblesOutline, DocumentTextOutline, MailOutline, NotificationsOutline } from '@vicons/ionicons5'
 
 export interface ActionRibbonCatalogItem {
   key: string
@@ -46,6 +46,7 @@ export const ACTION_RIBBON_CATALOG: readonly ActionRibbonCatalogItem[] = Object.
   { key: 'export', label: '导出记录', icon: DownloadIcon },
   { key: 'gallery', label: '表情资源', icon: EmojiIcon },
   { key: 'channel-images', label: '图片浏览', icon: PhotoIcon },
+  { key: 'discussions', label: '讨论区', icon: ChatbubblesOutline, condition: '主聊天页进入世界后可用，旁观模式不显示' },
   { key: 'clue-box', label: '线索箱', icon: ClueBoxIcon, condition: '进入频道后可用' },
   { key: 'clue-board', label: '线索画板', icon: ClueBoardIcon, condition: '进入频道后可用' },
   { key: 'battle-summary', label: '战报总结', icon: DocumentTextOutline, condition: '需开启战报功能' },

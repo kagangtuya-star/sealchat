@@ -29,7 +29,7 @@ import {
   Bolt as ShortcutCommandIcon,
   Bookmark as MessageFavoritesIcon,
 } from '@vicons/tabler'
-import { DocumentTextOutline, MailOutline, NotificationsOutline } from '@vicons/ionicons5'
+import { ChatbubblesOutline, DocumentTextOutline, MailOutline, NotificationsOutline } from '@vicons/ionicons5'
 import ObserverFilterModal from '../../components/ObserverFilterModal.vue'
 import { useSpeechStore } from '@/features/tts/store'
 import TTSWorldActivationDialog from '@/features/tts/TTSWorldActivationDialog.vue'
@@ -68,6 +68,8 @@ interface Props {
   messageFavoritesEnabled?: boolean
   messageFavoritesActive?: boolean
   channelImagesActive?: boolean
+  discussionEnabled?: boolean
+  discussionActive?: boolean
   battleSummaryEnabled?: boolean
   battleSummaryActive?: boolean
   canImport?: boolean
@@ -117,6 +119,7 @@ interface Emits {
   (e: 'open-favorites'): void
   (e: 'open-message-favorites'): void
   (e: 'open-channel-images'): void
+  (e: 'open-discussions'): void
   (e: 'open-battle-summary'): void
   (e: 'open-split'): void
   (e: 'open-theater', mode: 'standard' | 'pip'): void
@@ -206,6 +209,13 @@ const defaultActionButtons = computed<ActionButton[]>(() => {
     { key: 'export', label: '导出记录', icon: DownloadIcon, emitEvent: 'open-export', activeKey: 'exportActive' },
     { key: 'gallery', label: '表情资源', icon: EmojiIcon, emitEvent: 'open-gallery', activeKey: 'galleryActive' },
     { key: 'channel-images', label: '图片浏览', icon: PhotoIcon, emitEvent: 'open-channel-images', activeKey: 'channelImagesActive' },
+    ...(props.discussionEnabled ? [{
+      key: 'discussions',
+      label: '讨论区',
+      icon: ChatbubblesOutline,
+      emitEvent: 'open-discussions',
+      activeKey: 'discussionActive' as const,
+    }] : []),
     { key: 'clue-box', label: props.clueBoxAttention ? '线索箱 ·' : '线索箱', icon: ClueBoxIcon, emitEvent: 'toggle-clue-box', activeKey: 'clueBoxActive', disabled: () => props.clueBoxEnabled === false },
     { key: 'clue-board', label: '线索画板', icon: ClueBoardIcon, emitEvent: 'open-clue-board', activeKey: 'clueBoardActive', disabled: () => props.clueBoardEnabled === false || props.clueBoxEnabled === false },
     { key: 'battle-summary', label: '战报总结', icon: DocumentTextOutline, emitEvent: 'open-battle-summary', activeKey: 'battleSummaryActive', disabled: () => props.battleSummaryEnabled === false },

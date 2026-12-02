@@ -12,6 +12,7 @@ import MessageForwardDialog from './components/MessageForwardDialog.vue';
 import { VirtualList } from 'vue-tiny-virtual-list';
 import { chatEvent, useChatStore, type InlineChatSplitOpenPayload, type PendingMessageJump } from '@/stores/chat';
 import type { DiscussionUpdatedEvent } from '@/features/channel-discussion/api';
+import { useChannelDiscussionStore } from '@/features/channel-discussion/store';
 import type { Event, Message, User } from '@satorijs/protocol'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import type { AvatarDecoration, ChannelIdentity, ChannelIdentityFolder, ChannelIdentityManageCandidate, ChannelIdentityVariant, GalleryItem, SatoriMessage, UserInfo, SChannel, WhisperMeta } from '@/types'
@@ -4205,6 +4206,16 @@ const identitySyncPromptPending = ref(false);
 
 const isInObserverMode = () => {
   return chat.isObserver || chat.observerMode || !!chat.observerWorldId;
+};
+
+const channelDiscussion = useChannelDiscussionStore();
+const discussionEntryEnabled = computed(() => !isEmbedMode.value && channelDiscussion.hostMode === 'self' && !!chat.currentWorldId && !isInObserverMode());
+const discussionListActive = computed(() => channelDiscussion.panelOpen && channelDiscussion.panelView === 'list');
+const openDiscussionList = () => {
+  if (!discussionEntryEnabled.value) return;
+  const channel = chat.curChannel;
+  const channelId = channel?.discussionParentId || (channel && !isPrivateChatChannel(channel) ? channel.id || '' : '');
+  channelDiscussion.openList(channelId, chat.currentWorldId, channelId ? 'active' : 'followed');
 };
 
 const canManageIdentities = () => {
@@ -17275,6 +17286,8 @@ onBeforeUnmount(() => {
           :message-favorites-enabled="messageFavoritesAvailable"
           :character-remark-active="characterRemarkManagerVisible"
           :channel-images-active="channelImagesPanelVisible"
+          :discussion-enabled="discussionEntryEnabled"
+          :discussion-active="discussionListActive"
           :battle-summary-enabled="showBattleSummary"
           :battle-summary-active="battleReportDrawerVisible"
           :can-import="canManageWorldKeywords"
@@ -17316,6 +17329,7 @@ onBeforeUnmount(() => {
           @open-message-favorites="openMessageFavorites"
           @open-character-remark="characterRemarkManagerVisible = true"
           @open-channel-images="openChannelImagesPanel"
+          @open-discussions="openDiscussionList"
           @open-battle-summary="openBattleSummary"
           @open-split="openSplitView"
           @open-theater="handleOpenTheater"
