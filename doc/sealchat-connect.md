@@ -154,6 +154,7 @@ client_id=…&client_secret=…&code=…&redirect_uri=…
 6. **弹窗模式**：用 `window.open` 打开网站自己的发起地址（如 `/auth/sealchat/start?popup=1`），独立页面可在回调建立 Cookie 会话后通知原窗口刷新。消息接收方核对 `event.origin`、`event.source` 和本次请求 ID；跨站嵌入按下一项交接应用会话。弹窗必须由用户点击触发；iframe 中被拦截时应提示重试，不回退到 iframe 内的 Cookie 登录。
 7. **静默检测**：未登录访问时可用 `prompt=none` 跳转一次并记录“已尝试”，避免循环；收到 `login_required` / `interaction_required` 时直接显示网站自己的登录页。
 8. **跨站 iframe 会话**：弹窗认证成功不代表 iframe 能读取网站会话 Cookie。使用应用后端签发的短时一次性交接码，通过 `postMessage` 回传；iframe 提交自己预先生成并绑定到本次请求的随机校验凭据兑换应用令牌，后续 API 使用 `Authorization: Bearer`、`credentials: 'omit'`。应用后端负责凭据 / 来源绑定、交接码一次性消费、令牌有效期和撤销，不传递 SealChat 登录凭证。实现和接口见 [示例说明](sealchat-connect-site-demo/README.md#跨站会话流程与接口)。
+9. **刷新恢复**：普通 URL iframe 可在 `sessionStorage` 中按应用和来源保存短期应用令牌、受校验的服务地址和服务端到期时间。初始化时向部署配置指定的服务验证，再决定是否展示登录界面；过期、`401` 和退出清理缓存。opaque `srcdoc` 或存储被禁用时仅用内存。刷新不延长有效期，关闭重开也不保证恢复。需要长期静默登录时，优先评估同站 HTTPS 独立子域名与本站持久 Cookie；Cookie 不按端口隔离。见[刷新恢复与有效期](sealchat-connect-site-demo/README.md#刷新恢复与有效期)。
 9. **sandbox**：SealChat 的 IForm、工作台和相关外链容器允许 `allow-popups allow-popups-to-escape-sandbox`，登录弹窗不继承 iframe sandbox；原 iframe 保留隔离。手写嵌入代码和其他宿主需要配置相同权限，并核对全部祖先 iframe。opaque origin 的 HTML 嵌入无需开启 `allow-same-origin`；接收消息时仍必须验证服务来源、窗口和请求 ID。
 
 ## 6. 示例

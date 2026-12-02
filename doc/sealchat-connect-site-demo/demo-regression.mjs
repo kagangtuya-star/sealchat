@@ -196,29 +196,30 @@ test('最小页与后端端口、授权回调', async t => {
   })
 })
 
-function clientPage(fetchOverride) {
+function clientPage(fetchOverride, { origin = 'null', storage, base = 'http://localhost:5173' } = {}) {
   const elements = new Map()
   for (const id of ['connect-form', 'server', 'login', 'status', 'result', 'clear', 'session']) {
-    elements.set(`#${id}`, { value: 'http://localhost:5173', dataset: {}, addEventListener(name, fn) { this[name] = fn } })
+    elements.set(`#${id}`, { value: base, dataset: {}, addEventListener(name, fn) { this[name] = fn } })
   }
   const listeners = new Map()
   const popup = { closed: false, close() { this.closed = true }, location: { replace(url) { opened = new URL(url) } } }
   let opened
   const calls = []
   const window = {
+    origin, sessionStorage: storage,
     open(url) { opened = new URL(url); return popup },
     addEventListener: (name, fn) => listeners.set(name, fn),
     removeEventListener: name => listeners.delete(name),
   }
   runInNewContext(script, {
     document: { querySelector: selector => elements.get(selector) }, window,
-    location: { origin: 'null' }, crypto: webcrypto, URL, URLSearchParams, Uint8Array,
+    location: { origin, protocol: origin === 'null' ? 'about:' : new URL(origin).protocol }, crypto: webcrypto, URL, URLSearchParams, Uint8Array,
     AbortController,
     fetch: async (url, options) => {
       calls.push({ url, ...options })
       if (fetchOverride) return fetchOverride(url, options)
       const data = url.endsWith('/prepare') ? { startUrl: 'http://localhost:5173/auth/sealchat/start?demo=1&popup=1&flow=prepared' }
-        : url.endsWith('/exchange') ? { sessionToken: 'app-session-token', expiresIn: 900 }
+        : url.endsWith('/exchange') ? { sessionToken: 'a'.repeat(43), expiresIn: 900 }
         : url.endsWith('/session') ? { user: { sealchatSub: identity.sub }, expiresAt: '2099-01-01T00:00:00Z' } : { ok: true }
       return { ok: true, status: 200, json: async () => data }
     },
@@ -246,16 +247,64 @@ test('页面验证消息来源、使用随机凭据兑换令牌并以请求头�
   assert.deepEqual(JSON.parse(elements.get('#result').textContent).user, { sealchatSub: identity.sub })
   assert.equal(elements.get('#status').textContent, '认证成功，应用会话有效')
   assert.equal(JSON.parse(calls[1].body).verifier, prepared.verifier)
-  assert.equal(calls[2].headers.Authorization, 'Bearer app-session-token')
+  assert.equal(calls[2].headers.Authorization, 'Bearer ' + 'a'.repeat(43))
   assert.ok(calls.every(call => call.credentials === 'omit'))
-  assert.ok(!elements.get('#result').textContent.includes('app-session-token'))
+  assert.ok(!elements.get('#result').textContent.includes('a'.repeat(43)))
   assert.equal(elements.get('#login').disabled, false)
   assert.equal(popup.closed, true)
   assert.equal(listeners.has('message'), false)
   await elements.get('#clear').click()
   assert.equal(elements.get('#status').textContent, '尚未认证')
-  assert.equal(calls.at(-1).headers.Authorization, 'Bearer app-session-token')
+  assert.equal(calls.at(-1).headers.Authorization, 'Bearer ' + 'a'.repeat(43))
   assert.equal(elements.get('#session').disabled, true)
+})
+
+test('刷新恢复先验证服务；隔离地址、过期、401、存储不可用和退出竞态', async () => {
+  const records = new Map()
+  const storage = { getItem: key => records.get(key) ?? null, setItem: (key, value) => records.set(key, value), removeItem: key => records.delete(key) }
+  const env = { storage, origin: 'https://app.example' }
+  const page = clientPage(undefined, env)
+  await page.elements.get('#connect-form').submit({ preventDefault() {} })
+  const { requestId } = JSON.parse(page.calls[0].body)
+  await page.listeners.get('message')({ origin: 'http://localhost:5173', source: page.popup,
+    data: { type: 'sealchat-connect-demo.result', requestId, ok: true, handoffCode: 'once' } })
+  const [[key, raw]] = records
+  const saved = JSON.parse(raw)
+  assert.deepEqual(saved, { base: 'http://localhost:5173', token: 'a'.repeat(43), expiresAt: Date.parse('2099-01-01T00:00:00Z') })
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  const restored = clientPage(undefined, env)
+  assert.equal(restored.elements.get('#login').disabled, true)
+  await flush()
+  assert.equal(restored.calls.length, 1)
+  assert.equal(restored.calls[0].url, saved.base + '/api/embed/session')
+  assert.equal(restored.calls[0].credentials, 'omit')
+  assert.equal(restored.calls[0].redirect, 'error')
+  assert.equal(JSON.parse(restored.elements.get('#result').textContent).user.sealchatSub, identity.sub)
+  for (const override of [{ origin: 'null' }, { origin: 'https://another.example' }, { base: 'http://localhost:5174' },
+    { storage: { getItem() { throw Error('denied') } } }]) {
+    assert.equal(clientPage(undefined, { ...env, ...override }).calls.length, 0)
+  }
+  for (const override of [{ expiresAt: Date.now() - 1 }, { base: 'https://wrong.example' }]) {
+    records.set(key, JSON.stringify({ ...saved, ...override }))
+    assert.equal(clientPage(undefined, env).calls.length, 0)
+    assert.equal(records.size, 0)
+  }
+  records.set(key, raw)
+  clientPage(async () => { throw Error('offline') }, env)
+  await flush()
+  assert.equal(records.get(key), raw)
+  clientPage(async () => ({ ok: false, status: 401, json: async () => ({ error: 'expired' }) }), env)
+  await flush()
+  assert.equal(records.size, 0)
+  records.set(key, raw)
+  let finish
+  const stale = clientPage(url => url.endsWith('/session') ? new Promise(resolve => { finish = resolve })
+    : Promise.resolve({ ok: true, json: async () => ({ ok: true }) }), env)
+  await stale.elements.get('#clear').click()
+  finish({ ok: true, json: async () => ({ user: identity, expiresAt: new Date(saved.expiresAt).toISOString() }) })
+  await flush()
+  assert.equal(records.size, 0)
+  assert.equal(stale.elements.get('#status').textContent, '尚未认证')
 })
 
 test('取消后到达的准备响应不能重新打开登录流程', async () => {

@@ -17,7 +17,7 @@
   src="http://localhost:5173/demo"
   title="SealChat Connect 测试"
   style="width:100%;height:560px;border:0"
-  sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+  sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-popups-to-escape-sandbox"
 ></iframe>
 ```
 
@@ -45,13 +45,26 @@ iframe ── Authorization: Bearer <应用令牌> ─────────�
 4. 后端生成 **60 秒、一次性** 的交接码，只保存其哈希，绑定本次请求、凭据哈希、来源和应用用户。回调发送 `{ type: 'sealchat-connect-demo.result', requestId, ok, handoffCode, message }`。普通 origin 使用精确 `targetOrigin`；opaque origin 必须使用 `'*'`，因此接收方还必须核对 `event.origin`、`event.source` 和随机请求 ID，兑换时必须提交原始凭据。
 5. `POST /api/embed/exchange` 接受 `{ handoffCode, requestId, verifier }`。后端在核对来源、凭据和有效期后消费交接码，返回 `{ sessionToken, expiresIn: 900 }`。错误凭据或来源不能消费合法交接码，已成功兑换的交接码不能重放。
 6. `GET /api/embed/session` 必须携带 `Authorization: Bearer <sessionToken>`，返回 `{ user: { id, username, displayName, sealchatSub }, expiresAt }`。令牌独立于 SealChat 登录凭证，后端只保存令牌哈希，并绑定来源；此接口不会回退到 Cookie 认证。
-7. `POST /api/embed/logout` 携带同一请求头，立即撤销令牌。页面清除内存令牌；页面关闭或刷新后也丢失令牌。令牌 15 分钟过期后 API 返回 `401`，页面要求重新认证；示例不提供刷新令牌。
+7. `POST /api/embed/logout` 携带同一请求头，撤销该令牌。点击退出时先清除本页和标签页缓存，即使注销请求失败也不在刷新后恢复；服务端未撤销的令牌仍受原到期时间限制。
+
+### 刷新恢复与有效期
+
+| 页面环境 | 刷新后的行为 |
+| --- | --- |
+| 独立网站首页 `/` | 沿用本站 HttpOnly Cookie。生产应用需要跨重启保持登录时，应将普通会话持久化到数据库并设置有效期；本示例后端只用内存。 |
+| HTTP(S) 的 `/demo` 或普通 URL iframe | `sessionStorage` 可用时，保存短期应用令牌、服务地址和 `/api/embed/session` 返回的绝对 `expiresAt`。刷新先向原服务验证，成功后才显示 API 返回的用户。 |
+| opaque `srcdoc`、本地文件或浏览器拒绝标签页存储 | 仅使用内存令牌。当前页面仍能登录和调用 API；刷新后需再次点击认证。跨站 URL iframe 也可能被浏览器按此方式限制。 |
+
+缓存键包含应用名、页面 origin 和规范化的服务地址（含端口和部署前缀）。页面使用部署时填入的服务地址恢复，**不从缓存选择请求目标**；手动测试其他服务时，刷新后重新选定同一地址即可验证其会话。验证请求禁用重定向，令牌不会随重定向发送。过期、`401` 和退出会清除对应缓存，网络错误可点击「读取受保护的会话 API」重试；退出或切换地址后，旧请求的响应不会恢复原身份。
+
+刷新不续期。这个示例的令牌由服务端签发，有效期 15 分钟，不保证关闭标签页再打开仍能登录。嵌入弹窗不写独立页面的登录 Cookie，Bearer 失败也不会切换到 Cookie 身份。需要长期静默恢复的应用，优先评估同站 HTTPS、独立子域名、host-only HttpOnly Cookie 和服务端持久会话；Cookie 不按端口隔离，不能用同一主机的不同端口隔离多个站点的同名 Cookie。
 
 调用示例（省略错误处理，完整实现见 `demo.html`）：
 
 ```js
 const response = await fetch(`${service}/api/embed/session`, {
   credentials: 'omit',
+  redirect: 'error',
   headers: { Authorization: `Bearer ${sessionToken}` },
 })
 const { user } = await response.json()
@@ -98,7 +111,7 @@ node doc/sealchat-connect-site-demo/server.mjs
 
 `/` 的账号绑定演示仍使用本站 Cookie，仅面向独立页面；需要嵌入时请使用 `/demo` 和上述请求头会话接口。绑定时会检查当前本站账号与发起时一致，并拒绝覆盖已有绑定。跨站登录不会授予频道、世界或 Embed Bridge 权限，也不会转发 SealChat 登录凭证。
 
-账号、会话、绑定关系和待处理请求均只保存在内存，重启即清空。生产实现应使用持久化账号、共享会话存储、原子消费交接码、限流和 HTTPS；不要将令牌放入 URL、日志、HTML、`localStorage` 或 `sessionStorage`。应用的交接凭据机制不改变 SealChat Connect 协议，也不是向 SealChat 增加 PKCE。
+示例服务端的账号、会话、绑定关系和待处理请求均只保存在内存，重启即清空；浏览器即使还有缓存也无法通过验证。生产实现应使用持久化账号、共享会话存储、原子消费交接码、限流和 HTTPS。仅短期应用 Bearer 可按上述方式保存到 `sessionStorage`，同源脚本可读取它。不要持久化 SealChat 登录凭证、`client_secret`、授权 code、交接码或 verifier，也不要把令牌写入 URL、日志、HTML 或 `localStorage`。应用的交接凭据机制不改变 SealChat Connect 协议。
 
 本方案解决第三方 Cookie 被禁用时的应用认证与 API 会话。宿主仍须允许脚本和弹窗；CSP `frame-ancestors`、`X-Frame-Options`、HTTPS 混合内容、浏览器本地网络访问策略，以及切断 `window.opener` 的 COOP 配置仍可能阻止接入。生产环境应使用公网 HTTPS 服务，并保持认证弹窗的 opener 通信可用。
 
@@ -120,3 +133,5 @@ node doc/sealchat-connect-site-demo/browser-fixture.mjs
 ```
 
 打开 `http://localhost:19080/url` 测试跨站 URL iframe，打开 `http://localhost:19080/html` 测试不带 `allow-same-origin` 的 opaque `srcdoc`。夹具从实际 IForm 组件读取 sandbox 权限，应用服务位于 `http://127.0.0.1:19081`，使用 19082 端口模拟 SealChat。点击认证、读取 API、退出会话；开发者工具中应看到 iframe 的 `/api/embed/*` 请求没有 Cookie，会话 API 携带 Bearer 请求头，HTML 模式请求的 `Origin` 为 `null`。用 Ctrl+C 停止夹具，不要将模拟认证服务用于部署。
+
+验证刷新时，可先打开 `http://127.0.0.1:19080/url` 作为同站不同端口的对照：认证后刷新宿主页，应直接显示服务端验证后的用户；退出再刷新，应保持未登录。然后分别验证跨站 URL 和 opaque 页面，按上表判断结果。服务重启后刷新，旧令牌应被拒绝。
