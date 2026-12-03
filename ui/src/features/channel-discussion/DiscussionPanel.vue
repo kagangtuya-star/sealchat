@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useDocumentVisibility } from '@vueuse/core'
 import { useMessage } from 'naive-ui'
 import {
   ArchiveOutline,
@@ -83,7 +84,12 @@ const endResize = (event: PointerEvent) => {
 
 // ---- iframe 生命周期 ----
 const mountedIds = ref<string[]>([])
+// mountedIds 按最近访问淘汰；渲染保持相对顺序，避免移动 iframe 导致浏览器重载。
+const renderedIds = computed(() => [...mountedIds.value].sort())
 const readyIds = ref<Record<string, boolean>>({})
+const visibility = useDocumentVisibility()
+watch(() => discussion.panelOpen && discussion.panelView === 'detail' && !discussion.detailError
+  && readyIds.value[discussion.activeId] && visibility.value === 'visible' ? discussion.activeId : '', discussion.setViewing)
 const iframeRefs = new Map<string, HTMLIFrameElement>()
 const paneIdOf = (id: string) => `discussion-${id}`
 
@@ -145,10 +151,10 @@ const setIframeRef = (id: string) => (el: any) => {
 
 const handleWindowMessage = (event: MessageEvent) => {
   if (event.origin !== window.location.origin) return
-  const data = event.data as { type?: unknown; paneId?: unknown } | null
+  const data = event.data as { type?: unknown; paneId?: unknown; channelId?: unknown } | null
   if (!data || data.type !== 'sealchat.embed.ready' || typeof data.paneId !== 'string') return
   for (const [id, frame] of iframeRefs) {
-    if (frame.contentWindow === event.source && paneIdOf(id) === data.paneId) {
+    if (frame.contentWindow === event.source && paneIdOf(id) === data.paneId && id === data.channelId) {
       readyIds.value = { ...readyIds.value, [id]: true }
     }
   }
@@ -181,6 +187,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  discussion.setViewing('')
   window.removeEventListener('message', handleWindowMessage)
   window.removeEventListener('blur', syncFocus)
   window.removeEventListener('focus', syncFocus)
@@ -483,7 +490,7 @@ const handleKeydown = (event: KeyboardEvent) => {
           <n-icon :component="SettingsOutline" />
           <span>讨论区设置</span>
         </div>
-        <DiscussionSettings :item="item" />
+        <DiscussionSettings :key="item.id" :item="item" />
       </div>
 
     </template>
@@ -506,7 +513,7 @@ const handleKeydown = (event: KeyboardEvent) => {
             重试
           </n-button>
         </div>
-        <template v-for="id in mountedIds" :key="id">
+        <template v-for="id in renderedIds" :key="id">
           <iframe
             v-show="id === discussion.activeId && !discussion.detailError"
             :ref="setIframeRef(id)"

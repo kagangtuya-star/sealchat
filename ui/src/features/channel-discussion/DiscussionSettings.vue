@@ -31,13 +31,18 @@ const canManage = computed(() => props.item.permissions?.canManage === true)
 const canConfigure = computed(() => props.item.permissions?.canConfigure === true)
 const config = computed(() => props.item.config)
 
-// 服务端视图变化（保存成功或其他人修改）时重置草稿，保证表单反映当前生效值。
-const resetDrafts = () => {
+const resetTitle = () => {
   titleDraft.value = props.item.titleCustom ? props.item.title : ''
+}
+const resetDice = () => {
   const cfg = config.value
   if (!cfg) return
   diceDraft.follow = cfg.sources.defaultDiceExpr !== 'override'
   diceDraft.value = cfg.effective.defaultDiceExpr
+}
+const resetMode = () => {
+  const cfg = config.value
+  if (!cfg) return
   modeDraft.follow = cfg.sources.diceMode !== 'override'
   modeDraft.builtInDiceEnabled = cfg.effective.builtInDiceEnabled
   modeDraft.botFeatureEnabled = cfg.effective.botFeatureEnabled
@@ -45,7 +50,17 @@ const resetDrafts = () => {
   modeDraft.eventBotsFollow = !(cfg.sources.diceMode === 'override' && cfg.eventBotIdsOverridden)
   modeDraft.eventBotIds = [...cfg.effective.eventBotIds]
 }
-watch(() => props.item, resetDrafts, { immediate: true })
+// 摘要和关注状态也会替换 item；只在对应配置变化时更新该组草稿。
+watch(() => props.item.titleCustom ? props.item.title : '', resetTitle, { immediate: true })
+watch([() => config.value?.sources.defaultDiceExpr, () => config.value?.effective.defaultDiceExpr], resetDice, { immediate: true })
+watch([
+  () => config.value?.sources.diceMode,
+  () => config.value?.effective.builtInDiceEnabled,
+  () => config.value?.effective.botFeatureEnabled,
+  () => config.value?.effective.primaryBotId,
+  () => config.value?.eventBotIdsOverridden,
+  () => JSON.stringify(config.value?.effective.eventBotIds),
+], resetMode, { immediate: true })
 
 const botOptions = computed(() => (config.value?.boundBotIds || []).map((id) => ({
   label: botNames.value[id] || id,
@@ -70,10 +85,11 @@ const run = async (kind: 'title' | 'dice' | 'mode', task: () => Promise<unknown>
   saving.value = kind
   try {
     await task()
+    const reset = { title: resetTitle, dice: resetDice, mode: resetMode }
+    reset[kind]()
     message.success(success)
   } catch (error) {
     message.error((error as Error)?.message || '保存失败')
-    resetDrafts()
   } finally {
     saving.value = ''
   }

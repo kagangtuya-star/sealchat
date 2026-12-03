@@ -35,6 +35,8 @@ export const useChannelDiscussionStore = defineStore('channelDiscussion', () => 
   // 来源消息 ID → 讨论区摘要；null 表示已确认该消息没有（或当前用户无权看到）讨论区。
   const summaryByMessage = reactive<Record<string, DiscussionView | null>>({})
   const byId = reactive<Record<string, DiscussionView>>({})
+  let worldEpoch = 0
+  let viewingId = ''
 
   // 面板状态：当前打开的讨论区，或讨论区列表。关闭面板不改变讨论区本身（草稿保存在 iframe 会话中）。
   const panelOpen = ref(false)
@@ -68,6 +70,7 @@ export const useChannelDiscussionStore = defineStore('channelDiscussion', () => 
     // 列表与摘要接口不返回 config/permissions，避免覆盖详情中已有的值。
     const merged: DiscussionView = {
       ...item,
+      unreadCount: item.id === viewingId ? 0 : item.unreadCount,
       config: item.config ?? prev?.config ?? null,
       permissions: item.permissions ?? prev?.permissions ?? null,
     }
@@ -83,6 +86,7 @@ export const useChannelDiscussionStore = defineStore('channelDiscussion', () => 
   let summaryTimer: ReturnType<typeof setTimeout> | null = null
 
   const flushSummaries = async () => {
+    const epoch = worldEpoch
     summaryTimer = null
     const batches = Array.from(pendingSummary.entries())
     pendingSummary.clear()
@@ -92,6 +96,7 @@ export const useChannelDiscussionStore = defineStore('channelDiscussion', () => 
         const chunk = ids.slice(i, i + SUMMARY_BATCH_LIMIT)
         try {
           const items = await fetchDiscussionSummaries(channelId, chunk)
+          if (epoch !== worldEpoch) return
           const found = new Set<string>()
           for (const item of items) {
             remember(item)
@@ -101,6 +106,7 @@ export const useChannelDiscussionStore = defineStore('channelDiscussion', () => 
             if (!found.has(id)) summaryByMessage[id] = null
           }
         } catch {
+          if (epoch !== worldEpoch) return
           // 摘要失败不影响消息本身；条目保持未知，下次重新渲染时再尝试。
         }
       }
@@ -131,8 +137,7 @@ export const useChannelDiscussionStore = defineStore('channelDiscussion', () => 
     try {
       const item = await fetchDiscussion(id)
       if (epoch !== detailEpoch || activeId.value !== id) return
-      // 面板正在展示该讨论区，iframe 进入频道即标记已读；不让并发返回的旧未读数回显。
-      remember(panelOpen.value ? { ...item, unreadCount: 0 } : item)
+      remember(item)
     } catch (error) {
       if (epoch !== detailEpoch || activeId.value !== id) return
       const err = error as DiscussionRequestError
@@ -152,10 +157,13 @@ export const useChannelDiscussionStore = defineStore('channelDiscussion', () => 
     activeId.value = target
     panelView.value = 'detail'
     panelOpen.value = true
-    if (byId[target]) remember({ ...byId[target], unreadCount: 0 })
-    followed.value = followed.value.map((item) => (item.id === target ? { ...item, unreadCount: 0 } : item))
     void loadDetail(target)
     return true
+  }
+
+  const setViewing = (id: string) => {
+    viewingId = id
+    if (byId[id]) remember(byId[id])
   }
 
   // 从消息发起：服务端保证同一来源消息只有一个主讨论区，重复点击直接打开已有讨论区。
@@ -165,7 +173,9 @@ export const useChannelDiscussionStore = defineStore('channelDiscussion', () => 
       openDiscussion(existing.id)
       return existing
     }
+    const epoch = worldEpoch
     const result = await createDiscussion(messageId)
+    if (epoch !== worldEpoch) return
     const item = remember(result.item)
     openDiscussion(item.id)
     return item
@@ -249,10 +259,18 @@ export const useChannelDiscussionStore = defineStore('channelDiscussion', () => 
   }
 
   // ---- 变更操作：成功后以服务端视图为准 ----
-  const patchState = async (id: string, patch: DiscussionStatePatch) => remember(await updateDiscussion(id, patch))
+  const rememberInWorld = async (request: Promise<DiscussionView>) => {
+    const epoch = worldEpoch
+    const item = await request
+    if (epoch === worldEpoch) return remember(item)
+  }
+
+  const patchState = (id: string, patch: DiscussionStatePatch) => rememberInWorld(updateDiscussion(id, patch))
 
   const toggleFollow = async (id: string, following: boolean) => {
+    const epoch = worldEpoch
     const item = await setDiscussionFollow(id, following)
+    if (epoch !== worldEpoch) return
     if (item) {
       remember(item)
     } else if (byId[id]) {
@@ -267,7 +285,7 @@ export const useChannelDiscussionStore = defineStore('channelDiscussion', () => 
     return byId[id]
   }
 
-  const patchConfig = async (id: string, patch: DiscussionConfigPatch) => remember(await updateDiscussionConfig(id, patch))
+  const patchConfig = (id: string, patch: DiscussionConfigPatch) => rememberInWorld(updateDiscussionConfig(id, patch))
 
   // ---- 实时事件 ----
   const handleUpdated = (event: DiscussionUpdatedEvent) => {
@@ -289,9 +307,7 @@ export const useChannelDiscussionStore = defineStore('channelDiscussion', () => 
   const handleNotice = (event: DiscussionNoticeEvent) => {
     const id = String(event?.discussionId || '').trim()
     if (!id) return
-    const viewing = panelOpen.value && panelView.value === 'detail' && activeId.value === id
-      && typeof document !== 'undefined' && document.visibilityState === 'visible'
-    if (viewing) return
+    if (id === viewingId) return
     if (byId[id]) {
       byId[id] = { ...byId[id], unreadCount: (byId[id].unreadCount || 0) + 1 }
     }
@@ -305,6 +321,9 @@ export const useChannelDiscussionStore = defineStore('channelDiscussion', () => 
 
   // 世界切换时清理所有缓存，避免旧世界的摘要、面板与异步结果残留。
   const resetForWorld = (worldId: string) => {
+    worldEpoch += 1
+    followedEpoch += 1
+    viewingId = ''
     for (const key of Object.keys(summaryByMessage)) delete summaryByMessage[key]
     for (const key of Object.keys(byId)) delete byId[key]
     pendingSummary.clear()
@@ -340,6 +359,7 @@ export const useChannelDiscussionStore = defineStore('channelDiscussion', () => 
     lastNotice,
     requestSummary,
     openDiscussion,
+    setViewing,
     openForMessage,
     openList,
     backToList,
