@@ -307,7 +307,7 @@ func sharedChannelIdentityChannelsTx(tx *gorm.DB, source *model.ChannelIdentityM
 		}
 	}
 	var ownedChannelIDs []string
-	if err := tx.Model(&model.ChannelModel{}).Where("user_id = ?", source.UserID).Pluck("id", &ownedChannelIDs).Error; err != nil {
+	if err := tx.Model(&model.ChannelModel{}).Where("user_id = ? AND COALESCE(discussion_parent_id, '') = ''", source.UserID).Pluck("id", &ownedChannelIDs).Error; err != nil {
 		return nil, err
 	}
 	for _, channelID := range ownedChannelIDs {

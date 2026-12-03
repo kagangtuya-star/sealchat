@@ -419,10 +419,11 @@ func ChannelIdentityUpdateWithAccess(ownerUserID string, operatorUserID string, 
 }
 
 func ChannelIdentityUpdateDetailedWithAccess(ownerUserID string, operatorUserID string, identityID string, input *ChannelIdentityInput, promoteToShared bool) (*ChannelIdentityUpdateResult, error) {
+	if input == nil {
+		return nil, errors.New("参数不能为空")
+	}
+	input.ChannelID = ResolveChannelResourceID(input.ChannelID)
 	if promoteToShared {
-		if input == nil {
-			return nil, errors.New("参数不能为空")
-		}
 		identity, err := model.ChannelIdentityValidateOwnership(identityID, ownerUserID, input.ChannelID)
 		if err != nil {
 			return nil, err
@@ -786,6 +787,7 @@ func ChannelIdentityReplaceTemporaryWithAccess(ownerUserID string, operatorUserI
 	if err := validateIdentityInput(input); err != nil {
 		return nil, err
 	}
+	input.ChannelID = ResolveChannelResourceID(input.ChannelID)
 	identity, err := model.ChannelIdentityValidateOwnership(identityID, ownerUserID, input.ChannelID)
 	if err != nil {
 		return nil, err

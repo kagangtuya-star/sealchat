@@ -34,6 +34,7 @@ func BotManagedChannelIdentityUpdate(actor *ChannelIdentityActorContext, identit
 	if err != nil {
 		return nil, err
 	}
+	input.ChannelID = resolved.ResourceChannelID
 	if err := EnsureBotChannelIdentity(resolved.TargetUserID, input.ChannelID); err != nil {
 		return nil, err
 	}

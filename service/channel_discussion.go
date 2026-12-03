@@ -668,17 +668,34 @@ func ChannelDiscussionSummariesForMessages(userID, parentChannelID string, messa
 func channelDiscussionFilterReadable(userID string, items []*model.ChannelDiscussionModel, parent *model.ChannelModel) []*model.ChannelDiscussionModel {
 	out := make([]*model.ChannelDiscussionModel, 0, len(items))
 	for _, item := range items {
-		if item.AudienceMode == model.ChannelDiscussionAudienceWhisper && !model.ChannelDiscussionAudienceAllows(item.ID, userID) {
-			continue
-		}
 		if parent == nil {
 			if !ChannelDiscussionCanRead(userID, item.ID) {
 				continue
 			}
+		} else if item.AudienceMode == model.ChannelDiscussionAudienceWhisper && !model.ChannelDiscussionAudienceAllows(item.ID, userID) {
+			continue
 		}
 		out = append(out, item)
 	}
 	return out
+}
+
+func listReadableDiscussions(q *gorm.DB, userID string, parent *model.ChannelModel) ([]*model.ChannelDiscussionModel, error) {
+	q = q.Order("d.id ASC").Limit(channelDiscussionListLimit)
+	var readable []*model.ChannelDiscussionModel
+	for offset := 0; ; offset += channelDiscussionListLimit {
+		var batch []*model.ChannelDiscussionModel
+		if err := q.Offset(offset).Find(&batch).Error; err != nil {
+			return nil, err
+		}
+		readable = append(readable, channelDiscussionFilterReadable(userID, batch, parent)...)
+		if len(readable) >= channelDiscussionListLimit {
+			return readable[:channelDiscussionListLimit], nil
+		}
+		if len(batch) < channelDiscussionListLimit {
+			return readable, nil
+		}
+	}
 }
 
 // ChannelDiscussionListByChannel 列出父频道下当前用户可访问的讨论区，按最近活动倒序。
@@ -694,15 +711,15 @@ func ChannelDiscussionListByChannel(userID, parentChannelID string, archived boo
 		!pm.CanWithChannelRole(userID, parent.ID, pm.PermFuncChannelRead, pm.PermFuncChannelReadAll) {
 		return nil, ErrChannelDiscussionForbidden
 	}
-	var items []*model.ChannelDiscussionModel
-	if err := model.GetDB().Table("channel_discussions AS d").Select("d.*").
+	q := model.GetDB().Table("channel_discussions AS d").Select("d.*").
 		Joins("JOIN channels c ON c.id = d.id").
 		Where("d.parent_channel_id = ? AND d.is_archived = ?", parent.ID, archived).
-		Order("c.recent_sent_at DESC").Order("d.created_at DESC").
-		Limit(channelDiscussionListLimit).Find(&items).Error; err != nil {
+		Order("c.recent_sent_at DESC").Order("d.created_at DESC")
+	items, err := listReadableDiscussions(q, userID, parent)
+	if err != nil {
 		return nil, err
 	}
-	return buildChannelDiscussionViews(userID, channelDiscussionFilterReadable(userID, items, parent), map[string]string{parent.ID: parent.Name}), nil
+	return buildChannelDiscussionViews(userID, items, map[string]string{parent.ID: parent.Name}), nil
 }
 
 // ChannelDiscussionListFollowed 列出用户关注且仍可访问的讨论区（可限定世界），附带未读数。
@@ -713,24 +730,19 @@ func ChannelDiscussionListFollowed(userID, worldID string) ([]*ChannelDiscussion
 	if worldID = strings.TrimSpace(worldID); worldID != "" {
 		q = q.Where("d.world_id = ?", worldID)
 	}
-	var items []*model.ChannelDiscussionModel
-	if err := q.Order("d.is_archived ASC").Order("c.recent_sent_at DESC").Limit(channelDiscussionListLimit).Find(&items).Error; err != nil {
+	items, err := listReadableDiscussions(q.Order("d.is_archived ASC").Order("c.recent_sent_at DESC"), userID, nil)
+	if err != nil {
 		return nil, err
 	}
 	parentNames := map[string]string{}
-	readable := make([]*model.ChannelDiscussionModel, 0, len(items))
 	for _, item := range items {
-		if !ChannelDiscussionCanRead(userID, item.ID) {
-			continue
-		}
 		if _, ok := parentNames[item.ParentChannelID]; !ok {
 			if parent, err := model.ChannelGet(item.ParentChannelID); err == nil && parent != nil {
 				parentNames[item.ParentChannelID] = parent.Name
 			}
 		}
-		readable = append(readable, item)
 	}
-	return buildChannelDiscussionViews(userID, readable, parentNames), nil
+	return buildChannelDiscussionViews(userID, items, parentNames), nil
 }
 
 // ChannelDiscussionSetFollow 关注或取消关注；只有可访问者能关注，关注本身不授予访问权限。

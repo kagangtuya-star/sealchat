@@ -52,7 +52,7 @@ func ChannelIdentityList(c *fiber.Ctx) error {
 		return handleChannelIdentityActorErr(c, err)
 	}
 	if ctx.IsBotTarget {
-		if err := service.EnsureBotChannelIdentity(ctx.TargetUserID, channelID); err != nil {
+		if err := service.EnsureBotChannelIdentity(ctx.TargetUserID, ctx.ResourceChannelID); err != nil {
 			return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 		}
 	}
@@ -69,10 +69,10 @@ func ChannelIdentityList(c *fiber.Ctx) error {
 	}
 	if result.Repaired {
 		broadcastChannelIdentityRefresh(channelIdentityRefreshPayload{
-			ChannelID: channelID, TargetUserID: ctx.TargetUserID, OperatorUserID: ctx.OperatorUserID, Reason: "identity-repair",
+			ChannelID: ctx.ResourceChannelID, TargetUserID: ctx.TargetUserID, OperatorUserID: ctx.OperatorUserID, Reason: "identity-repair",
 		})
 	}
-	config, err := model.ChannelIdentityModeConfigGet(ctx.TargetUserID, service.ResolveChannelResourceID(channelID))
+	config, err := model.ChannelIdentityModeConfigGet(ctx.TargetUserID, ctx.ResourceChannelID)
 	if err != nil {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{
 			"error": err.Error(),
@@ -97,7 +97,7 @@ func ChannelIdentityGet(c *fiber.Ctx) error {
 	if err != nil {
 		return handleChannelIdentityActorErr(c, err)
 	}
-	item, err := model.ChannelIdentityValidateOwnership(strings.TrimSpace(c.Params("id")), ctx.TargetUserID, channelID)
+	item, err := model.ChannelIdentityValidateOwnership(strings.TrimSpace(c.Params("id")), ctx.TargetUserID, ctx.ResourceChannelID)
 	if err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
@@ -151,7 +151,7 @@ func ChannelIdentityCreate(c *fiber.Ctx) error {
 		})
 	}
 	broadcastChannelIdentityRefresh(channelIdentityRefreshPayload{
-		ChannelID:      payload.ChannelID,
+		ChannelID:      item.ChannelID,
 		TargetUserID:   ctx.TargetUserID,
 		OperatorUserID: ctx.OperatorUserID,
 		Reason:         "identity-create",
@@ -194,7 +194,7 @@ func ChannelIdentityUpdate(c *fiber.Ctx) error {
 	}
 	avatarTextStyle := channelIdentityAvatarTextStyleForUpdate(payload, "")
 	if payload.AvatarTextStyle == nil && strings.TrimSpace(payload.AvatarAttachmentID) == "" {
-		current, currentErr := model.ChannelIdentityValidateOwnership(identityID, ctx.TargetUserID, payload.ChannelID)
+		current, currentErr := model.ChannelIdentityValidateOwnership(identityID, ctx.TargetUserID, ctx.ResourceChannelID)
 		if currentErr != nil {
 			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": currentErr.Error()})
 		}
@@ -264,7 +264,7 @@ func SharedChannelIdentityTheaterPresentationSet(c *fiber.Ctx) error {
 		ctx.TargetUserID,
 		ctx.OperatorUserID,
 		identityID,
-		payload.ChannelID,
+		ctx.ResourceChannelID,
 		payload.TheaterPresentation,
 		payload.ExpectedRevision,
 	)
@@ -274,7 +274,7 @@ func SharedChannelIdentityTheaterPresentationSet(c *fiber.Ctx) error {
 		case errors.Is(err, service.ErrSharedChannelIdentityOwnerOnly):
 			status = http.StatusForbidden
 		case errors.Is(err, service.ErrSharedChannelIdentityRevisionConflict):
-			if identity, identityErr := model.ChannelIdentityValidateOwnership(identityID, ctx.TargetUserID, payload.ChannelID); identityErr == nil && identity.SharedIdentityID != "" {
+			if identity, identityErr := model.ChannelIdentityValidateOwnership(identityID, ctx.TargetUserID, ctx.ResourceChannelID); identityErr == nil && identity.SharedIdentityID != "" {
 				if template, templateErr := model.SharedChannelIdentityGetByID(identity.SharedIdentityID); templateErr == nil {
 					return c.Status(http.StatusConflict).JSON(fiber.Map{
 						"error":        err.Error(),
@@ -326,7 +326,7 @@ func ChannelIdentityDelete(c *fiber.Ctx) error {
 		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": "不能删除 BOT 默认频道外观"})
 	}
 	var sharedCopies []*model.ChannelIdentityModel
-	if identity, identityErr := model.ChannelIdentityValidateOwnership(identityID, ctx.TargetUserID, channelID); identityErr == nil && identity.SharedIdentityID != "" {
+	if identity, identityErr := model.ChannelIdentityValidateOwnership(identityID, ctx.TargetUserID, ctx.ResourceChannelID); identityErr == nil && identity.SharedIdentityID != "" {
 		sharedCopies, _ = model.SharedChannelIdentityCopies(identity.SharedIdentityID)
 	}
 	if err := service.ChannelIdentityDeleteWithAccess(ctx.TargetUserID, ctx.OperatorUserID, channelID, identityID); err != nil {
@@ -339,7 +339,7 @@ func ChannelIdentityDelete(c *fiber.Ctx) error {
 		})
 	}
 	if len(sharedCopies) == 0 {
-		sharedCopies = []*model.ChannelIdentityModel{{ChannelID: channelID}}
+		sharedCopies = []*model.ChannelIdentityModel{{ChannelID: ctx.ResourceChannelID}}
 	}
 	for _, copy := range sharedCopies {
 		broadcastChannelIdentityRefresh(channelIdentityRefreshPayload{ChannelID: copy.ChannelID, TargetUserID: ctx.TargetUserID, OperatorUserID: ctx.OperatorUserID, Reason: "identity-delete"})
@@ -412,7 +412,7 @@ func ChannelIdentityReplaceTemporary(c *fiber.Ctx) error {
 		})
 	}
 	broadcastChannelIdentityRefresh(channelIdentityRefreshPayload{
-		ChannelID:      payload.ChannelID,
+		ChannelID:      result.Item.ChannelID,
 		TargetUserID:   ctx.TargetUserID,
 		OperatorUserID: ctx.OperatorUserID,
 		Reason:         "identity-replace-temporary",

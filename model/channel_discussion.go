@@ -124,11 +124,17 @@ func ChannelDiscussionAudienceAllows(discussionID, userID string) bool {
 			return true
 		}
 	}
+	if user := UserGet(userID); user == nil || !user.IsBot {
+		return false
+	}
+	parent, err := ChannelGet(item.ParentChannelID)
+	if err != nil || parent.ID == "" {
+		return false
+	}
 	var count int64
-	db.Model(&UserRoleMappingModel{}).
-		Where("user_id = ? AND role_type = ? AND role_id = ?", userID, "channel", "ch-"+item.ParentChannelID+"-bot").
-		Count(&count)
-	return count > 0
+	return db.Model(&UserRoleMappingModel{}).
+		Where("user_id = ? AND role_type = ? AND role_id IN ?", userID, "channel", parent.BotBindingRoleIDs()).
+		Count(&count).Error == nil && count > 0
 }
 
 // applyChannelDiscussionEffectiveConfig 把讨论区频道的配置字段解析为“父频道值 + 显式覆盖”。

@@ -73,12 +73,8 @@ func resolveDiscussionPermissionTarget(uid string, ch *model.ChannelModel, permi
 			if user == nil || !user.IsBot {
 				return "", nil, true
 			}
-			roles := []string{"ch-" + parent.ID + "-bot"}
-			if parent.RootId != "" {
-				roles = append(roles, "ch-"+parent.RootId+"-bot")
-			}
 			if err := model.GetDB().Model(&model.UserRoleMappingModel{}).
-				Where("user_id = ? AND role_type = ? AND role_id IN ?", uid, "channel", roles).Count(&count).Error; err != nil || count == 0 {
+				Where("user_id = ? AND role_type = ? AND role_id IN ?", uid, "channel", parent.BotBindingRoleIDs()).Count(&count).Error; err != nil || count == 0 {
 				return "", nil, true
 			}
 		}

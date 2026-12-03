@@ -17,13 +17,14 @@ var (
 )
 
 type ChannelIdentityActorContext struct {
-	OperatorUserID string
-	TargetUserID   string
-	WorldID        string
-	OperatorRank   int
-	TargetRank     int
-	IsDelegated    bool
-	IsBotTarget    bool
+	ResourceChannelID string
+	OperatorUserID    string
+	TargetUserID      string
+	WorldID           string
+	OperatorRank      int
+	TargetRank        int
+	IsDelegated       bool
+	IsBotTarget       bool
 }
 
 type ChannelIdentityManageCandidateQuery struct {
@@ -52,7 +53,6 @@ type ChannelIdentityManageCandidateResult struct {
 }
 
 func ResolveChannelIdentityActor(channelID, operatorUserID, requestedTargetUserID string) (*ChannelIdentityActorContext, error) {
-	channelID = ResolveChannelResourceID(channelID) // 讨论区共享父频道的身份资源
 	channelID = strings.TrimSpace(channelID)
 	operatorUserID = strings.TrimSpace(operatorUserID)
 	requestedTargetUserID = strings.TrimSpace(requestedTargetUserID)
@@ -61,6 +61,12 @@ func ResolveChannelIdentityActor(channelID, operatorUserID, requestedTargetUserI
 	}
 	if operatorUserID == "" {
 		return nil, ErrChannelPermissionDenied
+	}
+	if parentID := ChannelDiscussionParentID(channelID); parentID != "" {
+		if !ChannelDiscussionCanRead(operatorUserID, channelID) {
+			return nil, ErrChannelPermissionDenied
+		}
+		channelID = parentID
 	}
 
 	channel, err := model.ChannelGet(channelID)
@@ -97,13 +103,14 @@ func ResolveChannelIdentityActor(channelID, operatorUserID, requestedTargetUserI
 	}
 
 	ctx := &ChannelIdentityActorContext{
-		OperatorUserID: operatorUserID,
-		TargetUserID:   targetUserID,
-		WorldID:        channel.WorldID,
-		OperatorRank:   operatorRank,
-		TargetRank:     targetRank,
-		IsDelegated:    targetUserID != operatorUserID,
-		IsBotTarget:    targetIsBot,
+		ResourceChannelID: channelID,
+		OperatorUserID:    operatorUserID,
+		TargetUserID:      targetUserID,
+		WorldID:           channel.WorldID,
+		OperatorRank:      operatorRank,
+		TargetRank:        targetRank,
+		IsDelegated:       targetUserID != operatorUserID,
+		IsBotTarget:       targetIsBot,
 	}
 
 	if !ctx.IsDelegated {

@@ -202,6 +202,16 @@ func (c *ChannelModel) GetPrivateUserIDs() []string {
 	return strings.SplitN(c.ID, ":", 2)
 }
 
+// BotBindingRoleIDs 返回普通频道自身及根频道的机器人绑定角色。
+func (c *ChannelModel) BotBindingRoleIDs() []string {
+	id := strings.TrimSpace(c.ID)
+	roles := []string{"ch-" + id + "-bot"}
+	if root := strings.TrimSpace(c.RootId); root != "" && root != id {
+		roles = append(roles, "ch-"+root+"-bot")
+	}
+	return roles
+}
+
 func (c *ChannelModel) GetEventBotIDs() []string {
 	if c == nil || strings.TrimSpace(c.EventBotIDsJSON) == "" {
 		return nil

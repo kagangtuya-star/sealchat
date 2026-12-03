@@ -166,11 +166,7 @@ func botEffectiveBindingRoleIDs(channel *model.ChannelModel) []string {
 		}
 		return nil
 	}
-	roleIDs := []string{fmt.Sprintf("ch-%s-bot", channelID)}
-	if rootID := strings.TrimSpace(channel.RootId); rootID != "" && rootID != channelID {
-		roleIDs = append(roleIDs, fmt.Sprintf("ch-%s-bot", rootID))
-	}
-	return roleIDs
+	return channel.BotBindingRoleIDs()
 }
 
 func botChannelBindingRoleSetTx(tx *gorm.DB, botID string) (map[string]struct{}, error) {
@@ -238,6 +234,7 @@ func botBoundChannelsInWorldTx(tx *gorm.DB, botID, worldID string) ([]model.Chan
 	}
 	var channels []model.ChannelModel
 	if err := tx.Where("world_id = ? AND (status IS NULL OR status <> ?)", worldID, model.ChannelStatusDeleted).
+		Where("COALESCE(discussion_parent_id, '') = ''").
 		Order("id ASC").Find(&channels).Error; err != nil {
 		return nil, err
 	}
