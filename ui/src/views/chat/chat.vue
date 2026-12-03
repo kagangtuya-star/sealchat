@@ -11,7 +11,7 @@ import MultiSelectFloatingBar from './components/MultiSelectFloatingBar.vue';
 import MessageForwardDialog from './components/MessageForwardDialog.vue';
 import { VirtualList } from 'vue-tiny-virtual-list';
 import { chatEvent, useChatStore, type InlineChatSplitOpenPayload, type PendingMessageJump } from '@/stores/chat';
-import type { DiscussionUpdatedEvent } from '@/features/channel-discussion/api';
+import { markDiscussionRead, type DiscussionUpdatedEvent } from '@/features/channel-discussion/api';
 import { useChannelDiscussionStore } from '@/features/channel-discussion/store';
 import type { Event, Message, User } from '@satorijs/protocol'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
@@ -124,7 +124,7 @@ import { contentEscape, contentUnescape, arrayBufferToBase64, base64ToUint8Array
 import { triggerBlobDownload } from '@/utils/download';
 import { copyTextWithFallback } from '@/utils/clipboard';
 import IconBuildingBroadcastTower from '@/components/icons/IconBuildingBroadcastTower.vue'
-import { computedAsync, useDebounceFn, useEventListener, useWindowSize, useIntersectionObserver } from '@vueuse/core';
+import { computedAsync, useDebounceFn, useDocumentVisibility, useEventListener, useWindowSize, useIntersectionObserver } from '@vueuse/core';
 import { useGalleryStore } from '@/stores/gallery';
 import { Settings, Close as CloseIcon, EyeOutline, EyeOffOutline } from '@vicons/ionicons5';
 import { dialogAskConfirm } from '@/utils/dialog';
@@ -1305,6 +1305,19 @@ const hasTouchPoints = typeof navigator !== 'undefined'
   ? (navigator.maxTouchPoints || 0) > 0
   : false;
 const chatRootContainerRef = ref<HTMLElement | null>(null);
+const discussionViewportVisible = ref(false);
+const discussionViewport = computed(() => chat.curChannel?.discussionParentId && !chat.isObserver ? chatRootContainerRef.value : null);
+useIntersectionObserver(discussionViewport, ([entry]) => {
+  discussionViewportVisible.value = !!entry?.isIntersecting && entry.intersectionRect.height > 0 && entry.intersectionRect.width > 0;
+});
+const documentVisibility = useDocumentVisibility();
+const visibleDiscussionId = computed(() => discussionViewport.value && discussionViewportVisible.value && documentVisibility.value === 'visible'
+  ? chat.curChannel?.id : '');
+const confirmVisibleDiscussionRead = () => {
+  const id = visibleDiscussionId.value;
+  if (id) void markDiscussionRead(id).catch((error) => console.warn('[discussion] 确认已读失败', error));
+};
+watch(visibleDiscussionId, confirmVisibleDiscussionRead);
 const isCoarsePointerDevice = typeof window !== 'undefined'
   ? window.matchMedia('(pointer: coarse)').matches
   : false;
@@ -15309,6 +15322,7 @@ const handleMessageCreated = (e?: Event) => {
   const incomingChannelId = String(e.channel?.id || (incoming as any)?.channel?.id || (incoming as any)?.channel_id || '').trim();
   const currentChannelId = String(chat.curChannel?.id || '').trim();
   const isCurrentChannelMessage = !!incomingChannelId && incomingChannelId === currentChannelId;
+  if (isCurrentChannelMessage) confirmVisibleDiscussionRead();
 	if (isCurrentChannelMessage && (incoming as any).diceVisual) {
 		const payload = resolveDice3DPlaybackPayload(
 			(incoming as any).diceVisual as DiceVisualPayload,

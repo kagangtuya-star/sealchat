@@ -815,6 +815,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1Auth.Get("/channel-discussions/:id", ChannelDiscussionGet)
 	v1Auth.Patch("/channel-discussions/:id", ChannelDiscussionUpdate)
 	v1Auth.Put("/channel-discussions/:id/follow", ChannelDiscussionFollow)
+	v1Auth.Put("/channel-discussions/:id/read", ChannelDiscussionMarkRead)
 	v1Auth.Put("/channel-discussions/:id/config", ChannelDiscussionConfigUpdate)
 	v1Auth.Get("/channel-perm-tree", ChannelPermTree)
 	v1Auth.Get("/channel-role-perms", ChannelRolePermGet)

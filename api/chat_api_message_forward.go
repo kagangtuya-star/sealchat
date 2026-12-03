@@ -339,18 +339,17 @@ func apiMessageForwardBatch(ctx *ChatContext, data *messageForwardBatchRequest) 
 		if !hasMention || mentionStateReady {
 			notifyAppMessageCreated(item.message.ID)
 		}
+		source := worldMessageNoticeSourceFromProtocol(item.target.channel.WorldID, item.target.channelData, messageData, item.message.UserID, item.message.SenderMemberName)
+		if item.target.channel.DiscussionParentID != "" {
+			go afterChannelDiscussionMessageCreated(ctx, item.target.channel.Name, item.message, nil, mentionTargets, source.SpeakerName, buildWorldMessageNoticePreview(source.Content))
+			continue
+		}
 		go func(channelID string, message model.MessageModel) {
 			if err := service.RecordDigestWindowMessage(channelID, &message); err != nil {
 				log.Printf("digest-push: 记录转发消息摘要窗口失败 channel=%s message=%s err=%v", channelID, message.ID, err)
 			}
 		}(item.target.channel.ID, *item.message)
-		broadcastWorldMessageCreatedNotice(ctx, worldMessageNoticeSourceFromProtocol(
-			item.target.channel.WorldID,
-			item.target.channelData,
-			messageData,
-			item.message.UserID,
-			item.message.SenderMemberName,
-		), mentionTargets, !hasMention || mentionStateReady)
+		broadcastWorldMessageCreatedNotice(ctx, source, mentionTargets, !hasMention || mentionStateReady)
 	}
 
 	return &struct {

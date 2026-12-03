@@ -2814,8 +2814,6 @@ func apiMessageCreate(ctx *ChatContext, data *struct {
 		if isDiscussionChannel {
 			discussionWhisperRecipients := lo.Uniq(append(append([]string{ctx.User.ID, whisperTo}, whisperRecipientIDs...)))
 			go afterChannelDiscussionMessageCreated(ctx, channel.Name, &m, discussionWhisperRecipients, mentionTargets, noticeSource.SpeakerName, buildWorldMessageNoticePreview(noticeSource.Content))
-			// 讨论区提醒只发给关注者与被提及者（见上）；世界级通知只维护已读状态，不推送提醒。
-			broadcastWorldMessageCreatedNotice(ctx, noticeSource, mentionTargets, false)
 		} else if whisperUser != nil || channel.PermType == "private" {
 			if !hasMention || mentionStateReady {
 				noticePreview := buildWorldMessageNoticePreview(noticeSource.Content)
@@ -2867,6 +2865,7 @@ func apiMessageList(ctx *ChatContext, data *struct {
 
 	// 权限检查
 	channelId := data.ChannelID
+	isDiscussion := false
 	if ctx.IsReadOnly() {
 		if _, err := checkReadOnlyChannelAccess(ctx, channelId); err != nil {
 			return nil, err
@@ -2879,6 +2878,8 @@ func apiMessageList(ctx *ChatContext, data *struct {
 			return nil, fmt.Errorf("频道不存在")
 		} else if service.IsChannelDeletedForAccess(ch) {
 			return nil, fmt.Errorf("频道已被解散")
+		} else {
+			isDiscussion = ch.DiscussionParentID != ""
 		}
 		if !pm.CanWithChannelRole(ctx.User.ID, channelId, pm.PermFuncChannelRead, pm.PermFuncChannelReadAll) {
 			return nil, nil
@@ -3023,7 +3024,7 @@ func apiMessageList(ctx *ChatContext, data *struct {
 		i.Quote = x[0]
 	}, "id, content, created_at, user_id, is_revoked, is_deleted, whisper_to, channel_id, sender_member_name, sender_identity_id, sender_identity_variant_id, sender_identity_name, sender_identity_color, sender_identity_avatar_id, sender_identity_avatar_text_style, sender_identity_is_temporary, sender_theater_presentation, whisper_sender_member_id, whisper_sender_member_name, whisper_sender_user_name, whisper_sender_user_nick, whisper_target_member_id, whisper_target_member_name, whisper_target_user_name, whisper_target_user_nick")
 
-	if !ctx.IsReadOnly() && !hasCursor && data.Type != "time" {
+	if !ctx.IsReadOnly() && !isDiscussion && !hasCursor && data.Type != "time" {
 		_ = model.ChannelReadSet(data.ChannelID, ctx.User.ID)
 	}
 

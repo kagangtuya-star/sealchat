@@ -215,6 +215,8 @@ export const fetchDiscussion = (id: string) => request(async () => {
   return normalizeDiscussion(resp.data?.item)
 }, '加载讨论区失败')
 
+export const markDiscussionRead = (id: string) => api.put(`api/v1/channel-discussions/${encodeURIComponent(id)}/read`)
+
 const listFrom = (data: any) => (Array.isArray(data?.items) ? data.items.map(normalizeDiscussion) : []) as DiscussionView[]
 
 export const fetchDiscussionSummaries = (channelId: string, messageIds: string[]) => request(async () => {

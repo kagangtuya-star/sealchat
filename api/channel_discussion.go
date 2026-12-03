@@ -165,6 +165,22 @@ func ChannelDiscussionFollow(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"item": service.ChannelDiscussionSummary(user.ID, id)})
 }
 
+// ChannelDiscussionMarkRead 由实际显示该讨论区消息的客户端确认已读。
+func ChannelDiscussionMarkRead(c *fiber.Ctx) error {
+	user, resp := channelDiscussionCurUser(c)
+	if user == nil {
+		return resp
+	}
+	id := c.Params("id")
+	if !service.ChannelDiscussionCanRead(user.ID, id) {
+		return channelDiscussionErrorResponse(c, service.ErrChannelDiscussionForbidden)
+	}
+	if err := model.ChannelReadSet(id, user.ID); err != nil {
+		return channelDiscussionErrorResponse(c, err)
+	}
+	return c.SendStatus(fiber.StatusNoContent)
+}
+
 // ChannelDiscussionConfigUpdate PUT /channel-discussions/:id/config
 func ChannelDiscussionConfigUpdate(c *fiber.Ctx) error {
 	user, resp := channelDiscussionCurUser(c)
