@@ -16,24 +16,31 @@ import {
   NSwitch,
   type SelectOption,
 } from 'naive-ui'
-import { ArrowDown, ArrowUp, Copy, Refresh, Trash } from '@vicons/tabler'
+import { ArrowDown, ArrowUp, Copy, DeviceDesktop, DeviceMobile, Refresh, SortAscendingNumbers, Trash } from '@vicons/tabler'
 import {
   changeWorkbenchColumns,
   changeWorkbenchRows,
   minimumWorkbenchRows,
+  setWorkbenchPanelDevices,
   setWorkbenchPanelRect,
+  sortWorkbenchPanelsByDesktopOrder,
   updateWorkbenchPanel,
   WORKBENCH_LIMITS,
   cloneWorkbenchLayout,
   reorderWorkbenchPanel,
+  workbenchPanelOccupiesGrid,
 } from './layout'
 import { loadWorkbenchResources, type WorkbenchCharacterSource, type WorkbenchResourceOption } from './resources'
-import { resolveWorkbenchWebUrl, WORKBENCH_SURFACE_LABELS, workbenchSourceChannelId } from './sources'
-import type { WorkbenchLayout, WorkbenchRect, WorkbenchSource, WorkbenchSurfaceType } from './types'
+import { resolveWorkbenchWebUrl, WORKBENCH_SURFACE_LABELS, workbenchPanelTitle, workbenchSourceChannelId } from './sources'
+import type { WorkbenchDevice, WorkbenchLayout, WorkbenchMobileSize, WorkbenchPanelDevices, WorkbenchRect, WorkbenchSource, WorkbenchSurfaceType } from './types'
+
+// 属性面板按编辑目标分区：标题、内容、外观、玩家显隐、展示设备两端共用；
+// 桌面目标编辑网格与位置尺寸，手机目标编辑顺序、堆叠高度与移动端展示方式。
 
 const props = defineProps<{
   layout: WorkbenchLayout
   panelId: string
+  device: WorkbenchDevice
   worldId: string
   channelId: string
   channelOptions: SelectOption[]
@@ -44,10 +51,26 @@ const emit = defineEmits<{
   rejected: [message: string]
   duplicate: [id: string]
   remove: [id: string]
+  select: [id: string]
 }>()
 
 const panel = computed(() => props.layout.panels.find(item => item.id === props.panelId) || null)
 const panelIndex = computed(() => props.layout.panels.findIndex(item => item.id === props.panelId))
+
+const DEVICE_LABELS: Record<string, string> = { '': '两端', desktop: '仅桌面', mobile: '仅手机' }
+const changeDevices = (value: WorkbenchPanelDevices) => {
+  if (!panel.value) return
+  const next = setWorkbenchPanelDevices(props.layout, panel.value.id, value)
+  if (next) emit('change', next)
+  else emit('rejected', '桌面网格放不下该面板，请先腾出空间')
+}
+const changeMobileSize = (value: WorkbenchMobileSize) => patchPanel({ mobileSize: value })
+const reorder = (id: string, delta: number) => emit('change', reorderWorkbenchPanel(props.layout, id, delta))
+const sortByDesktop = () => {
+  const next = sortWorkbenchPanelsByDesktopOrder(props.layout)
+  if (next === props.layout) emit('rejected', '手机顺序已与桌面阅读顺序一致')
+  else emit('change', next)
+}
 
 const kindOptions: SelectOption[] = [
   ...Object.entries(WORKBENCH_SURFACE_LABELS).map(([surface, label]) => ({ label, value: `surface:${surface}` })),
@@ -233,6 +256,7 @@ const changeAccent = (value: string | null) => {
       <header class="wb-inspector__header">
         <strong>面板属性</strong>
         <small>{{ panel.id }}</small>
+        <NButton size="tiny" quaternary @click="emit('select', '')">布局设置</NButton>
       </header>
       <NForm label-placement="top" size="small" :show-feedback="false" class="wb-inspector__form">
         <NFormItem label="标题">
@@ -326,7 +350,28 @@ const changeAccent = (value: string | null) => {
         <NFormItem label="默认对玩家隐藏">
           <NSwitch :value="panel.hiddenByDefault === true" @update:value="(value: boolean) => patchPanel({ hiddenByDefault: value })" />
         </NFormItem>
-        <NFormItem label="位置与尺寸（列 / 行 / 宽 / 高）">
+        <NFormItem label="显示于">
+          <NRadioGroup :value="panel.devices || ''" @update:value="changeDevices">
+            <NRadioButton value="">两端</NRadioButton>
+            <NRadioButton value="desktop">仅桌面</NRadioButton>
+            <NRadioButton value="mobile">仅手机</NRadioButton>
+          </NRadioGroup>
+        </NFormItem>
+        <p class="wb-inspector__hint">设备展示只决定该端默认编排中是否出现，不是权限：玩家仍可切换布局看到它，GM 聚焦时两端都会显示。</p>
+
+        <template v-if="device === 'mobile'">
+          <NFormItem label="纵向堆叠高度">
+            <NRadioGroup :value="panel.mobileSize || ''" :disabled="panel.devices === 'desktop'" @update:value="changeMobileSize">
+              <NRadioButton value="compact">矮</NRadioButton>
+              <NRadioButton value="">中</NRadioButton>
+              <NRadioButton value="tall">高</NRadioButton>
+              <NRadioButton value="fill">满屏</NRadioButton>
+            </NRadioGroup>
+          </NFormItem>
+          <p v-if="layout.settings.mobileMode !== 'stack'" class="wb-inspector__hint">当前为标签页模式，面板始终铺满；高度在“纵向堆叠”模式下生效。</p>
+        </template>
+        <p v-else-if="!workbenchPanelOccupiesGrid(panel)" class="wb-inspector__hint">仅手机面板不占用桌面网格；改为“两端”或“仅桌面”时会放回原位置或自动找空位。</p>
+        <NFormItem v-else label="位置与尺寸（列 / 行 / 宽 / 高）">
           <div class="wb-inspector__rect">
             <NInputNumber :value="panel.rect.x + 1" :min="1" :max="layout.grid.columns" size="small" aria-label="起始列" @update:value="value => changeRect('x', value)" />
             <NInputNumber :value="panel.rect.y + 1" :min="1" :max="layout.grid.rows" size="small" aria-label="起始行" @update:value="value => changeRect('y', value)" />
@@ -336,14 +381,16 @@ const changeAccent = (value: string | null) => {
         </NFormItem>
       </NForm>
       <NSpace class="wb-inspector__actions" size="small">
-        <NButton size="small" :disabled="panelIndex <= 0" @click="emit('change', reorderWorkbenchPanel(layout, panel.id, -1))">
-          <template #icon><NIcon><ArrowUp /></NIcon></template>
-          前移
-        </NButton>
-        <NButton size="small" :disabled="panelIndex >= layout.panels.length - 1" @click="emit('change', reorderWorkbenchPanel(layout, panel.id, 1))">
-          <template #icon><NIcon><ArrowDown /></NIcon></template>
-          后移
-        </NButton>
+        <template v-if="device === 'mobile'">
+          <NButton size="small" :disabled="panelIndex <= 0" @click="reorder(panel.id, -1)">
+            <template #icon><NIcon><ArrowUp /></NIcon></template>
+            前移
+          </NButton>
+          <NButton size="small" :disabled="panelIndex >= layout.panels.length - 1" @click="reorder(panel.id, 1)">
+            <template #icon><NIcon><ArrowDown /></NIcon></template>
+            后移
+          </NButton>
+        </template>
         <NButton size="small" @click="emit('duplicate', panel.id)">
           <template #icon><NIcon><Copy /></NIcon></template>
           复制
@@ -353,30 +400,64 @@ const changeAccent = (value: string | null) => {
           删除
         </NButton>
       </NSpace>
-      <p class="wb-inspector__hint">顺序决定移动端标签与堆叠顺序。画布中可用方向键移动、Shift+方向键调整尺寸。</p>
+      <p v-if="device === 'mobile'" class="wb-inspector__hint">顺序决定手机标签与堆叠顺序，只影响手机编排。复制、删除会同时作用于两端。</p>
+      <p v-else class="wb-inspector__hint">画布中可用方向键移动、Shift+方向键调整尺寸。复制、删除会同时作用于两端；手机顺序在“手机”目标中调整。</p>
     </template>
 
     <template v-else>
-      <header class="wb-inspector__header"><strong>布局设置</strong></header>
+      <header class="wb-inspector__header"><strong>{{ device === 'mobile' ? '手机布局' : '桌面布局' }}</strong></header>
       <NForm label-placement="top" size="small" :show-feedback="false" class="wb-inspector__form">
-        <NFormItem label="网格列数">
-          <NRadioGroup :value="layout.grid.columns" @update:value="changeColumns">
-            <NRadioButton :value="12">12 列</NRadioButton>
-            <NRadioButton :value="24">24 列</NRadioButton>
-          </NRadioGroup>
-        </NFormItem>
-        <NFormItem label="网格行数">
-          <NInputNumber :value="layout.grid.rows" :min="minimumWorkbenchRows(layout)" :max="WORKBENCH_LIMITS.maxRows" @update:value="changeRows" />
-        </NFormItem>
-        <NFormItem label="面板间距（px）">
-          <NInputNumber :value="layout.grid.gap" :min="0" :max="WORKBENCH_LIMITS.maxGap" @update:value="changeGap" />
-        </NFormItem>
-        <NFormItem label="移动端展示">
-          <NRadioGroup :value="layout.settings.mobileMode || ''" @update:value="(value: string) => changeSetting('mobileMode', value)">
-            <NRadioButton value="">标签页</NRadioButton>
-            <NRadioButton value="stack">纵向堆叠</NRadioButton>
-          </NRadioGroup>
-        </NFormItem>
+        <template v-if="device === 'mobile'">
+          <NFormItem label="展示方式">
+            <NRadioGroup :value="layout.settings.mobileMode || ''" @update:value="(value: string) => changeSetting('mobileMode', value)">
+              <NRadioButton value="">标签页</NRadioButton>
+              <NRadioButton value="stack">纵向堆叠</NRadioButton>
+            </NRadioGroup>
+          </NFormItem>
+          <p class="wb-inspector__hint">标签页：底部切换，一次铺满一个面板，适合地图、聊天等大面板。纵向堆叠：上下滑动浏览，每个面板可设高度，适合多张小卡片。</p>
+          <NFormItem label="面板顺序">
+            <ol class="wb-inspector__order">
+              <li
+                v-for="(item, index) in layout.panels"
+                :key="item.id"
+                :class="{ 'is-off': item.devices === 'desktop' }"
+              >
+                <button type="button" class="wb-inspector__order-title" @click="emit('select', item.id)">
+                  <NIcon v-if="item.devices === 'desktop'" aria-hidden="true"><DeviceDesktop /></NIcon>
+                  <NIcon v-else-if="item.devices === 'mobile'" aria-hidden="true"><DeviceMobile /></NIcon>
+                  <span>{{ workbenchPanelTitle(item) }}</span>
+                  <small v-if="item.devices">{{ DEVICE_LABELS[item.devices] }}</small>
+                </button>
+                <NButton quaternary circle size="tiny" :disabled="index === 0" :aria-label="`前移 ${workbenchPanelTitle(item)}`" @click="reorder(item.id, -1)">
+                  <template #icon><NIcon><ArrowUp /></NIcon></template>
+                </NButton>
+                <NButton quaternary circle size="tiny" :disabled="index === layout.panels.length - 1" :aria-label="`后移 ${workbenchPanelTitle(item)}`" @click="reorder(item.id, 1)">
+                  <template #icon><NIcon><ArrowDown /></NIcon></template>
+                </NButton>
+              </li>
+            </ol>
+          </NFormItem>
+          <NButton size="small" :disabled="layout.panels.length < 2" @click="sortByDesktop">
+            <template #icon><NIcon><SortAscendingNumbers /></NIcon></template>
+            按桌面阅读顺序排列
+          </NButton>
+          <p class="wb-inspector__hint">未调整过的布局按添加顺序排列；“按桌面阅读顺序排列”只在点击时执行，可撤销。</p>
+        </template>
+        <template v-else>
+          <NFormItem label="网格列数">
+            <NRadioGroup :value="layout.grid.columns" @update:value="changeColumns">
+              <NRadioButton :value="12">12 列</NRadioButton>
+              <NRadioButton :value="24">24 列</NRadioButton>
+            </NRadioGroup>
+          </NFormItem>
+          <NFormItem label="网格行数">
+            <NInputNumber :value="layout.grid.rows" :min="minimumWorkbenchRows(layout)" :max="WORKBENCH_LIMITS.maxRows" @update:value="changeRows" />
+          </NFormItem>
+          <NFormItem label="面板间距（px）">
+            <NInputNumber :value="layout.grid.gap" :min="0" :max="WORKBENCH_LIMITS.maxGap" @update:value="changeGap" />
+          </NFormItem>
+        </template>
+        <p class="wb-inspector__section">外观（两端共用）</p>
         <NFormItem label="面板风格">
           <NRadioGroup :value="layout.settings.panelStyle || ''" @update:value="(value: string) => changeSetting('panelStyle', value)">
             <NRadioButton value="">默认</NRadioButton>
@@ -414,4 +495,12 @@ const changeAccent = (value: string | null) => {
 .wb-inspector__hint { margin: 0; color: var(--sc-text-secondary, #888); font-size: 12px; line-height: 1.5; }
 .wb-inspector__error { margin: -4px 0 0; color: var(--sc-color-error, #d03050); font-size: 12px; }
 .wb-inspector__actions { flex-wrap: wrap; }
+.wb-inspector__section { margin: 6px 0 0; padding-top: 8px; border-top: 1px solid var(--sc-border-mute, rgba(127, 127, 127, .2)); color: var(--sc-text-secondary, #888); font-size: 12px; font-weight: 600; }
+.wb-inspector__order { display: flex; width: 100%; margin: 0; padding: 0; flex-direction: column; gap: 2px; list-style: none; }
+.wb-inspector__order li { display: flex; align-items: center; gap: 2px; }
+.wb-inspector__order li.is-off { opacity: .55; }
+.wb-inspector__order-title { display: inline-flex; flex: 1; min-width: 0; align-items: center; gap: 4px; padding: 4px 6px; border: 0; border-radius: 6px; color: inherit; background: transparent; font-size: 13px; text-align: left; cursor: pointer; }
+.wb-inspector__order-title:hover, .wb-inspector__order-title:focus-visible { background: var(--sc-bg-hover, rgba(127, 127, 127, .12)); }
+.wb-inspector__order-title span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; -webkit-line-clamp: 1; }
+.wb-inspector__order-title small { flex: none; color: var(--sc-text-secondary, #888); font-size: 11px; }
 </style>

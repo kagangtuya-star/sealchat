@@ -3,7 +3,7 @@ import { WORKBENCH_LAYOUT_VERSION, type WorkbenchLayout, type WorkbenchPanel } f
 
 // 导入导出协议：
 //   { kind: 'sealchat.workbench', version: 1, exportType: 'template' | 'design', exportedAt, source?, layout }
-// - template：只保留面板骨架（类型、位置、标题、外观），去掉世界/频道内资源绑定，可在任何世界使用。
+// - template：只保留面板骨架（类型、位置、标题、外观、设备编排），去掉世界/频道内资源绑定，可在任何世界使用。
 // - design：完整设计，保留资源描述（resourceId / channelId）；导入到其他世界时缺失资源进入“重新绑定”。
 // 两者都只保存资源描述，从不保存生成后的 Internal Surface / Embed URL。
 
@@ -132,12 +132,13 @@ export const WORKBENCH_PRESETS: WorkbenchPreset[] = [
     id: 'character-wall',
     name: '角色卡墙',
     description: '四张人物卡并排 + 底部频道聊天，适合 DM 屏幕或队伍总览。',
+    // 数组顺序即手机标签顺序：手机上先看聊天，再逐张翻角色卡。
     document: presetDocument('角色卡墙', presetLayout(12, [
+      panel('chat', '频道聊天', { x: 0, y: 8, w: 24, h: 4 }, { type: 'chat' }),
       panel('pc-1', '角色 1', { x: 0, y: 0, w: 6, h: 8 }, { type: 'surface', surface: 'character' }),
       panel('pc-2', '角色 2', { x: 6, y: 0, w: 6, h: 8 }, { type: 'surface', surface: 'character' }),
       panel('pc-3', '角色 3', { x: 12, y: 0, w: 6, h: 8 }, { type: 'surface', surface: 'character' }),
       panel('pc-4', '角色 4', { x: 18, y: 0, w: 6, h: 8 }, { type: 'surface', surface: 'character' }),
-      panel('chat', '频道聊天', { x: 0, y: 8, w: 24, h: 4 }, { type: 'chat' }),
     ], { mobileMode: 'tabs' })),
   },
   {

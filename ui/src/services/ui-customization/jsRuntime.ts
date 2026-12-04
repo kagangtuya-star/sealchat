@@ -22,6 +22,8 @@ type Cleanup = () => void | Promise<void>
 export interface UICustomizationWorkbenchContext {
   channelId: string
   mode: 'view' | 'design' | 'preview'
+  /** 当前呈现的编排：浏览时为实际采用的设备，设计时为编辑目标。 */
+  device: 'desktop' | 'mobile'
   immersive: boolean
   focusedPanelId: string
   spotlightPanelId: string

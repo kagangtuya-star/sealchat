@@ -288,6 +288,10 @@ const handleMenu = (key: string) => {
 @media (hover: none), (max-width: 699px) {
   .wb-panel.is-minimal .wb-panel__header, .wb-panel.is-minimal[data-sc-actions-placement='outside'] .wb-panel__header { top: 6px; right: 6px; opacity: 1; pointer-events: auto; transform: none; }
 }
+@media (pointer: coarse) {
+  .wb-panel__header { flex-basis: 40px; }
+  .wb-panel__action { width: 34px; height: 34px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .wb-panel.is-minimal .wb-panel__header { transition: none; }
 }

@@ -477,6 +477,7 @@ UI Package 可以覆盖更多语义变量。完整示例包已经演示这些变
 | 属性 | 取值与用途 |
 | --- | --- |
 | `data-sc-workbench-mode` | `view`、`design` 或 `preview`。 |
+| `data-sc-workbench-device` | `desktop` 或 `mobile`。浏览时为实际采用的编排，设计模式中为编辑目标。 |
 | `data-sc-workbench-layout` | `grid`、`tabs` 或 `stack`。 |
 | `data-sc-panel-style` | `default`、`flat`、`outlined` 或 `glass`。 |
 | `data-sc-minimal-actions-placement` | `inside` 或 `outside`。控制极简面板操作区放在内容内侧还是右上外展。 |
@@ -490,6 +491,7 @@ UI Package 可以覆盖更多语义变量。完整示例包已经演示这些变
 | `data-sc-panel-type` | `character`、`iform`、`note`、`clue`、`clue-board`、`chat`、`theater` 或 `web`。 |
 | `data-sc-panel-state` | `ready`、`collapsed`、`focused`、`popped`、`unbound` 或 `error`。 |
 | `data-sc-actions-placement` | `inside` 或 `outside`。表示当前面板操作区位置。 |
+| `data-sc-mobile-size` | `compact`、`medium`、`tall` 或 `fill`。手机纵向堆叠时的面板高度。 |
 
 工作台提供以下 CSS 变量：
 
@@ -531,7 +533,7 @@ html[data-sc-surface='chat'][data-sc-workbench]
 
 普通 Embed（包括直接访问和外部网站嵌入）继续使用 `embed` Surface，已有 `data-sc-surface='embed'` 和 `sc.context().surface === 'embed'` 逻辑保持兼容。Split 宿主页仍为 `split`，小剧场 Panel 及宿主页仍为 `theater`，其中内置的聊天 iframe 则按 `chat` 运行。人物卡、IForm、便签、线索和线索画板属于 `internal` Surface；它们继续只从同源宿主继承白名单语义主题值，包括背景、文字、边框、主色和字体变量，并跟随宿主主题变化，不加载任意 UI Package CSS 或 JavaScript。独立窗口和跨源父页面继续使用自身主题。外部网页完全隔离，不受 SealChat UI Package 影响。
 
-JavaScript 包可以通过 `sc.context().workbench` 读取当前工作台状态。非布局频道时该字段为 `null`；布局频道中返回 `channelId`、`mode`、`immersive`、`focusedPanelId` 和 `spotlightPanelId`。`sc.on('workbench-change', handler)` 会在进入或退出布局频道、切换设计模式、沉浸模式、个人 Focus 或 GM 聚焦时触发，payload 为 `{ workbench, previous }`。
+JavaScript 包可以通过 `sc.context().workbench` 读取当前工作台状态。非布局频道时该字段为 `null`；布局频道中返回 `channelId`、`mode`、`device`（`desktop` / `mobile`）、`immersive`、`focusedPanelId` 和 `spotlightPanelId`。`sc.on('workbench-change', handler)` 会在进入或退出布局频道、切换设计模式、浏览布局或编辑目标、沉浸模式、个人 Focus 或 GM 聚焦时触发，payload 为 `{ workbench, previous }`。
 
 ## 12. Naive UI 组件
 

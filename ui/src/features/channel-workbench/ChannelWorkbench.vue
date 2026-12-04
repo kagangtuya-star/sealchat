@@ -7,7 +7,9 @@ import {
   ArrowForwardUp,
   ArrowsMaximize,
   ArrowsMinimize,
+  DeviceDesktop,
   DeviceFloppy,
+  DeviceMobile,
   DotsVertical,
   Eye,
   LayoutGrid,
@@ -18,6 +20,7 @@ import {
   Movie,
   Pencil,
   Presentation,
+  SortAscendingNumbers,
   Template,
   Wand,
   X,
@@ -32,6 +35,7 @@ import WorkbenchPanelView from './WorkbenchPanel.vue'
 import WorkbenchDesignCanvas from './WorkbenchDesignCanvas.vue'
 import WorkbenchInspector from './WorkbenchInspector.vue'
 import WorkbenchTransferModal from './WorkbenchTransferModal.vue'
+import WorkbenchMobilePreview from './WorkbenchMobilePreview.vue'
 import { useChannelWorkbench } from './useChannelWorkbench'
 import { WorkbenchConflictError, workbenchErrorMessage } from './api'
 import {
@@ -44,15 +48,20 @@ import {
   layoutsEqual,
   nextWorkbenchPanelId,
   removeWorkbenchPanel,
+  sortWorkbenchPanelsByDesktopOrder,
   validateWorkbenchLayout,
+  workbenchPanelOnDevice,
 } from './layout'
 import { resolveWorkbenchSource, WORKBENCH_SURFACE_LABELS, workbenchPanelTitle, type WorkbenchResolvedSource } from './sources'
 import type { WorkbenchImportResult } from './transfer'
-import type { WorkbenchLayout, WorkbenchPanel, WorkbenchSource, WorkbenchSurfaceType } from './types'
+import type { WorkbenchDevice, WorkbenchLayout, WorkbenchPanel, WorkbenchSource, WorkbenchSurfaceType } from './types'
+import { detectWorkbenchPhone, resolveWorkbenchDevice, type WorkbenchDevicePreference } from './device'
 import {
   emptyWorkbenchViewState,
+  readWorkbenchDevicePreference,
   readWorkbenchDraft,
   readWorkbenchViewState,
+  writeWorkbenchDevicePreference,
   writeWorkbenchDraft,
   writeWorkbenchViewState,
   type WorkbenchDraft,
@@ -63,12 +72,17 @@ import { publishWorkbenchRuntimeState, resetWorkbenchRuntimeState } from './runt
 // 布局频道宿主。状态分三层：
 //   1. 布局定义（服务端，layoutRevision，管理者在设计模式编辑草稿后保存）；
 //   2. GM 展示状态（服务端，presentationRevision：面板对玩家显隐、共享聚焦）；
-//   3. 本地显示状态（localStorage：折叠、展开、移动端标签、已读聚焦、未保存草稿；浮窗由 Floating Host 自己持久化）。
+//   3. 本地显示状态（localStorage：折叠、展开、移动端标签、已读聚焦、未保存草稿、浏览布局手动选择；浮窗由 Floating Host 自己持久化）。
+// 设备编排有三个互不混用的状态：
+//   - appliedDevice：浏览 / 玩家视角实际采用的编排（自动规则见 device.ts，可被本地手动选择覆盖）；
+//   - editDevice：设计模式中正在编辑和预览的目标端，只影响设计界面；
+//   - mode === 'preview'：玩家视角，与设备正交，按 appliedDevice 编排并过滤对玩家隐藏的面板。
 
 const props = defineProps<{
   channel: SChannel
   worldId: string
   immersive: boolean
+  /** 宿主处于窄屏外壳（隐藏侧栏等）；只影响工具栏入口，面板编排由 appliedDevice 决定。 */
   isMobile: boolean
 }>()
 
@@ -105,12 +119,50 @@ watch(localView, (state) => {
 }, { deep: true })
 
 // ---------------------------------------------------------------------------
+// 浏览布局（设备编排）选择
+
+const rootRef = ref<HTMLElement | null>(null)
+const containerWidth = ref(0)
+const phoneRuntime = ref(detectWorkbenchPhone())
+const autoDevice = ref<WorkbenchDevice>('desktop')
+const devicePreference = ref<WorkbenchDevicePreference>('auto')
+watch(userId, (uid) => { devicePreference.value = readWorkbenchDevicePreference(uid) }, { immediate: true })
+const updateAutoDevice = () => {
+  // 尚未测量容器时用窗口宽度近似，避免首屏先按桌面挂载全部面板。
+  const width = containerWidth.value || (typeof window !== 'undefined' ? window.innerWidth : 0)
+  autoDevice.value = resolveWorkbenchDevice('auto', { width, phone: phoneRuntime.value, previous: autoDevice.value })
+}
+updateAutoDevice()
+watch([containerWidth, phoneRuntime], updateAutoDevice)
+const appliedDevice = computed<WorkbenchDevice>(() => (devicePreference.value === 'auto' ? autoDevice.value : devicePreference.value))
+const setDevicePreference = (value: WorkbenchDevicePreference) => {
+  devicePreference.value = value
+  writeWorkbenchDevicePreference(userId.value, value)
+}
+const DEVICE_NAMES: Record<WorkbenchDevice, string> = { desktop: '桌面', mobile: '手机' }
+const EDIT_DEVICES: WorkbenchDevice[] = ['desktop', 'mobile']
+
+let resizeObserver: ResizeObserver | null = null
+const measureContainer = () => {
+  const width = rootRef.value?.getBoundingClientRect().width || 0
+  if (width > 0) containerWidth.value = Math.round(width)
+}
+const handleWindowResize = () => {
+  phoneRuntime.value = detectWorkbenchPhone()
+  if (!resizeObserver) measureContainer()
+}
+
+// ---------------------------------------------------------------------------
 // 设计草稿
 
+// 草稿是整份布局（共享面板 + 桌面编排 + 手机编排），保存、取消、撤销、重做都覆盖两端；
+// 历史记录修改发生时的编辑目标，撤销 / 重做跨端修改时切换到对应端，让变化可见。
+type DraftHistoryEntry = { layout: WorkbenchLayout; device: WorkbenchDevice }
 const draft = ref<WorkbenchLayout | null>(null)
 const draftBaseRevision = ref(0)
-const undoStack = ref<WorkbenchLayout[]>([])
-const redoStack = ref<WorkbenchLayout[]>([])
+const editDevice = ref<WorkbenchDevice>('desktop')
+const undoStack = ref<DraftHistoryEntry[]>([])
+const redoStack = ref<DraftHistoryEntry[]>([])
 const selectedPanelId = ref('')
 const saving = ref(false)
 const recoverableDraft = ref<WorkbenchDraft | null>(null)
@@ -162,6 +214,7 @@ const enterDesign = () => {
   resetDesign()
   draft.value = cloneWorkbenchLayout(view.value.layout)
   draftBaseRevision.value = view.value.layoutRevision
+  editDevice.value = appliedDevice.value
   const stored = readWorkbenchDraft(userId.value, channelId.value)
   if (stored && !layoutsEqual(stored.layout, view.value.layout)) recoverableDraft.value = stored
   mode.value = 'design'
@@ -169,27 +222,23 @@ const enterDesign = () => {
 
 const applyDraft = (next: WorkbenchLayout) => {
   if (!draft.value || layoutsEqual(next, draft.value)) return
-  undoStack.value = [...undoStack.value.slice(-(HISTORY_LIMIT - 1)), draft.value]
+  undoStack.value = [...undoStack.value.slice(-(HISTORY_LIMIT - 1)), { layout: draft.value, device: editDevice.value }]
   redoStack.value = []
   draft.value = next
   if (selectedPanelId.value && !next.panels.some(panel => panel.id === selectedPanelId.value)) selectedPanelId.value = ''
 }
 
-const undo = () => {
-  const previous = undoStack.value[undoStack.value.length - 1]
-  if (!previous || !draft.value) return
-  undoStack.value = undoStack.value.slice(0, -1)
-  redoStack.value = [...redoStack.value, draft.value]
-  draft.value = previous
+const restoreHistory = (from: typeof undoStack, to: typeof undoStack) => {
+  const entry = from.value[from.value.length - 1]
+  if (!entry || !draft.value) return
+  from.value = from.value.slice(0, -1)
+  to.value = [...to.value, { layout: draft.value, device: entry.device }]
+  draft.value = entry.layout
+  editDevice.value = entry.device
+  if (selectedPanelId.value && !entry.layout.panels.some(panel => panel.id === selectedPanelId.value)) selectedPanelId.value = ''
 }
-
-const redo = () => {
-  const next = redoStack.value[redoStack.value.length - 1]
-  if (!next || !draft.value) return
-  redoStack.value = redoStack.value.slice(0, -1)
-  undoStack.value = [...undoStack.value, draft.value]
-  draft.value = next
-}
+const undo = () => restoreHistory(undoStack, redoStack)
+const redo = () => restoreHistory(redoStack, undoStack)
 
 const recoverDraft = () => {
   const stored = recoverableDraft.value
@@ -289,22 +338,34 @@ const loadLatestIntoDraft = () => {
 }
 
 // 添加面板
+const panelAddOption = (key: string, label: string): DropdownOption => ({
+  key,
+  label,
+  children: [
+    { key: `both:${key}`, label: '两端显示' },
+    { key: `desktop:${key}`, label: '仅桌面' },
+    { key: `mobile:${key}`, label: '仅手机' },
+  ],
+})
 const addOptions: DropdownOption[] = [
-  ...(Object.entries(WORKBENCH_SURFACE_LABELS).map(([surface, label]) => ({ key: `surface:${surface}`, label }))),
+  ...(Object.entries(WORKBENCH_SURFACE_LABELS).map(([surface, label]) => panelAddOption(`surface:${surface}`, label))),
   { type: 'divider', key: 'divider' },
-  { key: 'chat', label: '聊天' },
-  { key: 'theater', label: '小剧场' },
-  { key: 'web', label: '外部网页' },
+  panelAddOption('chat', '聊天'),
+  panelAddOption('theater', '小剧场'),
+  panelAddOption('web', '外部网页'),
 ]
 
 const addPanel = (key: string) => {
   if (!draft.value) return
-  const source: WorkbenchSource = key.startsWith('surface:')
-    ? { type: 'surface', surface: key.slice('surface:'.length) as WorkbenchSurfaceType }
-    : { type: key as WorkbenchSource['type'] }
+  const [target, ...parts] = key.split(':')
+  if (target !== 'both' && target !== 'desktop' && target !== 'mobile') return
+  const sourceKey = parts.join(':')
+  const source: WorkbenchSource = sourceKey.startsWith('surface:')
+    ? { type: 'surface', surface: sourceKey.slice('surface:'.length) as WorkbenchSurfaceType }
+    : { type: sourceKey as WorkbenchSource['type'] }
   if (source.surface === 'clue-board') source.resourceId = 'main'
   const id = nextWorkbenchPanelId(draft.value.panels.map(panel => panel.id))
-  const next = addWorkbenchPanel(draft.value, { id, source, chrome: 'minimal' })
+  const next = addWorkbenchPanel(draft.value, { id, source, chrome: 'minimal', ...(target === 'both' ? {} : { devices: target }) })
   if (!next) {
     message.warning('网格已满或面板数量已达上限')
     return
@@ -370,6 +431,13 @@ const displayLayout = computed<WorkbenchLayout | null>(() => {
   return current.layout
 })
 const panels = computed(() => displayLayout.value?.panels || [])
+/** 设计模式桌面目标：不占用桌面网格的仅手机面板，在画布上方列出以便选中。 */
+const mobileOnlyDraftPanels = computed(() => (mode.value === 'design' && editDevice.value === 'desktop'
+  ? panels.value.filter(panel => panel.devices === 'mobile')
+  : []))
+const draftHiddenIds = computed(() => panels.value
+  .filter(panel => isWorkbenchPanelHidden(panel, view.value?.presentation))
+  .map(panel => panel.id))
 const resolvedSources = computed(() => {
   const map: Record<string, WorkbenchResolvedSource> = {}
   for (const panel of panels.value) map[panel.id] = resolveWorkbenchSource(panel, sourceContext.value)
@@ -475,9 +543,10 @@ const spotlightActive = computed(() => (
 const focusedPanelId = computed(() => {
   if (mode.value === 'design') return ''
   if (spotlightActive.value && spotlightPanel.value && !poppedState(spotlightPanel.value)) return spotlightPanel.value.id
+  // GM 聚焦越过设备编排；个人展开只对当前端可见的面板生效。
   const id = localView.value.focusedPanelId
   const panel = id ? panels.value.find(item => item.id === id) : undefined
-  return panel && !poppedState(panel) ? panel.id : ''
+  return panel && !poppedState(panel) && workbenchPanelOnDevice(panel, appliedDevice.value) ? panel.id : ''
 })
 
 const dismissSpotlight = () => {
@@ -557,25 +626,54 @@ const resetPresentation = () => {
 // ---------------------------------------------------------------------------
 // 移动端
 
+// 浏览时两端共用同一组面板元素（v-for 顺序 = 数组顺序，两端相同），切换编排只改样式与 v-show，
+// 不移动、不卸载 iframe；面板首次显示后保持挂载，聊天输入、滚动位置等运行状态得以保留。
+
 const mobileMode = computed(() => (displayLayout.value?.settings.mobileMode === 'stack' ? 'stack' : 'tabs'))
 const minimalActionsPlacement = computed(() => displayLayout.value?.settings.minimalActionsPlacement === 'outside' ? 'outside' : 'inside')
-const layoutVariant = computed(() => (props.isMobile && mode.value !== 'design' ? mobileMode.value : 'grid'))
+/** 当前呈现的端：设计时为编辑目标，其余为实际采用的编排。 */
+const presentedDevice = computed<WorkbenchDevice>(() => (mode.value === 'design' ? editDevice.value : appliedDevice.value))
+const layoutVariant = computed(() => (presentedDevice.value === 'mobile' ? mobileMode.value : 'grid'))
+const devicePanels = computed(() => panels.value.filter(panel => workbenchPanelOnDevice(panel, appliedDevice.value)))
 const mobileActiveId = computed(() => {
   if (focusedPanelId.value) return focusedPanelId.value
   const stored = localView.value.mobilePanelId
-  return panels.value.some(panel => panel.id === stored) ? stored : panels.value[0]?.id || ''
+  return devicePanels.value.some(panel => panel.id === stored) ? stored : devicePanels.value[0]?.id || ''
 })
-const mountedTabs = reactive(new Set<string>())
-watch([mobileActiveId, layoutVariant], ([id, variant]) => { if (id && variant === 'tabs') mountedTabs.add(id) }, { immediate: true })
-watch([channelId, layoutVariant], () => {
-  mountedTabs.clear()
-  if (layoutVariant.value === 'tabs' && mobileActiveId.value) mountedTabs.add(mobileActiveId.value)
-})
+const panelDisplayed = (panel: WorkbenchPanel) => {
+  const focused = focusedPanelId.value
+  if (layoutVariant.value === 'grid') return panel.id === focused || workbenchPanelOnDevice(panel, 'desktop')
+  if (focused) return panel.id === focused
+  if (layoutVariant.value === 'tabs') return panel.id === mobileActiveId.value
+  return workbenchPanelOnDevice(panel, 'mobile')
+}
+const deviceEmpty = computed(() => !!panels.value.length && !devicePanels.value.length && !focusedPanelId.value)
+const activatedPanels = reactive(new Set<string>())
+let activatedChannelId = ''
+watch(() => [channelId.value, mode.value === 'design' ? [] : panels.value.filter(panelDisplayed).map(panel => panel.id)] as const, ([cid, ids]) => {
+  // 不同频道可能使用相同的面板 ID，换频道时先清空。
+  if (cid !== activatedChannelId) {
+    activatedChannelId = cid
+    activatedPanels.clear()
+  }
+  ids.forEach(id => activatedPanels.add(id))
+}, { immediate: true })
 const selectMobilePanel = (id: string) => {
   localView.value.mobilePanelId = id
   if (localView.value.focusedPanelId && localView.value.focusedPanelId !== id) localView.value.focusedPanelId = ''
 }
-const panelMounted = (panel: WorkbenchPanel) => layoutVariant.value !== 'tabs' || mountedTabs.has(panel.id)
+const panelMounted = (panel: WorkbenchPanel) => activatedPanels.has(panel.id)
+
+const switchEditDevice = (device: WorkbenchDevice) => {
+  // 只切换编辑与预览目标，草稿与历史保持不变。
+  editDevice.value = device
+}
+const sortDraftByDesktopOrder = () => {
+  if (!draft.value) return
+  const next = sortWorkbenchPanelsByDesktopOrder(draft.value)
+  if (next === draft.value) message.info('手机顺序已与桌面阅读顺序一致')
+  else applyDraft(next)
+}
 
 // ---------------------------------------------------------------------------
 // 网格样式
@@ -647,6 +745,16 @@ const moreOptions = computed<DropdownOption[]>(() => {
     if (spotlight.value) options.push({ key: 'clear-spotlight', label: '结束聚焦' })
     options.push({ key: 'reset-presentation', label: '重置展示状态' })
   }
+  const mark = (value: WorkbenchDevicePreference) => (devicePreference.value === value ? '✓ ' : '')
+  options.push({
+    key: 'device',
+    label: `浏览布局：${DEVICE_NAMES[appliedDevice.value]}${devicePreference.value === 'auto' ? '（自动）' : ''}`,
+    children: [
+      { key: 'device:auto', label: `${mark('auto')}自动（按设备与可用宽度，当前${DEVICE_NAMES[autoDevice.value]}）` },
+      { key: 'device:desktop', label: `${mark('desktop')}始终使用桌面布局` },
+      { key: 'device:mobile', label: `${mark('mobile')}始终使用手机布局` },
+    ],
+  })
   options.push({ key: 'fullscreen', label: browserFullscreen.value ? '退出浏览器全屏' : '浏览器全屏' })
   return options
 })
@@ -657,6 +765,9 @@ const handleMore = (key: string) => {
     case 'clear-spotlight': clearSpotlight(); break
     case 'reset-presentation': resetPresentation(); break
     case 'fullscreen': void toggleBrowserFullscreen(); break
+    case 'device:auto': setDevicePreference('auto'); break
+    case 'device:desktop': setDevicePreference('desktop'); break
+    case 'device:mobile': setDevicePreference('mobile'); break
   }
 }
 
@@ -675,9 +786,9 @@ watch(canManage, (value) => {
   }
 })
 
-watch(() => [channelId.value, mode.value, props.immersive, focusedPanelId.value, spotlightActive.value ? spotlight.value?.panelId || '' : ''] as const,
-  ([cid, currentMode, immersive, focused, spotlighted]) => {
-    publishWorkbenchRuntimeState({ active: true, channelId: cid, mode: currentMode, immersive, focusedPanelId: focused, spotlightPanelId: spotlighted })
+watch(() => [channelId.value, mode.value, presentedDevice.value, props.immersive, focusedPanelId.value, spotlightActive.value ? spotlight.value?.panelId || '' : ''] as const,
+  ([cid, currentMode, device, immersive, focused, spotlighted]) => {
+    publishWorkbenchRuntimeState({ active: true, channelId: cid, mode: currentMode, device, immersive, focusedPanelId: focused, spotlightPanelId: spotlighted })
     const root = document.documentElement.dataset
     root.scWorkbench = currentMode
     if (immersive) root.scImmersive = 'true'
@@ -686,11 +797,23 @@ watch(() => [channelId.value, mode.value, props.immersive, focusedPanelId.value,
 
 onMounted(() => {
   window.addEventListener('keydown', handleKeydown)
+  window.addEventListener('resize', handleWindowResize)
   document.addEventListener('fullscreenchange', handleFullscreenChange)
+  measureContainer()
+  if (typeof ResizeObserver !== 'undefined' && rootRef.value) {
+    resizeObserver = new ResizeObserver((entries) => {
+      const width = entries[entries.length - 1]?.contentRect.width || 0
+      if (width > 0) containerWidth.value = Math.round(width)
+    })
+    resizeObserver.observe(rootRef.value)
+  }
 })
 
 onBeforeUnmount(() => {
   flushDraftPersist()
+  resizeObserver?.disconnect()
+  resizeObserver = null
+  window.removeEventListener('resize', handleWindowResize)
   window.removeEventListener('keydown', handleKeydown)
   document.removeEventListener('fullscreenchange', handleFullscreenChange)
   resetWorkbenchRuntimeState()
@@ -701,9 +824,11 @@ onBeforeUnmount(() => {
 
 <template>
   <div
+    ref="rootRef"
     class="sc-workbench-root"
     data-sc-ui="workbench"
     :data-sc-workbench-mode="mode"
+    :data-sc-workbench-device="presentedDevice"
     :data-sc-workbench-layout="layoutVariant"
     :data-sc-panel-style="displayLayout?.settings.panelStyle || 'default'"
     :data-sc-minimal-actions-placement="minimalActionsPlacement"
@@ -715,11 +840,38 @@ onBeforeUnmount(() => {
         <NIcon aria-hidden="true"><LayoutGrid /></NIcon>
         <strong>{{ channel.name }}</strong>
         <span v-if="mode === 'design'" class="wb-toolbar__tag">设计中{{ dirty ? ' · 未保存' : '' }}</span>
-        <span v-else-if="mode === 'preview'" class="wb-toolbar__tag">玩家视角</span>
+        <span v-else-if="mode === 'preview'" class="wb-toolbar__tag">玩家视角 · {{ DEVICE_NAMES[appliedDevice] }}</span>
+        <button
+          v-if="mode !== 'design' && devicePreference !== 'auto'"
+          type="button"
+          class="wb-toolbar__tag wb-toolbar__tag--action"
+          title="已手动固定浏览布局，点击恢复自动选择"
+          @click="setDevicePreference('auto')"
+        >
+          {{ DEVICE_NAMES[appliedDevice] }}布局 · 手动
+        </button>
       </span>
 
       <template v-if="mode === 'design'">
         <span class="wb-toolbar__group">
+          <span class="wb-device-switch" role="radiogroup" aria-label="编辑目标">
+            <NTooltip v-for="device in EDIT_DEVICES" :key="device">
+              <template #trigger>
+                <button
+                  type="button"
+                  role="radio"
+                  class="wb-device-switch__item"
+                  :class="{ 'is-active': editDevice === device }"
+                  :aria-checked="editDevice === device"
+                  :aria-label="`编辑${DEVICE_NAMES[device]}布局`"
+                  @click="switchEditDevice(device)"
+                >
+                  <NIcon><DeviceDesktop v-if="device === 'desktop'" /><DeviceMobile v-else /></NIcon>
+                </button>
+              </template>
+              编辑并预览{{ DEVICE_NAMES[device] }}布局（面板内容两端共享，未保存修改切换后保留）
+            </NTooltip>
+          </span>
           <NDropdown trigger="click" :options="addOptions" @select="addPanel">
             <NButton size="small" type="primary" secondary>
               <template #icon><NIcon><LayoutGridAdd /></NIcon></template>
@@ -728,7 +880,8 @@ onBeforeUnmount(() => {
           </NDropdown>
           <NTooltip><template #trigger><NButton size="small" quaternary :disabled="!undoStack.length" aria-label="撤销" @click="undo"><template #icon><NIcon><ArrowBackUp /></NIcon></template></NButton></template>撤销</NTooltip>
           <NTooltip><template #trigger><NButton size="small" quaternary :disabled="!redoStack.length" aria-label="重做" @click="redo"><template #icon><NIcon><ArrowForwardUp /></NIcon></template></NButton></template>重做</NTooltip>
-          <NTooltip><template #trigger><NButton size="small" quaternary aria-label="自动排列" @click="draft && applyDraft(autoArrangeWorkbench(draft))"><template #icon><NIcon><Wand /></NIcon></template></NButton></template>自动排列（紧凑填充空隙）</NTooltip>
+          <NTooltip v-if="editDevice === 'desktop'"><template #trigger><NButton size="small" quaternary aria-label="自动排列" @click="draft && applyDraft(autoArrangeWorkbench(draft))"><template #icon><NIcon><Wand /></NIcon></template></NButton></template>自动排列（紧凑填充空隙）</NTooltip>
+          <NTooltip v-else><template #trigger><NButton size="small" quaternary aria-label="按桌面阅读顺序排列" @click="sortDraftByDesktopOrder"><template #icon><NIcon><SortAscendingNumbers /></NIcon></template></NButton></template>手机顺序按桌面阅读顺序（上→下、左→右）重排</NTooltip>
           <NButton size="small" quaternary @click="transferVisible = true">
             <template #icon><NIcon><Template /></NIcon></template>
             模板 / 导入导出
@@ -819,7 +972,31 @@ onBeforeUnmount(() => {
 
       <template v-else-if="displayLayout && mode === 'design'">
         <div class="wb-design-shell">
-          <div class="wb-scroll">
+          <div v-if="editDevice === 'mobile'" class="wb-scroll wb-scroll--preview">
+            <WorkbenchMobilePreview
+              :layout="displayLayout"
+              :selected-id="selectedPanelId"
+              :issues="designIssues"
+              :context="sourceContext"
+              :hidden-ids="draftHiddenIds"
+              @select="id => (selectedPanelId = id)"
+            />
+          </div>
+          <div v-else class="wb-scroll wb-scroll--canvas">
+            <div v-if="mobileOnlyDraftPanels.length" class="wb-design-extra" aria-label="仅手机显示的面板">
+              <NIcon aria-hidden="true"><DeviceMobile /></NIcon>
+              <span>仅手机：</span>
+              <button
+                v-for="panel in mobileOnlyDraftPanels"
+                :key="panel.id"
+                type="button"
+                class="wb-design-extra__chip"
+                :class="{ 'is-selected': panel.id === selectedPanelId }"
+                @click="selectedPanelId = panel.id"
+              >
+                {{ workbenchPanelTitle(panel) }}
+              </button>
+            </div>
             <WorkbenchDesignCanvas
               :layout="displayLayout"
               :selected-id="selectedPanelId"
@@ -834,6 +1011,7 @@ onBeforeUnmount(() => {
             class="wb-design-shell__inspector"
             :layout="displayLayout"
             :panel-id="selectedPanelId"
+            :device="editDevice"
             :world-id="worldId"
             :channel-id="channelId"
             :channel-options="channelOptions"
@@ -841,6 +1019,7 @@ onBeforeUnmount(() => {
             @rejected="text => message.warning(text)"
             @duplicate="duplicatePanel"
             @remove="removePanel"
+            @select="id => (selectedPanelId = id)"
           />
         </div>
       </template>
@@ -859,28 +1038,16 @@ onBeforeUnmount(() => {
           </NEmpty>
         </div>
         <template v-else>
-          <nav v-if="layoutVariant === 'tabs'" class="wb-tabs" aria-label="面板">
-            <button
-              v-for="panel in panels"
-              :key="panel.id"
-              type="button"
-              class="wb-tabs__item"
-              :class="{ 'is-active': panel.id === mobileActiveId }"
-              :aria-current="panel.id === mobileActiveId ? 'page' : undefined"
-              @click="selectMobilePanel(panel.id)"
-            >
-              {{ workbenchPanelTitle(panel) }}
-            </button>
-          </nav>
-          <div class="wb-scroll" :class="{ 'is-focused': !!focusedPanelId, 'is-grid': layoutVariant === 'grid' }">
+          <div class="wb-scroll" :class="{ 'is-focused': !!focusedPanelId, 'is-grid': layoutVariant === 'grid', 'is-stack': layoutVariant === 'stack' }">
             <div class="wb-grid" :class="`wb-grid--${layoutVariant}`" :style="gridStyle">
               <WorkbenchPanelView
                 v-for="panel in panels"
-                v-show="layoutVariant !== 'tabs' || panel.id === mobileActiveId"
+                v-show="panelDisplayed(panel)"
                 :key="panel.id"
                 class="sc-workbench-panel"
                 :class="{ 'is-covered': !!focusedPanelId && focusedPanelId !== panel.id && layoutVariant === 'grid' }"
                 :style="panelStyle(panel)"
+                :data-sc-mobile-size="panel.mobileSize || 'medium'"
                 :panel="panel"
                 :minimal-actions-placement="minimalActionsPlacement"
                 :title="workbenchPanelTitle(panel)"
@@ -902,7 +1069,29 @@ onBeforeUnmount(() => {
                 @spotlight="spotlightToAll(panel)"
               />
             </div>
+            <div v-if="deviceEmpty" class="wb-state wb-state--overlay">
+              <NEmpty :description="`${DEVICE_NAMES[appliedDevice]}布局中没有面板`">
+                <template #extra>
+                  <NButton size="small" @click="setDevicePreference(appliedDevice === 'mobile' ? 'desktop' : 'mobile')">
+                    改用{{ appliedDevice === 'mobile' ? '桌面' : '手机' }}布局
+                  </NButton>
+                </template>
+              </NEmpty>
+            </div>
           </div>
+          <nav v-if="layoutVariant === 'tabs' && devicePanels.length > 1" class="wb-tabs" aria-label="面板">
+            <button
+              v-for="panel in devicePanels"
+              :key="panel.id"
+              type="button"
+              class="wb-tabs__item"
+              :class="{ 'is-active': panel.id === mobileActiveId }"
+              :aria-current="panel.id === mobileActiveId ? 'page' : undefined"
+              @click="selectMobilePanel(panel.id)"
+            >
+              {{ workbenchPanelTitle(panel) }}
+            </button>
+          </nav>
         </template>
       </template>
     </div>
@@ -947,17 +1136,35 @@ onBeforeUnmount(() => {
 .wb-grid--grid { display: grid; height: 100%; min-height: 0; }
 .wb-grid--tabs { height: 100%; }
 .wb-grid--tabs > .sc-workbench-panel { height: 100%; }
+/* 纵向堆叠：高度相对工作台可视区（cqh），旧浏览器回退到 vh。 */
+.wb-scroll.is-stack { container-type: size; }
 .wb-grid--stack { display: flex; flex-direction: column; gap: 10px; }
-.wb-grid--stack > .sc-workbench-panel { height: max(60vh, 320px); flex: none; }
+.wb-grid--stack > .sc-workbench-panel { height: max(60vh, 320px); height: max(60cqh, 320px); flex: none; }
+.wb-grid--stack > .sc-workbench-panel[data-sc-mobile-size='compact'] { height: max(36vh, 200px); height: max(36cqh, 200px); }
+.wb-grid--stack > .sc-workbench-panel[data-sc-mobile-size='tall'] { height: max(80vh, 420px); height: max(85cqh, 360px); }
+.wb-grid--stack > .sc-workbench-panel[data-sc-mobile-size='fill'],
+.wb-grid--stack > .sc-workbench-panel.is-focused { height: 80vh; height: 100cqh; }
 .wb-grid--stack > .sc-workbench-panel.is-collapsed { height: auto; }
 .sc-workbench-panel.is-covered { visibility: hidden; }
-.wb-tabs { display: flex; flex: none; gap: 4px; padding: 6px 10px 0; overflow-x: auto; scrollbar-width: none; }
+/* 手机标签栏在底部，便于单手切换；触控目标不小于 40px，并避开系统手势区。 */
+.wb-tabs { display: flex; flex: none; gap: 4px; padding: 6px 8px max(6px, env(safe-area-inset-bottom)); overflow-x: auto; border-top: 1px solid var(--sc-border-mute, rgba(127, 127, 127, .2)); background: var(--sc-workbench-toolbar-bg, var(--sc-bg-header, var(--sc-bg-surface))); scrollbar-width: none; overscroll-behavior-x: contain; }
 .wb-tabs::-webkit-scrollbar { display: none; }
-.wb-tabs__item { flex: none; max-width: 40vw; padding: 5px 12px; overflow: hidden; border: 1px solid var(--sc-border-mute, rgba(127, 127, 127, .2)); border-radius: 999px; color: var(--sc-text-secondary, inherit); background: var(--sc-bg-surface, transparent); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
-.wb-tabs__item.is-active { border-color: var(--sc-workbench-accent, var(--primary-color, #3b82f6)); color: var(--sc-text-primary, inherit); background: color-mix(in srgb, var(--sc-workbench-accent, var(--primary-color, #3b82f6)) 12%, var(--sc-bg-surface, transparent)); }
+.wb-tabs__item { flex: none; min-height: 40px; max-width: 45vw; padding: 0 14px; overflow: hidden; border: 1px solid transparent; border-radius: 12px; color: var(--sc-text-secondary, inherit); background: transparent; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; touch-action: manipulation; }
+.wb-tabs__item.is-active { border-color: var(--sc-workbench-accent, var(--primary-color, #3b82f6)); color: var(--sc-text-primary, inherit); background: color-mix(in srgb, var(--sc-workbench-accent, var(--primary-color, #3b82f6)) 12%, var(--sc-bg-surface, transparent)); font-weight: 600; }
 .wb-state { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; color: var(--sc-text-secondary, #888); text-align: center; }
 .wb-state p { margin: 0; }
 .wb-state__actions { display: inline-flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.wb-state--overlay { position: absolute; inset: 0; }
+.wb-toolbar__tag--action { border: 0; font: inherit; font-size: 12px; cursor: pointer; }
+.wb-device-switch { display: inline-flex; padding: 2px; margin-right: 4px; border: 1px solid var(--sc-border-mute, rgba(127, 127, 127, .25)); border-radius: 8px; }
+.wb-device-switch__item { display: inline-grid; width: 28px; height: 24px; padding: 0; place-items: center; border: 0; border-radius: 6px; color: var(--sc-text-secondary, inherit); background: transparent; cursor: pointer; }
+.wb-device-switch__item.is-active { color: var(--sc-workbench-accent, var(--primary-color, #3b82f6)); background: color-mix(in srgb, var(--sc-workbench-accent, var(--primary-color, #3b82f6)) 14%, transparent); }
+.wb-scroll--canvas { display: flex; flex-direction: column; gap: 8px; }
+.wb-scroll--canvas > .wb-design { flex: 1; }
+.wb-scroll--preview { overflow: auto; }
+.wb-design-extra { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 4px; color: var(--sc-text-secondary, #888); font-size: 12px; }
+.wb-design-extra__chip { padding: 2px 10px; border: 1px dashed var(--sc-border-strong, rgba(127, 127, 127, .45)); border-radius: 999px; color: var(--sc-text-primary, inherit); background: var(--sc-bg-surface, transparent); font-size: 12px; cursor: pointer; }
+.wb-design-extra__chip.is-selected { border-style: solid; border-color: var(--sc-workbench-accent, var(--primary-color, #3b82f6)); }
 .wb-design-shell { display: grid; flex: 1; min-height: 0; grid-template-columns: minmax(0, 1fr) minmax(260px, 320px); }
 .wb-design-shell > .wb-scroll { min-height: 0; }
 

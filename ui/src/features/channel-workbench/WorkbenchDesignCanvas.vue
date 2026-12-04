@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { NIcon } from 'naive-ui'
-import { AlertTriangle, EyeOff, GripVertical } from '@vicons/tabler'
-import { moveWorkbenchPanel, resizeWorkbenchPanel } from './layout'
+import { AlertTriangle, DeviceDesktop, EyeOff, GripVertical } from '@vicons/tabler'
+import { moveWorkbenchPanel, resizeWorkbenchPanel, workbenchPanelOccupiesGrid } from './layout'
 import { workbenchPanelTitle, workbenchSourceTypeLabel } from './sources'
 import type { WorkbenchLayout, WorkbenchPanel, WorkbenchRect } from './types'
 
-// 设计画布：只渲染占位卡片（不加载 iframe），指针拖拽按网格吸附，落点冲突时整体交换或拒绝。
+// 设计画布（桌面编排）：只渲染占位卡片（不加载 iframe），指针拖拽按网格吸附，落点冲突时整体交换或拒绝。
+// 仅手机面板不占用桌面网格，不在画布中出现（由宿主在画布上方列出）。
 // 键盘：方向键移动，Shift+方向键调整尺寸，Delete 删除，Enter 打开属性。
 
 const props = defineProps<{
@@ -36,6 +37,7 @@ type Interaction = {
 }
 let interaction: Interaction | null = null
 
+const gridPanels = computed(() => props.layout.panels.filter(workbenchPanelOccupiesGrid))
 const cellCount = computed(() => props.layout.grid.columns * props.layout.grid.rows)
 const gridStyle = computed(() => ({
   gridTemplateColumns: `repeat(${props.layout.grid.columns}, minmax(0, 1fr))`,
@@ -183,7 +185,7 @@ onBeforeUnmount(() => {
   <div ref="gridRef" class="wb-design" :style="gridStyle" data-sc-ui="workbench-design-canvas" @pointerdown.self="emit('select', '')">
     <span v-for="index in cellCount" :key="`cell-${index}`" class="wb-design__cell" :style="cellPlacement(index - 1)" aria-hidden="true" />
     <div
-      v-for="panel in layout.panels"
+      v-for="panel in gridPanels"
       :key="panel.id"
       class="wb-design__panel"
       :class="{ 'is-selected': panel.id === selectedId, 'is-dragging': ghost?.id === panel.id, 'has-issue': !!issues[panel.id] }"
@@ -201,6 +203,7 @@ onBeforeUnmount(() => {
         <small>{{ workbenchSourceTypeLabel(panel.source) }} · {{ panel.rect.w }}×{{ panel.rect.h }}</small>
         <small v-if="issues[panel.id]" class="wb-design__issue"><NIcon><AlertTriangle /></NIcon>{{ issues[panel.id] }}</small>
         <small v-if="panel.hiddenByDefault" class="wb-design__muted"><NIcon><EyeOff /></NIcon>默认对玩家隐藏</small>
+        <small v-if="panel.devices === 'desktop'" class="wb-design__muted"><NIcon><DeviceDesktop /></NIcon>仅桌面</small>
       </span>
       <span
         class="wb-design__resize"
