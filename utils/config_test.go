@@ -10,6 +10,50 @@ import (
 	"github.com/knadh/koanf/v2"
 )
 
+func TestExportRetentionConfig(t *testing.T) {
+	oldK, oldCurrentConfig := k, currentConfig
+	oldCwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chdir(oldCwd)
+		k, currentConfig = oldK, oldCurrentConfig
+	})
+	for _, tc := range []struct {
+		name, content string
+		want          int
+	}{
+		{"default", "serveAt: :3212\n", 30},
+		{"zero", "export:\n  retentionDays: 0\n", 0},
+		{"negative", "export:\n  retentionDays: -1\n", -1},
+		{"custom", "export:\n  retentionDays: 14\n", 14},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile("config.yaml", []byte(tc.content), 0644); err != nil {
+				t.Fatal(err)
+			}
+			k, currentConfig = koanf.New("."), nil
+			cfg := ReadConfig()
+			if cfg.Export.RetentionDays != tc.want {
+				t.Fatalf("retention = %d, want %d", cfg.Export.RetentionDays, tc.want)
+			}
+			// 修改后写回，验证持久化路径确实更新了此配置键。
+			cfg.Export.RetentionDays = tc.want + 1
+			if err := WriteConfigChecked(cfg); err != nil {
+				t.Fatal(err)
+			}
+			k, currentConfig = koanf.New("."), nil
+			if got := ReadConfig().Export.RetentionDays; got != tc.want+1 {
+				t.Fatalf("persisted retention = %d, want %d", got, tc.want+1)
+			}
+		})
+	}
+}
+
 func TestNormalizeAIConfigProviderStructuredOutputs(t *testing.T) {
 	for _, tt := range []struct {
 		name string

@@ -12,7 +12,7 @@
   var port = null;
   var revision = 0;
   var assetUrls = new Map();
-  var current = { doc: null, design: false, canResizeImages: false, mode: 'paged', spread: false, selection: new Set(), relocation: null, multi: false, zoom: 1 };
+  var current = { doc: null, design: false, canResizeImages: false, mode: 'paged', spread: false, selection: new Set(), relocation: null, multi: false, zoom: 1, collab: [] };
   var root = document.getElementById('log-root');
   var pkgStyle = document.getElementById('log-package');
   var pageStyle = document.getElementById('log-page-rule');
@@ -20,6 +20,7 @@
   var drag = null;
   var imageResize = null;
   var printBusy = false;
+  var historyAvailability = null;
 
   function post(msg) { if (port) port.postMessage(msg); }
 
@@ -38,9 +39,12 @@
       case 'assets': receiveAssets(msg.items || []); break;
       case 'render': render(msg).catch(function (err) { post({ type: 'error', revision: msg.revision, message: String(err && err.message || err) }); }); break;
       case 'select': current.selection = new Set(msg.ids || []); applySelection(); break;
+      case 'history': historyAvailability = msg.state || null; break;
       case 'relocate': current.relocation = msg.state || null; applyRelocation(); break;
       case 'multi': current.multi = msg.active === true; applyMulti(); break;
+      case 'collab': current.collab = sanitizeCollab(msg.marks); applyCollab(); break;
       case 'scrollTo': scrollToNode(msg.nodeId, msg.flash !== false); break;
+      case 'restoreAnchor': restoreAnchor(msg.anchor); reportViewport(); break;
       case 'proofMarks': setProofMarks(msg.nodes); break;
       case 'proofView': setProofView(msg.view); break;
       case 'proofReveal': proofReveal(msg.key); break;
@@ -202,6 +206,7 @@
       if (img.hasAttribute('data-log-resizable-image')) {
         var box = document.createElement('span');
         box.className = 'log-image-box';
+        if (img.getAttribute('data-log-resizable-image') === 'message') box.classList.add('log-image-box--message');
         img.replaceWith(box);
         box.appendChild(img);
       }
@@ -342,6 +347,7 @@
   }
 
   function splittable(el, ignoreAvoid) {
+    if (el.getAttribute('data-log-pagination') === 'keep') return false;
     var tag = el.tagName;
     if (tag === 'IMG' || tag === 'FIGURE' || tag === 'HR' || tag === 'BR' || tag === 'TR' || tag === 'BUTTON') return false;
     if (el.classList.contains('log-image-box')) return false;
@@ -372,6 +378,8 @@
       // 简单禁则：行首禁止的标点随前一字移到下一页；页末不留开括号。
       while (k > 1 && CLOSE.indexOf(full.charAt(k)) >= 0) k -= 1;
       while (k > 1 && OPEN.indexOf(full.charAt(k - 1)) >= 0) k -= 1;
+      // 不把 emoji 等代理对拆成两个无法独立显示的 UTF-16 片段。
+      if (/[\uD800-\uDBFF]/.test(full.charAt(k - 1)) && /[\uDC00-\uDFFF]/.test(full.charAt(k))) k -= 1;
     }
     t.data = full;
     return k;
@@ -428,22 +436,155 @@
     return null;
   }
 
-  function place(host, g, doc, state, el, warnings) {
+  // 消息正文自动连续分页；自定义纯文本通过标记声明正文，不能把标题/来源算作正文。
+  function flowBody(node) {
+    var type = node.getAttribute('data-log-element-type');
+    if (type === 'cover' || type === 'imagePlate' || type === 'pageBreak' || type === 'toc' || type === 'heading' || type === 'transition') return null;
+    var bodies = node.querySelectorAll('[data-log-split="body"], .log-body');
+    if (bodies.length !== 1) return null;
+    var body = bodies[0];
+    for (var parent = body; parent; parent = parent.parentElement) {
+      if (!splittable(parent, false)) return null;
+      if (parent === node) return body;
+    }
+    return null;
+  }
+
+  function hasBodyLines(body, minimum) {
+    if (!body) return false;
+    var walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    var lines = [], text;
+    var range = document.createRange();
+    while ((text = walker.nextNode())) {
+      if (!text.data.trim()) continue;
+      if (text.parentElement.closest('rt, rp, .log-img-missing')) continue;
+      range.selectNodeContents(text);
+      var rects = range.getClientRects();
+      for (var i = 0; i < rects.length; i++) {
+        var rect = rects[i];
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        // 同一行的粗体、字号与 Ruby 可能有不同 top，不能按文本节点数或 top 数计行。
+        if (!lines.some(function (line) {
+          return Math.min(line.bottom, rect.bottom) - Math.max(line.top, rect.top) > Math.min(line.height, rect.height) / 2;
+        })) lines.push({ top: rect.top, bottom: rect.bottom, height: rect.height });
+        if (lines.length >= minimum) return true;
+      }
+    }
+    return false;
+  }
+
+  // splitNode 会修改输入；所有试排都使用副本，失败时原节点、换行和图片原样保留。
+  function tryFlowSplit(node, content) {
+    var body = flowBody(node);
+    if (!body || !body.textContent.trim()) return null;
+    var originalHeight = content.style.height;
+    var height = content.getBoundingClientRect().height;
+    var style = getComputedStyle(body);
+    var lineHeight = parseFloat(style.lineHeight) || (parseFloat(style.fontSize) || 16) * 1.5;
+    var reserve = 0;
+    var candidate = null;
+    try {
+      for (var attempt = 0; attempt < 3; attempt++) {
+        if (reserve >= height) break;
+        content.style.height = (height - reserve) + 'px';
+        candidate = node.cloneNode(true);
+        node.replaceWith(candidate);
+        var rest = splitNode(candidate, content, false);
+        content.style.height = originalHeight;
+        var headBody = flowBody(candidate);
+        if (!rest || overflows(content) || !hasBodyLines(headBody, 2)) break;
+        var unused = Math.max(0, content.getBoundingClientRect().bottom - candidate.getBoundingClientRect().bottom);
+        candidate.replaceWith(rest);
+        var tailBody = flowBody(rest);
+        var safe = hasBodyLines(tailBody, 2) && headBody.textContent + tailBody.textContent === body.textContent;
+        rest.replaceWith(candidate);
+        if (safe) {
+          var head = candidate;
+          candidate.replaceWith(node);
+          candidate = null;
+          return { head: head, rest: rest };
+        }
+        // 来源不能独占续页；退让若干正文行后再试，避免只有一行的末片段。
+        candidate.replaceWith(node);
+        candidate = null;
+        reserve = unused + lineHeight * (attempt + 2);
+      }
+    } finally {
+      content.style.height = originalHeight;
+      if (candidate && candidate.parentNode === content) candidate.replaceWith(node);
+    }
+    return null;
+  }
+
+  function groupCanFlow(group, content) {
+    group.forEach(function (block) { block.remove(); });
+    try {
+      for (var i = 0; i < group.length; i++) {
+        content.appendChild(group[i]);
+        if (overflows(content)) {
+          return !!tryFlowSplit(group[i], content);
+        }
+      }
+      return false;
+    } finally {
+      group.forEach(function (block) { content.appendChild(block); });
+    }
+  }
+
+  // 不可分割的锚定块独占一页，保留原排版宽度并实测缩放后的占用。
+  function fitRemainder(piece, content) {
+    piece.style.width = getComputedStyle(piece).width;
+    piece.style.breakInside = 'avoid';
+    var bounds = content.getBoundingClientRect();
+    var columns = getComputedStyle(content);
+    var count = Number(columns.columnCount) || 1;
+    var columnWidth = (bounds.width - (count - 1) * (parseFloat(columns.columnGap) || 0)) / count;
+    var rtl = columns.direction === 'rtl';
+    var left = rtl ? bounds.right - columnWidth : bounds.left;
+    var fits = function (scale) {
+      if (overflows(content) || piece.getClientRects().length !== 1) return false;
+      var box = piece.getBoundingClientRect();
+      var extraWidth = Math.max(0, (piece.scrollWidth - piece.clientWidth) * scale);
+      return box.top >= bounds.top - 0.5 && box.top + Math.max(box.height, piece.scrollHeight * scale) <= bounds.bottom + 0.5
+        && box.left - (rtl ? extraWidth : 0) >= left - 0.5
+        && box.right + (rtl ? 0 : extraWidth) <= left + columnWidth + 0.5;
+    };
+    if (fits(1)) return;
+    // 页面实际溢出包含外间距，也能检测双栏溢出的额外列。
+    var lo = 0, hi = 1;
+    for (var i = 0; i < 12; i++) {
+      var scale = (lo + hi) / 2;
+      piece.style.zoom = String(scale);
+      if (fits(scale)) lo = scale; else hi = scale;
+    }
+    piece.style.zoom = String(lo || hi);
+  }
+
+  function place(host, g, doc, state, el, warnings, grouped) {
     state.page.content.appendChild(el);
     if (!overflows(state.page.content)) return;
+    var initialSplit = null;
     if (state.page.content.childNodes.length > 1) {
-      state.page.content.removeChild(el);
-      state.page = newPage(host, g, doc, state.count++);
-      state.page.content.appendChild(el);
-      if (!overflows(state.page.content)) return;
+      initialSplit = tryFlowSplit(el, state.page.content);
+      if (!initialSplit) {
+        state.page.content.removeChild(el);
+        state.page = newPage(host, g, doc, state.count++);
+        state.page.content.appendChild(el);
+        if (!overflows(state.page.content)) return;
+      }
     }
     var piece = el;
     var fragment = 0;
     for (var guard = 0; guard < 500; guard++) {
-      var rest = splitNode(piece, state.page.content, false) || splitNode(piece, state.page.content, true);
+      var split = initialSplit || tryFlowSplit(piece, state.page.content);
+      initialSplit = null;
+      if (split) { piece.replaceWith(split.head); piece = split.head; }
+      // 空白页仍无法安全拆分时沿用原有超高内容兜底，禁止在有前文的页上强拆。
+      var rest = split ? split.rest : (splittable(piece, true) && (splitNode(piece, state.page.content, false) || splitNode(piece, state.page.content, true)));
       if (!rest) {
         piece.classList.add('log-oversize');
         warnings.push({ code: 'OVERSIZE', nodeId: piece.getAttribute('data-log-node') });
+        if (grouped) fitRemainder(piece, state.page.content);
         return;
       }
       fragment += 1;
@@ -455,7 +596,22 @@
       if (!overflows(state.page.content)) return;
       piece = rest;
     }
+    if (grouped) fitRemainder(piece, state.page.content);
     warnings.push({ code: 'SPLIT_LIMIT', nodeId: el.getAttribute('data-log-node') });
+  }
+
+  function pageBreaks(b) {
+    var first = b.firstElementChild;
+    var cs = getComputedStyle(b), inner = first && getComputedStyle(first);
+    return {
+      before: b.getAttribute('data-break-before') === '1' || isPageBreak(cs.breakBefore) || (inner && isPageBreak(inner.breakBefore)),
+      after: b.getAttribute('data-break-after') === '1' || isPageBreak(cs.breakAfter) || (inner && isPageBreak(inner.breakAfter))
+    };
+  }
+
+  function groupKey(b) {
+    return b.getAttribute('data-log-anchor-message') ||
+      (b.getAttribute('data-log-kind') === 'message' ? b.getAttribute('data-log-node') : null);
   }
 
   async function paginate(host, blocks, doc, rev, warnings) {
@@ -464,6 +620,7 @@
     var state = { count: 0, page: null };
     state.page = newPage(host, g, doc, state.count++);
     var pendingBreak = false;
+    var measuredThrough = -1;
     var started = performance.now();
     for (var i = 0; i < blocks.length; i++) {
       if (performance.now() - started > 24) {
@@ -473,20 +630,50 @@
         if (rev !== revision) return false;
       }
       var b = blocks[i];
+      var key = groupKey(b), end = i + 1;
+      if (key && i > measuredThrough) {
+        while (end < blocks.length && groupKey(blocks[end]) === key) end++;
+      }
+      if (end > i + 1) {
+        measuredThrough = end - 1;
+        var group = blocks.slice(i, end);
+        var hadContent = state.page.content.childNodes.length > 0;
+        var appendGroup = function (page) {
+          group.forEach(function (block) { page.content.appendChild(block); sizeImages(block); });
+        };
+        appendGroup(state.page);
+        var breaks = group.map(pageBreaks);
+        var conflict = breaks.some(function (v, j) { return (j > 0 && v.before) || (j < group.length - 1 && v.after); });
+        var candidate = state.page;
+        if (!conflict && !pendingBreak && !breaks[0].before && overflows(candidate.content) && groupCanFlow(group, candidate.content)) {
+          // 锚定关系不要求整组同页：能留下消息与足够正文时按原顺序逐块连续排版。
+          group.forEach(function (block) { block.remove(); });
+        } else {
+          if (!conflict && hadContent && (pendingBreak || breaks[0].before || overflows(candidate.content))) {
+            candidate = newPage(host, g, doc, state.count);
+            appendGroup(candidate);
+          }
+          if (!conflict && !overflows(candidate.content)) {
+            if (candidate !== state.page) { state.page = candidate; state.count++; }
+            pendingBreak = !!breaks[breaks.length - 1].after;
+            i = end - 1;
+            continue;
+          }
+          group.forEach(function (block) { block.remove(); });
+          if (candidate !== state.page) candidate.el.remove();
+          warnings.push({ code: conflict ? 'ANCHOR_GROUP_BREAK' : 'ANCHOR_GROUP_OVERSIZE', nodeId: key });
+        }
+      }
       // 计算样式需要元素在文档内：临时挂入当前页读取 break-before/after（包括模板根元素）。
       state.page.content.appendChild(b);
       sizeImages(b);
-      var first = b.firstElementChild;
-      var cs = getComputedStyle(b);
-      var fcs = first ? getComputedStyle(first) : null;
-      var wantsBefore = b.getAttribute('data-break-before') === '1' || isPageBreak(cs.breakBefore) || (fcs && isPageBreak(fcs.breakBefore));
-      var wantsAfter = b.getAttribute('data-break-after') === '1' || isPageBreak(cs.breakAfter) || (fcs && isPageBreak(fcs.breakAfter));
+      var rule = pageBreaks(b);
       state.page.content.removeChild(b);
-      if ((pendingBreak || wantsBefore) && state.page.content.childNodes.length) {
+      if ((pendingBreak || rule.before) && state.page.content.childNodes.length) {
         state.page = newPage(host, g, doc, state.count++);
       }
-      pendingBreak = !!wantsAfter;
-      place(host, g, doc, state, b, warnings);
+      pendingBreak = !!rule.after;
+      place(host, g, doc, state, b, warnings, i <= measuredThrough);
     }
     return true;
   }
@@ -539,13 +726,15 @@
         });
       });
     }
-    var nodes = host.querySelectorAll('.log-node[data-log-kind="message"][data-log-fragment="0"]');
+    var nodes = host.querySelectorAll('.log-node[data-log-fragment="0"]');
     for (var i = 0; i < nodes.length; i++) {
       var node = nodes[i];
+      var element = node.getAttribute('data-log-kind') === 'element';
+      if (element && !current.canMoveElements) continue;
       var bar = document.createElement('div');
       bar.className = 'log-message-actions';
       bar.setAttribute('role', 'toolbar');
-      bar.setAttribute('aria-label', '消息快捷操作');
+      bar.setAttribute('aria-label', element ? '元素快捷操作' : '消息快捷操作');
 
       function actionButton(label, symbol, action, extraClass) {
         var button = document.createElement('button');
@@ -559,15 +748,18 @@
         return button;
       }
 
-      bar.appendChild(actionButton('编辑正文', '✎', 'edit'));
+      if (!element) bar.appendChild(actionButton('编辑正文', '✎', 'edit'));
       var handle = actionButton('拖动以调整顺序', '⠿', '', 'log-handle');
-      if (node.getAttribute('data-log-movable') !== '1') {
+      if (!element && node.getAttribute('data-log-movable') !== '1') {
         handle.disabled = true;
         handle.setAttribute('aria-disabled', 'true');
       }
       bar.appendChild(handle);
-      bar.appendChild(actionButton('在上方插入元素', '↑+', 'insert-before'));
-      bar.appendChild(actionButton('在下方插入元素', '↓+', 'insert-after'));
+      if (!element) {
+        bar.appendChild(actionButton('在上方插入元素', '↑+', 'insert-before'));
+        bar.appendChild(actionButton('在下方插入元素', '↓+', 'insert-after'));
+        bar.appendChild(actionButton('跳转到源消息', '↗', 'jump-source'));
+      }
       node.insertBefore(bar, node.firstChild);
     }
     var focusables = host.querySelectorAll('.log-node[data-log-fragment="0"]');
@@ -583,6 +775,7 @@
     current.doc = msg.doc;
     current.design = !!msg.design;
     current.canResizeImages = !!msg.canResizeImages;
+    current.canMoveElements = !!msg.canMoveElements;
     current.mode = msg.mode === 'flow' ? 'flow' : 'paged';
     current.spread = !!msg.spread;
     current.selection = new Set(msg.selection || []);
@@ -628,6 +821,7 @@
       applySelection();
       applyRelocation();
       applyMulti();
+      applyCollab();
       restoreAnchor(anchor);
       post({
         type: 'layout', revision: rev, pageCount: host.querySelectorAll('.log-page').length,
@@ -663,8 +857,58 @@
       var message = nodes[i].getAttribute('data-log-kind') === 'message';
       var source = message && sources.has(nodes[i].getAttribute('data-log-node'));
       nodes[i].classList.toggle('log-relocate-source', source);
-      nodes[i].classList.toggle('log-relocate-target', active && message && !source);
+      nodes[i].classList.toggle('log-relocate-target', active && !source);
     }
+  }
+
+  // 协作标记：其他设计者的光标与编辑锁。纯提示层，绝对定位、不拦截指针，不参与测量与分页。
+  var COLLAB_COLOR = /^(#[0-9a-f]{3,8}|rgba?\([0-9.,\s%]+\)|hsla?\([0-9.,\s%deg]+\))$/i;
+  function sanitizeCollab(marks) {
+    if (!Array.isArray(marks)) return [];
+    var out = [];
+    for (var i = 0; i < marks.length && out.length < 64; i++) {
+      var m = marks[i];
+      if (!m || typeof m.nodeId !== 'string' || !m.nodeId || m.nodeId.length > 120) continue;
+      out.push({
+        nodeId: m.nodeId,
+        label: String(m.label || '').slice(0, 40),
+        color: typeof m.color === 'string' && COLLAB_COLOR.test(m.color.trim()) ? m.color.trim() : '',
+        editing: m.editing === true,
+      });
+    }
+    return out;
+  }
+
+  function applyCollab() {
+    var prev = root.querySelectorAll('.log-collab');
+    for (var i = 0; i < prev.length; i++) prev[i].remove();
+    var marked = root.querySelectorAll('.log-collab-node');
+    for (var k = 0; k < marked.length; k++) marked[k].classList.remove('log-collab-node', 'log-collab-editing');
+    if (!current.design) return;
+    var hosts = new Map();
+    current.collab.forEach(function (m) {
+      var host = hosts.get(m.nodeId);
+      if (!host) {
+        var node = root.querySelector('[data-log-node="' + cssEscape(m.nodeId) + '"]');
+        if (!node) return;
+        host = document.createElement('div');
+        host.className = 'log-collab';
+        host.setAttribute('aria-hidden', 'true');
+        if (m.color) host.style.setProperty('--log-collab-color', m.color);
+        var flags = document.createElement('div');
+        flags.className = 'log-collab-flags';
+        host.appendChild(flags);
+        node.classList.add('log-collab-node');
+        node.appendChild(host);
+        hosts.set(m.nodeId, host);
+      }
+      if (m.editing) host.parentNode.classList.add('log-collab-editing');
+      var chip = document.createElement('span');
+      chip.className = 'log-collab-chip' + (m.editing ? ' is-editing' : '');
+      if (m.color) chip.style.setProperty('--log-collab-color', m.color);
+      chip.textContent = m.label;
+      host.firstChild.appendChild(chip);
+    });
   }
 
   // 多选模式只改变设计态绘制与点击语义：隐藏单条快捷操作，元素不参与选择。
@@ -735,6 +979,16 @@
     scheduleProof();
   });
 
+  function relocationSide(node, y) {
+    if (node.getAttribute('data-log-kind') !== 'element') return 'after';
+    var rect = node.getBoundingClientRect();
+    return y < rect.top + rect.height / 2 ? 'before' : 'after';
+  }
+  root.addEventListener('pointermove', function (e) {
+    if (!current.relocation) return;
+    var node = e.target.closest && e.target.closest('.log-relocate-target[data-log-kind="element"]');
+    if (node) node.dataset.relocateSide = relocationSide(node, e.clientY);
+  });
   root.addEventListener('click', function (e) {
     if (!current.design) return;
     // 审阅中点中批注文字只选中批注，不改变消息选择；正在选取文字时保持浏览器行为。
@@ -746,8 +1000,12 @@
     }
     if (current.relocation) {
       e.preventDefault();
-      var picked = e.target.closest ? e.target.closest('.log-node[data-log-kind="message"]') : null;
-      if (picked) post({ type: 'select', nodeId: picked.getAttribute('data-log-node'), kind: 'message' });
+      var picked = e.target.closest ? e.target.closest('.log-node[data-log-node]') : null;
+      if (picked) {
+        var kind = picked.getAttribute('data-log-kind');
+        post({ type: 'select', nodeId: picked.getAttribute('data-log-node'), kind: kind,
+          side: relocationSide(picked, e.clientY) });
+      }
       return;
     }
     if (current.multi) {
@@ -791,7 +1049,16 @@
 
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && imageResize) endImageResize(false);
+    if (e.key === 'Escape' && drag) { endDrag(false); reportViewport(); return; }
     if (e.key === 'Escape') { post({ type: 'key', key: 'Escape' }); return; }
+    if (current.design && historyAvailability && !imageResize && !drag && typeof logHistoryShortcut === 'function') {
+      var action = logHistoryShortcut(e, historyAvailability);
+      if (action) {
+        e.preventDefault();
+        post({ type: 'historyAction', action: action });
+        return;
+      }
+    }
     // 审阅快捷键交给外层统一处理（与外层窗口获得焦点时相同）。
     var proofKey = String(e.key || '').toLowerCase();
     var keyTarget = e.target && e.target.closest ? e.target.closest('input, textarea, select, button, a[href], [contenteditable], [role="textbox"], [role="dialog"], [role="combobox"], [role="menu"], [role="listbox"]') : null;
@@ -903,6 +1170,17 @@
     indicator.style.display = 'none';
     document.body.appendChild(indicator);
     drag = { id: node.getAttribute('data-log-node'), handle: handle, indicator: indicator, target: null, side: 'after', timer: 0, pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+    if (node.getAttribute('data-log-kind') === 'element') {
+      var ordered = root.querySelectorAll('.log-node[data-log-node]');
+      ['sectionStart', 'sectionEnd'].forEach(function (edge, index) {
+        if (index && !current.doc.sectionComplete) return;
+        var zone = document.createElement('span');
+        zone.className = 'log-drop-edge';
+        zone.setAttribute('data-log-edge', ':' + edge);
+        zone.textContent = index ? '末尾' : '开头';
+        ordered[index ? ordered.length - 1 : 0].appendChild(zone);
+      });
+    }
     var all = root.querySelectorAll('[data-log-node="' + cssEscape(drag.id) + '"]');
     for (var i = 0; i < all.length; i++) all[i].classList.add('log-dragging');
     drag.timer = setInterval(autoScroll, 30);
@@ -933,11 +1211,24 @@
     drag.handle.style.visibility = 'hidden';
     var under = document.elementFromPoint(drag.x, drag.y);
     drag.handle.style.visibility = '';
-    var node = under && under.closest ? under.closest('.log-node[data-log-kind="message"]') : null;
-    if (!node || node.getAttribute('data-log-node') === drag.id) { drag.target = null; drag.indicator.style.display = 'none'; return; }
+    var node = under && under.closest ? under.closest('.log-node[data-log-node]') : null;
+    var zone = under && under.closest ? under.closest('.log-drop-edge') : null;
+    if (!node || (!zone && node.getAttribute('data-log-node') === drag.id)) { drag.target = null; drag.indicator.style.display = 'none'; return; }
+    var rects = node.getClientRects?.();
     var r = node.getBoundingClientRect();
-    drag.side = drag.y < r.top + r.height / 2 ? 'before' : 'after';
-    drag.target = node.getAttribute('data-log-node');
+    if (rects && rects.length > 1) {
+      r = zone ? rects[zone.dataset.logEdge === ':sectionStart' ? 0 : rects.length - 1]
+        : Array.from(rects).find(function (rect) {
+          return drag.x >= rect.left && drag.x <= rect.right && drag.y >= rect.top && drag.y <= rect.bottom;
+        });
+      if (!r) { drag.target = null; drag.indicator.style.display = 'none'; return; }
+    }
+    drag.side = zone ? (zone.dataset.logEdge === ':sectionStart' ? 'before' : 'after') : drag.y < r.top + r.height / 2 ? 'before' : 'after';
+    drag.target = zone ? zone.dataset.logEdge : node.getAttribute('data-log-node');
+    if (!zone && ((drag.side === 'after' && (node.classList?.contains('log-continues') || (rects?.length > 1 && r !== rects[rects.length - 1]))) ||
+      (drag.side === 'before' && (node.classList?.contains('log-continued') || (rects?.length > 1 && r !== rects[0]))))) {
+      drag.target = null; drag.indicator.style.display = 'none'; return;
+    }
     drag.indicator.style.display = 'block';
     drag.indicator.style.left = (r.left + window.scrollX) + 'px';
     drag.indicator.style.width = r.width + 'px';
@@ -950,6 +1241,7 @@
     drag = null;
     clearInterval(state.timer);
     state.indicator.remove();
+    root.querySelectorAll('.log-drop-edge').forEach(function (zone) { zone.remove(); });
     if (state.handle.hasPointerCapture(state.pointerId)) state.handle.releasePointerCapture(state.pointerId);
     var all = root.querySelectorAll('.log-dragging');
     for (var i = 0; i < all.length; i++) all[i].classList.remove('log-dragging');

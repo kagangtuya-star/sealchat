@@ -1,14 +1,18 @@
 <script setup lang="tsx">
+import WorldPresentationHost from '@/features/presentation/WorldPresentationHost.vue';
 import { useSpeechStore } from '@/features/tts/store'
 import RoleVoiceDialog from '@/features/tts/RoleVoiceDialog.vue'
 import TTSQuickControl from '@/features/tts/TTSQuickControl.vue'
 import { speechAPI } from '@/features/tts/api'
 import type { RoleSpeechConfig } from '@/features/tts/types'
 import ChatItem from './components/chat-item.vue';
+import TypingPreviewRow from './components/TypingPreviewRow.vue';
 import MultiSelectFloatingBar from './components/MultiSelectFloatingBar.vue';
 import MessageForwardDialog from './components/MessageForwardDialog.vue';
 import { VirtualList } from 'vue-tiny-virtual-list';
 import { chatEvent, useChatStore, type InlineChatSplitOpenPayload, type PendingMessageJump } from '@/stores/chat';
+import { markDiscussionRead, type DiscussionUpdatedEvent } from '@/features/channel-discussion/api';
+import { useChannelDiscussionStore } from '@/features/channel-discussion/store';
 import type { Event, Message, User } from '@satorijs/protocol'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import type { AvatarDecoration, ChannelIdentity, ChannelIdentityFolder, ChannelIdentityManageCandidate, ChannelIdentityVariant, GalleryItem, SatoriMessage, UserInfo, SChannel, WhisperMeta } from '@/types'
@@ -120,7 +124,7 @@ import { contentEscape, contentUnescape, arrayBufferToBase64, base64ToUint8Array
 import { triggerBlobDownload } from '@/utils/download';
 import { copyTextWithFallback } from '@/utils/clipboard';
 import IconBuildingBroadcastTower from '@/components/icons/IconBuildingBroadcastTower.vue'
-import { computedAsync, useDebounceFn, useEventListener, useWindowSize, useIntersectionObserver } from '@vueuse/core';
+import { computedAsync, useDebounceFn, useDocumentVisibility, useEventListener, useWindowSize, useIntersectionObserver } from '@vueuse/core';
 import { useGalleryStore } from '@/stores/gallery';
 import { Settings, Close as CloseIcon, EyeOutline, EyeOffOutline } from '@vicons/ionicons5';
 import { dialogAskConfirm } from '@/utils/dialog';
@@ -288,6 +292,21 @@ import { useMentionSuggestions } from './composables/useMentionSuggestions';
 import { useChatAIPolish } from './composables/useChatAIPolish';
 import { useMessageSelection } from './composables/useMessageSelection';
 import { useTypingPreview, type EditingPreviewInfo, type TypingPreviewItem } from './composables/useTypingPreview';
+import { useTypingTimelineScroll } from './composables/useTypingTimelineScroll';
+import {
+  areTypingPreviewPlacementsEqual,
+  buildMessageCreatePosition,
+  buildTypingPreviewTimeline,
+  isTypingPreviewContentTruncated,
+  isTypingPreviewTimelineItem,
+  isTypingPreviewVisibleInTimeline,
+  resolveRemoteTypingTimelineAnchor,
+  resolveSelfTypingDraftPlacement,
+  resolveSelfTypingTimelineAnchor,
+  typingDraftPlacementSignature,
+  type TypingDraftPlacementPosition,
+  type TypingPreviewTimelinePlacement,
+} from './typingPreviewTimeline';
 import { normalizeAvatarTextStyle } from '@/utils/channelIdentityAvatar';
 import { useChatEmoji } from './composables/useChatEmoji';
 import {
@@ -636,6 +655,13 @@ const canManageWorldClues = computed(() => {
   const worldId = String(chat.currentWorldId || '').trim();
   const role = worldId ? chat.worldDetailMap[worldId]?.memberRole : '';
   return !chat.observerMode && (role === 'owner' || role === 'admin');
+});
+
+const worldPresentationHost = ref<InstanceType<typeof WorldPresentationHost> | null>(null);
+const worldPresentationChannel = computed(() => {
+  const channel = chat.curChannel;
+  return !isEmbedMode.value && !chat.observerMode && user.info.id &&
+    channel?.worldId && channel.worldId === chat.currentWorldId ? { worldId: channel.worldId, channelId: channel.id } : null;
 });
 
 const refreshDice3DSettings = async () => {
@@ -1279,6 +1305,19 @@ const hasTouchPoints = typeof navigator !== 'undefined'
   ? (navigator.maxTouchPoints || 0) > 0
   : false;
 const chatRootContainerRef = ref<HTMLElement | null>(null);
+const discussionViewportVisible = ref(false);
+const discussionViewport = computed(() => chat.curChannel?.discussionParentId && !chat.isObserver ? chatRootContainerRef.value : null);
+useIntersectionObserver(discussionViewport, ([entry]) => {
+  discussionViewportVisible.value = !!entry?.isIntersecting && entry.intersectionRect.height > 0 && entry.intersectionRect.width > 0;
+});
+const documentVisibility = useDocumentVisibility();
+const visibleDiscussionId = computed(() => discussionViewport.value && discussionViewportVisible.value && documentVisibility.value === 'visible'
+  ? chat.curChannel?.id : '');
+const confirmVisibleDiscussionRead = () => {
+  const id = visibleDiscussionId.value;
+  if (id) void markDiscussionRead(id).catch((error) => console.warn('[discussion] 确认已读失败', error));
+};
+watch(visibleDiscussionId, confirmVisibleDiscussionRead);
 const isCoarsePointerDevice = typeof window !== 'undefined'
   ? window.matchMedia('(pointer: coarse)').matches
   : false;
@@ -1328,7 +1367,7 @@ const diceModeTooltip = computed(() => {
   }
   return '当前使用内置掷骰功能，点击齿轮可切换机器人掷骰模式';
 });
-const channelSendAllowed = ref(true);
+const channelSendAllowed = ref(false);
 let sendPermissionSeq = 0;
 const isBotPrivateChatChannel = (channel?: SChannel | null) => {
   if (!isPrivateChatChannel(channel)) {
@@ -1351,32 +1390,46 @@ const showDiceTrayTrigger = computed(() => shouldShowDiceTrayTrigger({
 }));
 const showDiceModeStatus = computed(() => canManageChannelFeatures.value || isCurrentBotPrivateChatChannel.value);
 const showDiceModeSettings = computed(() => canManageChannelFeatures.value && !isCurrentBotPrivateChatChannel.value);
-watch(
-  () => chat.curChannel?.id,
-  async (channelId) => {
-    const seq = ++sendPermissionSeq;
-    const currentChannel = chat.curChannel as SChannel | undefined;
-    if (!channelId || !currentChannel) {
+const refreshChannelSendPermission = async () => {
+  const seq = ++sendPermissionSeq;
+  const currentChannel = chat.curChannel;
+  const channelId = currentChannel?.id;
+  if (!channelId || !currentChannel) {
+    channelSendAllowed.value = false;
+    return;
+  }
+  if (isPrivateChatChannel(currentChannel)) {
+    channelSendAllowed.value = true;
+    return;
+  }
+  channelSendAllowed.value = false;
+  try {
+    const allowed = await chat.hasChannelPermission(channelId, 'func_channel_text_send', user.info.id);
+    if (seq === sendPermissionSeq) {
+      channelSendAllowed.value = !!allowed;
+    }
+  } catch (error) {
+    if (seq === sendPermissionSeq) {
       channelSendAllowed.value = false;
-      return;
     }
-    if (isPrivateChatChannel(currentChannel)) {
-      channelSendAllowed.value = true;
-      return;
-    }
-    try {
-      const allowed = await chat.hasChannelPermission(channelId, 'func_channel_text_send', user.info.id);
-      if (seq === sendPermissionSeq) {
-        channelSendAllowed.value = !!allowed;
-      }
-    } catch (error) {
-      if (seq === sendPermissionSeq) {
-        channelSendAllowed.value = false;
-      }
-    }
-  },
+  }
+};
+watch(
+  () => [chat.curChannel?.id, chat.curChannel?.discussionParentId, user.info.id] as const,
+  () => { void refreshChannelSendPermission(); },
   { immediate: true },
 );
+const handleDiscussionSendPermissionUpdated = (event?: DiscussionUpdatedEvent) => {
+  if (!chat.curChannel?.discussionParentId || event?.discussionId !== chat.curChannel.id || event.reason === 'message') {
+    return;
+  }
+  void refreshChannelSendPermission();
+};
+chatEvent.on('channel-discussion-updated', handleDiscussionSendPermissionUpdated);
+onBeforeUnmount(() => {
+  sendPermissionSeq += 1;
+  chatEvent.off('channel-discussion-updated', handleDiscussionSendPermissionUpdated);
+});
 const spectatorInputDisabled = computed(() => !channelSendAllowed.value);
 const webhookDrawerVisible = ref(false);
 const webhookManageAllowed = ref(false);
@@ -4168,6 +4221,16 @@ const isInObserverMode = () => {
   return chat.isObserver || chat.observerMode || !!chat.observerWorldId;
 };
 
+const channelDiscussion = useChannelDiscussionStore();
+const discussionEntryEnabled = computed(() => !isEmbedMode.value && channelDiscussion.hostMode === 'self' && !!chat.currentWorldId && !isInObserverMode());
+const discussionListActive = computed(() => channelDiscussion.panelOpen && channelDiscussion.panelView === 'list');
+const openDiscussionList = () => {
+  if (!discussionEntryEnabled.value) return;
+  const channel = chat.curChannel;
+  const channelId = channel?.discussionParentId || (channel && !isPrivateChatChannel(channel) ? channel.id || '' : '');
+  channelDiscussion.openList(channelId, chat.currentWorldId, channelId ? 'active' : 'followed');
+};
+
 const canManageIdentities = () => {
   // 观察者模式不能管理
   if (isInObserverMode()) return false;
@@ -6621,10 +6684,6 @@ const submitIdentityVariantForm = async (options: { closeDialog?: boolean; succe
   const note = String(identityVariantForm.note || '').trim();
   const rawColor = normalizeColorDraftText(identityVariantColorDraft.value);
   const normalizedColor = rawColor ? normalizeHexColor(rawColor) : '';
-  if (!selectorEmoji) {
-    message.warning('请选择差分表情');
-    return false;
-  }
   if (!keyword) {
     message.warning('请输入匹配内容');
     return false;
@@ -8362,8 +8421,9 @@ const deriveLocalDisplayOrder = (list: Message[], index: number, fallback: numbe
 
 interface MessageInsertPlacement {
   anchorMessageId: string;
-  beforeId: string;
-  afterId?: string;
+  position: TypingDraftPlacementPosition;
+  source: 'menu' | 'drag';
+  /** 仅作乐观估计，最终以服务端按真实邻居解析的结果为准。 */
   localDisplayOrder: number;
   summary: string;
 }
@@ -8403,25 +8463,71 @@ const resolveMessageInsertPlacement = (): MessageInsertPlacement | null => {
   if (!anchor?.id) {
     return null;
   }
-  const beforeId = anchor.id;
-  const afterId = rows.value[anchorIndex - 1]?.id || '';
-  const beforeOrder = getMessageDisplayOrderValue(anchor);
-  const afterOrder = getMessageDisplayOrderValue(rows.value[anchorIndex - 1]);
-  let localDisplayOrder = beforeOrder ?? Date.now();
-  if (afterOrder !== null && beforeOrder !== null) {
-    localDisplayOrder = (afterOrder + beforeOrder) / 2;
-  } else if (beforeOrder !== null) {
-    localDisplayOrder = beforeOrder - 1;
-  } else if (afterOrder !== null) {
-    localDisplayOrder = afterOrder + 1;
+  const position: TypingDraftPlacementPosition = target.position === 'after' ? 'after' : 'before';
+  const neighborIndex = position === 'after' ? anchorIndex + 1 : anchorIndex - 1;
+  const neighborOrder = getMessageDisplayOrderValue(rows.value[neighborIndex]);
+  const anchorOrder = getMessageDisplayOrderValue(anchor);
+  const direction = position === 'after' ? 1 : -1;
+  let localDisplayOrder = anchorOrder ?? Date.now();
+  if (neighborOrder !== null && anchorOrder !== null) {
+    localDisplayOrder = (neighborOrder + anchorOrder) / 2;
+  } else if (anchorOrder !== null) {
+    localDisplayOrder = anchorOrder + direction;
+  } else if (neighborOrder !== null) {
+    localDisplayOrder = neighborOrder - direction;
   }
   return {
-    anchorMessageId: target.messageId,
-    beforeId,
-    afterId: afterId || undefined,
+    anchorMessageId: anchor.id,
+    position,
+    source: target.source === 'drag' ? 'drag' : 'menu',
     localDisplayOrder,
     summary: target.summary || '该消息',
   };
+};
+
+// 融合预览、typing 广播与发送共用同一份有效锚点解析结果。
+const effectiveMessageInsertPlacement = computed(() => resolveMessageInsertPlacement());
+const selfTypingDraftPlacement = computed(() => resolveSelfTypingDraftPlacement(effectiveMessageInsertPlacement.value));
+
+const isDraftMessageInsertTarget = computed(() => activeMessageInsertTarget.value?.source === 'drag');
+
+// 拖动产生的位置只绑定当前草稿；菜单指定位置沿用持续生效规则，不受影响。
+const releaseDraftMessageInsertTarget = (notice?: string) => {
+  const target = activeMessageInsertTarget.value;
+  if (!target || target.source !== 'drag') {
+    return false;
+  }
+  chat.clearMessageInsertTarget(target.channelId);
+  if (notice) {
+    message.warning(notice);
+  }
+  return true;
+};
+
+/** 发送时先快照拖动位置，再从下一条草稿中解除，防止快速连发继承。 */
+const takeDraftMessageInsertTargetForSend = () => {
+  const target = activeMessageInsertTarget.value;
+  if (!target || target.source !== 'drag') {
+    return null;
+  }
+  const snapshot = { ...target };
+  chat.clearMessageInsertTarget(target.channelId);
+  // set/clear 都会替换目标对象；记住清空后的对象，后续操作（包括恢复自动）即使也为空也会使其失效。
+  return { target: snapshot, clearedTarget: chat.messageInsertTarget };
+};
+
+/** 发送失败时恢复本条草稿的位置；随后已有新的明确位置操作或已切换频道时不覆盖。 */
+const restoreDraftMessageInsertTargetAfterSendFailure = (
+  snapshot: ReturnType<typeof takeDraftMessageInsertTargetForSend>,
+) => {
+  if (!snapshot || chat.messageInsertTarget !== snapshot.clearedTarget || chat.messageInsertTarget.enabled) {
+    return false;
+  }
+  if (String(chat.curChannel?.id || '').trim() !== snapshot.target.channelId) {
+    return false;
+  }
+  chat.setMessageInsertTarget(snapshot.target);
+  return true;
 };
 
 const validateMessageInsertTarget = (options?: { silent?: boolean }) => {
@@ -8433,9 +8539,11 @@ const validateMessageInsertTarget = (options?: { silent?: boolean }) => {
   if (placement) {
     return true;
   }
+  const wasDraftTarget = target.source === 'drag';
   clearMessageInsertTarget();
-  if (!options?.silent) {
-    message.warning('目标消息已不可用，已恢复普通发送');
+  // 拖动落位绑定当前草稿，锚点确认不可用时总是提示已恢复自动。
+  if (!options?.silent || wasDraftTarget) {
+    message.warning(wasDraftTarget ? '目标消息已不可用，发送位置已恢复自动' : '目标消息已不可用，已恢复普通发送');
   }
   return false;
 };
@@ -9248,6 +9356,8 @@ watch(
 );
 
 const dragState = reactive({
+  /** message：正式消息调序；draft：融合模式下自己的 typing 草稿落位（不移动正式 rows）。 */
+  kind: 'message' as 'message' | 'draft',
   clientOpId: null as string | null,
   overId: null as string | null,
   position: null as 'before' | 'after' | null,
@@ -9305,6 +9415,10 @@ const stopAutoScroll = () => {
 };
 
 const stepAutoScroll = () => {
+  if (dragState.kind === 'draft' && !isTypingDraftDragAllowed()) {
+    cancelDrag();
+    return;
+  }
   const container = messagesListRef.value;
   if (!container || dragState.autoScrollDirection === 0 || dragState.autoScrollSpeed <= 0) {
     stopAutoScroll();
@@ -9433,6 +9547,7 @@ const resetDragState = () => {
     dragState.originEl.classList.remove('message-row--drag-source');
   }
   dragState.originEl = null;
+  dragState.kind = 'message';
   document.body.style.userSelect = '';
 };
 
@@ -9794,8 +9909,13 @@ const updateOverTarget = (clientY: number) => {
   }
   if (!matched) {
     const currentRows = rows.value;
+    const draftDrag = dragState.kind === 'draft';
     for (const item of currentRows) {
       if (!item?.id || item.id === dragState.activeId) {
+        continue;
+      }
+      // 草稿只以实际渲染、已确认的正式消息为锚点；跨过其他草稿和筛选隐藏的消息。
+      if (draftDrag && !isTypingDraftAnchorCandidate(item)) {
         continue;
       }
       const el = messageRowRefs.get(item.id);
@@ -9822,7 +9942,7 @@ const updateOverTarget = (clientY: number) => {
       }
     }
     if (!matched && currentRows.length > 0) {
-      const last = currentRows[currentRows.length - 1];
+      const last = draftDrag ? findLastTypingDraftAnchor() : currentRows[currentRows.length - 1];
       if (last?.id) {
         dragState.overId = last.id;
         dragState.position = 'after';
@@ -9942,8 +10062,6 @@ const finalizeDrag = async () => {
   (moving as any).displayOrder = estimateOrder;
   rows.value = working;
 
-  const beforeId = working[targetIndex + 1]?.id || '';
-  const afterId = working[targetIndex - 1]?.id || '';
   const orderRevision = displayOrderRevision;
   const clientOpId = dragState.clientOpId || nanoid();
   resetDragState();
@@ -9952,8 +10070,7 @@ const finalizeDrag = async () => {
   try {
     const resp = await chat.messageReorder(channelId, {
       messageId: activeId,
-      beforeId,
-      afterId,
+      ...(position === 'after' ? { afterId: overId } : { beforeId: overId }),
       clientOpId,
     });
     if (chat.curChannel?.id !== channelId || !localReorderOps.has(clientOpId)) return;
@@ -9985,6 +10102,11 @@ const processDragFrame = () => {
   const clientY = dragState.pendingClientY;
   if (clientY === null) return;
   dragState.pendingClientY = null;
+  // 顺序失效等待刷新等非响应式状态在每帧复核，进入后立即取消草稿拖动。
+  if (dragState.kind === 'draft' && !isTypingDraftDragAllowed()) {
+    cancelDrag();
+    return;
+  }
   // Only move the ghost and track target - NO live reordering
   updateGhostPosition(clientY);
   updateOverTarget(clientY);
@@ -10011,7 +10133,13 @@ const onDragPointerUp = (event: PointerEvent) => {
   // pointerup can precede the RAF scheduled by the last pointermove.
   dragState.pendingClientY = event.clientY;
   if (dragState.dragRafId !== null) cancelAnimationFrame(dragState.dragRafId);
+  // 最后一帧可能因状态失效取消草稿拖动并重置 kind，需在处理前记下拖动类型。
+  const isDraftDrag = dragState.kind === 'draft';
   processDragFrame();
+  if (isDraftDrag) {
+    finalizeTypingDraftDrag();
+    return;
+  }
   finalizeDrag();
 };
 
@@ -10073,7 +10201,10 @@ const startMessageDrag = ({
   
   updateOverTarget(clientY);
   updateAutoScroll(clientY);
+  attachDragListeners(handleEl);
+};
 
+const attachDragListeners = (handleEl: HTMLElement | null) => {
   window.addEventListener('pointermove', onDragPointerMove);
   window.addEventListener('pointerup', onDragPointerUp);
   window.addEventListener('pointercancel', onDragPointerCancel);
@@ -10424,16 +10555,19 @@ const {
   registerTypingPreviewRow,
   emitTypingPreview,
   emitEditingPreview,
+  flushTypingPlacementBroadcast,
   stopTypingPreviewNow,
   stopEditingPreviewNow,
   resetTypingPreview,
   resetDraftOrderContext,
   removeTypingPreview,
+  clearTypingPreviewAfterMessageCreated,
   removeSelfTypingPreview,
   upsertTypingPreview,
   syncSelfTypingPreview,
   editingPreviewActive,
   inputPreviewEnabled,
+  typingPreviewTimelineMode,
   toggleTypingPreview,
   activeIdentityForPreview,
   activeIdentityVariantShortcutContext,
@@ -10463,6 +10597,8 @@ const {
   isContentMeaningful: (mode, content) => isContentMeaningful(mode, content),
   isNearBottom: () => isNearBottom(),
   scrollToBottom: () => scrollToBottom(),
+  resolveDraftTimelineStartMs: () => resolveSelfDraftTimelineStartMs(),
+  resolveSelfDraftPlacement: () => selfTypingDraftPlacement.value,
 });
 
 // 输入预览只套用名字样式与气泡底面（不渲染图层），让对方提前看到同一份装扮的大致观感。
@@ -10494,6 +10630,282 @@ const getTypingPreviewBubbleSkinStyle = (preview: { userId: string; indicatorOnl
   if (!render || render.layout !== 'bubble' || preview.indicatorOnly) return undefined;
   return render.contentStyle;
 };
+
+// 实时预览融入消息流：只在展示层把预览插入正式消息之间，正式 rows、分页游标、多选、
+// 导出、未读与 TTS 仍只看 visibleRowEntries / rows。历史窗口与搜索定位期间不混入草稿。
+const typingTimelineLive = computed(() => (
+  typingPreviewTimelineMode.value
+  && !historyLocked.value
+  && !(searchBrowseSession.active && searchBrowseSession.channelId === (chat.curChannel?.id || ''))
+));
+const typingTimelinePreviewItems = computed(() => {
+  const filters = { ...chat.filterState, ...roleFilterState.value };
+  return typingPreviewItems.value.filter((preview) => isTypingPreviewVisibleInTimeline(preview, filters));
+});
+const typingPreviewTimelineKey = (preview: TypingPreviewItem) => `${preview.userId || ''}-${preview.mode}`;
+const resolveSelfDraftTimelineStartMs = (): number | null => {
+  // 与 resolveSendDisplayOrder 一致：只有按输入起点排序、且没有手动调序或指定位置插话时才声明起点。
+  if (activeMessageInsertTarget.value || selfPreviewOrderModified.value) {
+    return null;
+  }
+  if (resolveConfiguredMessageSortBasis() !== 'typing_start') {
+    return null;
+  }
+  const startedAt = Number(draftStartedAtMs.value);
+  return Number.isFinite(startedAt) && startedAt > 0 ? startedAt : null;
+};
+const EMPTY_TYPING_TIMELINE_PLACEMENTS: TypingPreviewTimelinePlacement[] = [];
+// 预览内容变化不改变落位时复用上一份结果，避免每次输入重排整个消息流。
+const typingTimelinePlacements = computed<TypingPreviewTimelinePlacement[]>((previous) => {
+  if (!typingTimelineLive.value || !typingTimelinePreviewItems.value.length) {
+    return EMPTY_TYPING_TIMELINE_PLACEMENTS;
+  }
+  const sortBasis = resolveConfiguredMessageSortBasis();
+  const selfId = selfPreviewUserId.value;
+  const selfStartedAt = resolveSelfDraftTimelineStartMs();
+  const offset = Number(chat.serverTimeOffsetMs);
+  const selfStartedAtServerMs = selfStartedAt !== null
+    ? Math.floor(selfStartedAt - (Number.isFinite(offset) ? offset : 0))
+    : null;
+  const selfPlacement = effectiveMessageInsertPlacement.value;
+  let visibleMessageIds: Set<string> | null = null;
+  // 只有远端声明了明确落位时才建立可见消息索引；锚点不在当前可见窗口时由解析函数降级。
+  const isMessageVisible = (messageId: string) => {
+    visibleMessageIds ??= new Set(visibleRowEntries.value.map((entry) => String(entry.message?.id || '')));
+    return visibleMessageIds.has(messageId);
+  };
+  const next = typingTimelinePreviewItems.value.map((preview) => ({
+    key: typingPreviewTimelineKey(preview),
+    rank: preview.orderKey,
+    anchor: preview.userId === selfId
+      ? resolveSelfTypingTimelineAnchor({
+        insertTargetMessageId: selfPlacement?.anchorMessageId,
+        insertTargetPosition: selfPlacement?.position,
+        // 指定目标暂不可解析时不按输入起点落位，与发送前校验的结果保持一致。
+        manualOrder: selfPreviewOrderModified.value || Boolean(activeMessageInsertTarget.value && !selfPlacement),
+        sortBasis,
+        startedAtServerMs: selfStartedAtServerMs,
+      })
+      : resolveRemoteTypingTimelineAnchor({
+        sortBasis,
+        startedAt: preview.startedAt,
+        placement: preview.placement,
+        isMessageVisible,
+      }),
+  }));
+  return previous && areTypingPreviewPlacementsEqual(previous, next) ? previous : next;
+});
+const typingTimelineHasPreview = computed(() => typingTimelinePlacements.value.length > 0);
+const typingPreviewTimelineMap = computed(() => {
+  const map: Record<string, TypingPreviewItem> = {};
+  typingTimelinePreviewItems.value.forEach((preview) => {
+    map[typingPreviewTimelineKey(preview)] = preview;
+  });
+  return map;
+});
+const resolveTypingTimelinePreviewList = (key: string): TypingPreviewItem[] => {
+  const preview = typingPreviewTimelineMap.value[key];
+  return preview ? [preview] : [];
+};
+const messageTimelineEntries = computed(() => buildTypingPreviewTimeline(
+  visibleRowEntries.value,
+  typingTimelinePlacements.value,
+  (entry) => getMessageDisplayOrderValue(entry.message),
+  (entry) => String(entry.message?.id || ''),
+));
+const typingTimelineLayoutSignature = computed(() => {
+  if (!typingTimelineHasPreview.value) {
+    return '';
+  }
+  const list = messageTimelineEntries.value;
+  const parts: string[] = [];
+  let followingMessageKey = '';
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const entry = list[index];
+    if (isTypingPreviewTimelineItem(entry)) {
+      // 相邻预览增删不能把未换位的自己也算作变化；位置始终相对下一条正式消息。
+      parts.push(`${entry.previewKey}@${followingMessageKey}`);
+    } else {
+      followingMessageKey = entry.entryKey;
+    }
+  }
+  return parts.reverse().join('|');
+});
+const isTypingTimelinePreviewSelf = (preview: TypingPreviewItem) => preview.userId === selfPreviewUserId.value;
+const isTypingTimelinePreviewTruncated = (preview: TypingPreviewItem) => (
+  !isTypingTimelinePreviewSelf(preview)
+  && isTypingPreviewContentTruncated(preview.content, isTipTapJson(preview.content))
+);
+const typingTimelineRowClass = (preview: TypingPreviewItem) => ({
+  'message-row': true,
+  'typing-preview-timeline-row': true,
+  'message-row--self': isTypingTimelinePreviewSelf(preview),
+  'message-row--drag-source': isTypingDraftDragSource(preview),
+  [`message-row--tone-${preview.tone}`]: true,
+});
+const typingTimelineManualKeys = computed(() => new Set(
+  typingTimelinePlacements.value
+    .filter((placement) => placement.anchor.kind === 'before' || placement.anchor.kind === 'after')
+    .map((placement) => placement.key),
+));
+const typingTimelinePositionMode = (key: string) => (typingTimelineManualKeys.value.has(key) ? 'manual' : 'auto');
+const typingTimelineSurfaceClass = (preview: TypingPreviewItem) => [
+  'message-row__surface',
+  `message-row__surface--tone-${preview.tone}`,
+];
+let typingDraftDropScrollPending = false;
+const { registerTypingTimelineRow } = useTypingTimelineScroll({
+  containerRef: messagesListRef,
+  enabled: typingTimelineLive,
+  layoutSignature: typingTimelineLayoutSignature,
+  shouldFollowBottom: (changedKeys) => {
+    // 拖动及松手落位的 DOM 更新期间暂停贴底，完成锚点修正后恢复原规则。
+    if (isTypingDraftDragActive.value || typingDraftDropScrollPending) {
+      return false;
+    }
+    if (display.settings.autoScrollTypingPreview === true && changedKeys.has(`${selfPreviewUserId.value}-typing`)) {
+      return true;
+    }
+    return !inHistoryMode.value && !historyLocked.value;
+  },
+});
+
+// 融合模式下拖动自己的 typing 草稿：复用正式消息拖动的手柄、浮动副本、插入线与边缘滚动，
+// 拖动期间只更新浮动副本和落点提示，松手后写入明确位置（与菜单指定位置共用同一目标）。
+const TYPING_DRAFT_DRAG_KEY_PREFIX = 'typing-draft:';
+const isTypingDraftAnchorCandidate = (item?: Message | null) => Boolean(
+  item?.id
+  && resolveMessageSendStatus(item as any) === 'sent'
+  && !(item as any).is_deleted
+  && messageRowRefs.has(item.id),
+);
+const findLastTypingDraftAnchor = () => {
+  const list = rows.value;
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    if (isTypingDraftAnchorCandidate(list[index])) {
+      return list[index];
+    }
+  }
+  return null;
+};
+const typingDraftDragAvailable = computed(() => (
+  typingTimelineLive.value
+  && chat.connectState === 'connected'
+  && !isEditing.value
+  && !spectatorInputDisabled.value
+  && rows.value.some((item) => Boolean(item?.id) && resolveMessageSendStatus(item as any) === 'sent')
+));
+const isTypingDraftDragAllowed = () => typingDraftDragAvailable.value && !displayOrderDirty;
+const isTypingDraftDragActive = computed(() => dragState.kind === 'draft' && Boolean(dragState.activeId));
+const canDragTypingTimelineDraft = (preview: TypingPreviewItem) => (
+  preview.mode === 'typing' && isTypingTimelinePreviewSelf(preview) && typingDraftDragAvailable.value
+);
+const isTypingDraftDragSource = (preview: TypingPreviewItem) => (
+  isTypingDraftDragActive.value && dragState.activeId === `${TYPING_DRAFT_DRAG_KEY_PREFIX}${typingPreviewTimelineKey(preview)}`
+);
+const typingTimelineHandleClass = (preview: TypingPreviewItem) => (
+  canDragTypingTimelineDraft(preview)
+    ? ['message-row__handle', 'typing-preview-handle', { 'typing-preview-handle--dragging': isTypingDraftDragSource(preview) }]
+    : ['message-row__handle', 'message-row__handle--placeholder']
+);
+const typingDraftDropPosition = (item: Message) => (
+  isTypingDraftDragActive.value && item.id && dragState.overId === item.id && dragState.position
+    ? dragState.position
+    : undefined
+);
+
+const onTypingTimelineDraftHandlePointerDown = (event: PointerEvent, preview: TypingPreviewItem) => {
+  if (!canDragTypingTimelineDraft(preview) || dragState.activeId || pendingDragHoldState.item) {
+    return;
+  }
+  if (event.pointerType === 'mouse' && event.button !== 0) {
+    return;
+  }
+  if (!isTypingDraftDragAllowed()) {
+    return;
+  }
+  const handleEl = event.currentTarget as HTMLElement | null;
+  const rowEl = handleEl?.closest<HTMLElement>('.typing-preview-timeline-row');
+  if (!rowEl) {
+    return;
+  }
+  // 移动端只从手柄启动（手柄 touch-action: none），正文选字、输入与滚动不受影响。
+  event.preventDefault();
+  if (handleEl) {
+    dragState.handleEl = handleEl;
+    try {
+      handleEl.setPointerCapture?.(event.pointerId);
+    } catch {
+      // ignore capture failure
+    }
+  }
+  dragState.kind = 'draft';
+  dragState.clientOpId = null;
+  dragState.activeId = `${TYPING_DRAFT_DRAG_KEY_PREFIX}${typingPreviewTimelineKey(preview)}`;
+  dragState.pointerId = event.pointerId;
+  dragState.startY = event.clientY;
+  dragState.overId = null;
+  dragState.position = null;
+  document.body.style.userSelect = 'none';
+  createGhostElement(rowEl);
+  dragState.ghostEl?.setAttribute('data-sc-typing-preview-drag', 'ghost');
+  updateOverTarget(event.clientY);
+  updateAutoScroll(event.clientY);
+  attachDragListeners(handleEl);
+};
+
+const finalizeTypingDraftDrag = () => {
+  const channelId = String(chat.curChannel?.id || '').trim();
+  const overId = dragState.overId;
+  const position = dragState.position;
+  const allowed = isTypingDraftDragAllowed();
+  cancelDrag();
+  if (!allowed || !channelId || !overId || !position) {
+    return false;
+  }
+  // 拖动期间目标可能已被删除、撤回或移出窗口；只写入仍可用的正式消息锚点。
+  const target = rows.value.find((item) => item.id === overId);
+  if (!target || !isTypingDraftAnchorCandidate(target)) {
+    message.warning('目标消息已不可用，发送位置未调整');
+    return false;
+  }
+  typingDraftDropScrollPending = true;
+  chat.setMessageInsertTarget({
+    channelId,
+    messageId: overId,
+    summary: `${getMessageDisplayName(target) || '该'}的消息`,
+    position,
+    source: 'drag',
+  });
+  void nextTick(() => {
+    typingDraftDropScrollPending = false;
+  });
+  return true;
+};
+
+const typingTimelineHasSelfDraft = computed(() => typingTimelinePlacements.value.some(
+  (placement) => placement.key === `${selfPreviewUserId.value}-typing`,
+));
+// 历史锁定、搜索浏览、编辑消息、断线、草稿消失或切换频道时取消进行中的草稿拖动。
+watch(
+  () => [
+    isTypingDraftDragActive.value && (!typingDraftDragAvailable.value || !typingTimelineHasSelfDraft.value),
+    chat.curChannel?.id || '',
+  ] as const,
+  ([invalid, channelId], [, prevChannelId]) => {
+    if (isTypingDraftDragActive.value && (invalid || channelId !== prevChannelId)) {
+      cancelDrag();
+    }
+  },
+);
+
+// 明确位置变化（松手、菜单、恢复自动、锚点失效）后才广播一次；主题、布局与预览模式切换不影响该位置。
+watch(
+  () => typingDraftPlacementSignature(selfTypingDraftPlacement.value),
+  () => {
+    flushTypingPlacementBroadcast();
+  },
+);
 
 const stripDiceChipMarkup = (html: string) => {
   if (!html || !html.includes('dice-chip')) {
@@ -10868,6 +11280,21 @@ const isContentMeaningful = (mode: 'plain' | 'rich', content: string) => {
   }
   return !isRichContentEmpty(content);
 };
+
+// 清空草稿或进入编辑态时解除拖动产生的位置；菜单指定位置保持原有持续生效规则。
+watch(
+  () => isContentMeaningful(inputMode.value, textToSend.value),
+  (meaningful) => {
+    if (!meaningful) {
+      releaseDraftMessageInsertTarget();
+    }
+  },
+);
+watch(isEditing, (editing) => {
+  if (editing) {
+    releaseDraftMessageInsertTarget();
+  }
+});
 
 const resolveAIPolishInput = () => {
   if (!isContentMeaningful(inputMode.value, textToSend.value)) {
@@ -12208,7 +12635,7 @@ const handleAvatarCharacterCardOpen = async (payload: AvatarCharacterCardOpenPay
         base: resolveInternalSurfaceLinkBase(utils.config),
       }),
       title: snapshot?.data.card?.name
-        || characterCardStore.getCardById(resourceId)?.name
+        || characterCardStore.getCardById(resourceId, channelId)?.name
         || '人物卡',
       presentation: avatarUrl ? { avatarUrl } : undefined,
     };
@@ -13700,6 +14127,22 @@ const isChannelDefaultDiceCommandResponse = (messageData: unknown): messageData 
   && String((messageData as Record<string, unknown>).id || '').startsWith('channel-default-dice-command:')
 );
 
+// 输入框在发送时已清空；回执到达前用户若已开始输入下一条，保留新草稿（连同其预览与输入起点），
+// 只移除不再被引用的本条图片，避免第一条回执清除第二条草稿。
+const clearComposerAfterSendAck = () => {
+  if (isContentMeaningful(inputMode.value, textToSend.value)) {
+    if (inputMode.value === 'plain') {
+      syncInlineMarkersWithText(textToSend.value);
+    }
+    return;
+  }
+  resetInlineImages();
+  pendingInlineSelection = null;
+  textToSend.value = '';
+  syncSessionDraftSnapshot();
+  clearInputModeCache();
+};
+
 const performSend = async (options?: {
   identityIdOverride?: string
   identityVariantIdOverride?: string
@@ -13876,11 +14319,12 @@ const performSend = async (options?: {
     Boolean(activeReeditSource),
   );
 
-  let insertPlacement = resolveMessageInsertPlacement();
+  let insertPlacement = effectiveMessageInsertPlacement.value;
   if (activeMessageInsertTarget.value && !insertPlacement) {
     validateMessageInsertTarget();
     insertPlacement = null;
   }
+  const draftInsertTargetSnapshot = insertPlacement ? takeDraftMessageInsertTargetForSend() : null;
 
   const now = Date.now();
   const orderNow = getServerAlignedNowMs();
@@ -14029,7 +14473,7 @@ const performSend = async (options?: {
       explicitDisplayOrder,
       whisperTargetIds,
       typingDurationMs,
-      insertPlacement ? { beforeId: insertPlacement.beforeId, afterId: insertPlacement.afterId } : undefined,
+      buildMessageCreatePosition(insertPlacement),
       activeAppearance?.variantId || identityVariantIdOverride,
       sendIcMode,
       activeChannelId,
@@ -14052,11 +14496,7 @@ const performSend = async (options?: {
       if (index !== -1) {
         rows.value.splice(index, 1);
       }
-      resetInlineImages();
-      pendingInlineSelection = null;
-      textToSend.value = '';
-      syncSessionDraftSnapshot();
-      clearInputModeCache();
+      clearComposerAfterSendAck();
       ensureInputFocus();
       message.success(`默认骰已设为 ${String(newMsg.content || '')}`);
       sendOutcome = { ok: true, messageId: String(newMsg.id) };
@@ -14139,12 +14579,7 @@ const performSend = async (options?: {
         }
       }
     }
-    resetInlineImages();
-    pendingInlineSelection = null;
-
-    textToSend.value = '';
-    syncSessionDraftSnapshot();
-    clearInputModeCache();
+    clearComposerAfterSendAck();
     const shouldDeferInputFocusToInterjectFlow = Boolean(interjectSession.value);
     if (!shouldDeferInputFocusToInterjectFlow) {
       ensureInputFocus();
@@ -14161,6 +14596,8 @@ const performSend = async (options?: {
     suspendInlineSync = false;
     syncInlineMarkersWithText(restoredDraft);
     syncSessionDraftSnapshot();
+    // 落位失败不静默改成末尾发送：保留草稿与拖动位置，由用户重试或恢复自动。
+    restoreDraftMessageInsertTargetAfterSendFailure(draftInsertTargetSnapshot);
     const index = rows.value.findIndex(msg => msg.id === tmpMsg.id);
     if (index !== -1) {
       setMessageSendStatus(rows.value[index] as any, 'failed', reason);
@@ -14493,6 +14930,9 @@ watch(() => chat.whisperTargets.map((target) => target.id).join(','), (targetIds
   }
   stopTypingPreviewNow();
   emitTypingPreview();
+  if (typingPreviewTimelineMode.value) {
+    syncSelfTypingPreview();
+  }
 });
 
 watch(() => identityForm.color, (value) => {
@@ -14748,7 +15188,11 @@ const handleMessageRemoved = (e?: Event) => {
     chat.cancelMultiSelectRelocate();
   }
   if (chat.isMessageInsertTarget(removedChannelId, targetId)) {
+    const wasDraftTarget = chat.messageInsertTarget.source === 'drag';
     chat.clearMessageInsertTarget(removedChannelId);
+    if (wasDraftTarget) {
+      message.warning('目标消息已删除，发送位置已恢复自动');
+    }
   }
   removePinnedMessage(targetId);
   if (archiveDrawerVisible.value) {
@@ -14878,6 +15322,7 @@ const handleMessageCreated = (e?: Event) => {
   const incomingChannelId = String(e.channel?.id || (incoming as any)?.channel?.id || (incoming as any)?.channel_id || '').trim();
   const currentChannelId = String(chat.curChannel?.id || '').trim();
   const isCurrentChannelMessage = !!incomingChannelId && incomingChannelId === currentChannelId;
+  if (isCurrentChannelMessage) confirmVisibleDiscussionRead();
 	if (isCurrentChannelMessage && (incoming as any).diceVisual) {
 		const payload = resolveDice3DPlaybackPayload(
 			(incoming as any).diceVisual as DiceVisualPayload,
@@ -14941,7 +15386,7 @@ const handleMessageCreated = (e?: Event) => {
         recordDetachedRealtimeMessage(matchedPending);
       }
       notifyNewMessageHighlight(matchedPending);
-      removeTypingPreview(incoming.user?.id);
+      clearTypingPreviewAfterMessageCreated(incoming.user?.id);
       removeTypingPreview(incoming.user?.id, 'editing');
       if (shouldInsert && shouldAutoScrollForSelfMessage(matchedPending)) {
         toBottom();
@@ -15008,7 +15453,7 @@ const handleMessageCreated = (e?: Event) => {
   if (!shouldInsertCreatedMessageIntoWindow(incoming)) {
     recordDetachedRealtimeMessage(incoming);
     notifyNewMessageHighlight(incoming);
-    removeTypingPreview(incoming.user?.id);
+    clearTypingPreviewAfterMessageCreated(incoming.user?.id);
     removeTypingPreview(incoming.user?.id, 'editing');
     return;
   }
@@ -15016,7 +15461,7 @@ const handleMessageCreated = (e?: Event) => {
   if (!isSelf) {
     notifyNewMessageHighlight(incoming);
   }
-  removeTypingPreview(incoming.user?.id);
+  clearTypingPreviewAfterMessageCreated(incoming.user?.id);
   removeTypingPreview(incoming.user?.id, 'editing');
   if (isSelf) {
     if (shouldAutoScrollForSelfMessage(incoming)) {
@@ -15151,7 +15596,9 @@ chatEvent.on('message-archived', (e?: Event) => {
       rows.value.splice(index, 1);
     }
     if (chat.isMessageInsertTarget(chat.curChannel?.id, incoming.id)) {
-      clearMessageInsertTarget();
+      if (!releaseDraftMessageInsertTarget('目标消息已归档，发送位置已恢复自动')) {
+        clearMessageInsertTarget();
+      }
     }
   }
   removePinnedMessage(incoming.id);
@@ -16232,7 +16679,14 @@ const handleComposerSuggestBlur = () => {
   composerSuggest.close();
 };
 
+const composerComposing = ref(false);
+
+const isComposerComposingEvent = (event: KeyboardEvent) => (
+  composerComposing.value || event.isComposing || event.keyCode === 229
+);
+
 const handleChatInputBlur = () => {
+  composerComposing.value = false;
   handleComposerSuggestBlur();
   syncSessionDraftSnapshot();
 };
@@ -16255,7 +16709,7 @@ const toolbarHotkeyOrder: KeyboardToolbarHotkeyKey[] = [
 
 const toolbarHotkeyHandlers: Record<KeyboardToolbarHotkeyKey, (event: KeyboardEvent) => boolean | void> = {
   send: (event) => {
-    if (event.isComposing) {
+    if (isComposerComposingEvent(event)) {
       return false;
     }
     if (isEditing.value) {
@@ -16321,9 +16775,12 @@ const toolbarHotkeyHandlers: Record<KeyboardToolbarHotkeyKey, (event: KeyboardEv
   },
 };
 
-const handleToolbarHotkeyEvent = (event: KeyboardEvent) => {
+const handleToolbarHotkeyEvent = (
+  event: KeyboardEvent,
+  keys: KeyboardToolbarHotkeyKey[] = toolbarHotkeyOrder,
+) => {
   const configs = display.settings.toolbarHotkeys;
-  for (const key of toolbarHotkeyOrder) {
+  for (const key of keys) {
     const config = configs[key];
     if (!config?.enabled || !config.hotkey) {
       continue;
@@ -16350,8 +16807,27 @@ const customSendShortcutEnabled = computed(() => {
   return Boolean(config?.enabled && config.hotkey);
 });
 
+const handleSendShortcutEvent = (event: KeyboardEvent) => {
+  if (event.key !== 'Enter' || customSendShortcutEnabled.value || isComposerComposingEvent(event)) {
+    return;
+  }
+  const shortcut = display.settings.sendShortcut || 'enter';
+  const ctrlLike = event.ctrlKey || event.metaKey;
+  const shouldSend = shortcut === 'enter'
+    ? !ctrlLike && !event.shiftKey && !event.altKey
+    : ctrlLike && !event.shiftKey && !event.altKey;
+  if (!shouldSend) return;
+
+  event.preventDefault();
+  if (isEditing.value) {
+    void saveEdit();
+  } else {
+    send();
+  }
+};
+
 const keyDown = function (e: KeyboardEvent) {
-  if (pauseKeydown.value) return;
+  if (pauseKeydown.value || e.defaultPrevented || isComposerComposingEvent(e)) return;
 
   // 优先处理输入候选（世界术语 / 快速备选）
   if (composerSuggest.handleKeydown(e)) {
@@ -16362,8 +16838,13 @@ const keyDown = function (e: KeyboardEvent) {
     return;
   }
 
-  // 移动端不触发桌面快捷键
+  // 移动端默认保留换行；启用后仅放行发送快捷键。
   if (isActualMobileUa) {
+    if (display.settings.mobileSendShortcutEnabled) {
+      if (!handleToolbarHotkeyEvent(e, ['send'])) {
+        handleSendShortcutEvent(e);
+      }
+    }
     return;
   }
 
@@ -16396,28 +16877,7 @@ const keyDown = function (e: KeyboardEvent) {
     return;
   }
 
-  if (e.key === 'Enter' && !customSendShortcutEnabled.value) {
-    if (e.isComposing) {
-      return;
-    }
-    const shortcut = display.settings.sendShortcut || 'enter';
-    const ctrlLike = e.ctrlKey || e.metaKey;
-    const isBareEnter = !ctrlLike && !e.shiftKey && !e.altKey;
-    let shouldSend = false;
-    if (shortcut === 'enter') {
-      shouldSend = isBareEnter;
-    } else {
-      shouldSend = ctrlLike && !e.shiftKey && !e.altKey;
-    }
-    if (shouldSend) {
-      if (isEditing.value) {
-        void saveEdit();
-      } else {
-        send();
-      }
-      e.preventDefault();
-    }
-  }
+  handleSendShortcutEvent(e);
 }
 
 const {
@@ -16806,6 +17266,14 @@ onBeforeUnmount(() => {
     :data-rich-message-channel-id="chat.curChannel?.id || undefined"
   >
     <TTSQuickControl :channel-id="chat.curChannel?.id || ''" :compact="isTheaterEmbedMode || isMobileInteractionMode" />
+    <WorldPresentationHost
+      v-if="worldPresentationChannel"
+      :key="`${user.info.id}:${worldPresentationChannel.worldId}:${worldPresentationChannel.channelId}`"
+      :world-id="worldPresentationChannel.worldId"
+      :channel-id="worldPresentationChannel.channelId"
+      :can-manage="canManageWorldClues"
+      ref="worldPresentationHost"
+    />
     <!-- 频道背景层 -->
     <div v-if="channelBackgroundStyle" class="channel-background-layer" :style="channelBackgroundStyle"></div>
     <div v-if="channelBackgroundOverlayStyle" class="channel-background-overlay" :style="channelBackgroundOverlayStyle"></div>
@@ -16832,6 +17300,8 @@ onBeforeUnmount(() => {
           :message-favorites-enabled="messageFavoritesAvailable"
           :character-remark-active="characterRemarkManagerVisible"
           :channel-images-active="channelImagesPanelVisible"
+          :discussion-enabled="discussionEntryEnabled"
+          :discussion-active="discussionListActive"
           :battle-summary-enabled="showBattleSummary"
           :battle-summary-active="battleReportDrawerVisible"
           :can-import="canManageWorldKeywords"
@@ -16840,6 +17310,9 @@ onBeforeUnmount(() => {
           :split-active="false"
           :theater-enabled="theaterEntryEnabled"
           :theater-active="false"
+          :world-presentation-enabled="!!worldPresentationChannel && canManageWorldClues"
+          :world-presentation-active="!!worldPresentationHost?.isOpen"
+          @open-world-presentation="worldPresentationHost?.open()"
           :ic-ooc-split-enabled="splitEntryEnabled"
           :ic-ooc-split-active="false"
           :sticky-note-enabled="true"
@@ -16870,6 +17343,7 @@ onBeforeUnmount(() => {
           @open-message-favorites="openMessageFavorites"
           @open-character-remark="characterRemarkManagerVisible = true"
           @open-channel-images="openChannelImagesPanel"
+          @open-discussions="openDiscussionList"
           @open-battle-summary="openBattleSummary"
           @open-split="openSplitView"
           @open-theater="handleOpenTheater"
@@ -17522,18 +17996,109 @@ onBeforeUnmount(() => {
       class="chat overflow-y-auto h-full px-4 pt-6"
       data-sc-ui="message-list"
       :class="[`chat--layout-${display.layout}`, `chat--palette-${display.palette}`, { 'chat--no-avatar': !display.showAvatar, 'chat--show-drag-indicator': display.settings.showDragIndicator, 'chat--has-background': !!channelBackgroundStyle, 'chat--background-tone-enabled': display.settings.backgroundMessageToneEnabled }]"
-      v-show="rows.length > 0 || messageWindow.loadingLatest"
+      :data-sc-typing-preview-placement="typingPreviewTimelineMode ? 'timeline' : 'standalone'"
+      :data-sc-typing-preview-drag="isTypingDraftDragActive ? 'active' : undefined"
+      v-show="rows.length > 0 || messageWindow.loadingLatest || typingTimelineHasPreview"
       @scroll="onScroll"
       @dragover="handleGalleryDragOver" @drop="handleGalleryDrop"
       ref="messagesListRef">
       <!-- <VirtualList itemKey="id" :list="rows" :minSize="50" ref="virtualListRef" @scroll="onScroll"
               @toBottom="reachBottom" @toTop="reachTop"> -->
       <div ref="topSentinelRef" class="message-sentinel message-sentinel--top"></div>
-      <template v-for="(entry, index) in visibleRowEntries" :key="`${listRevision}-${entry.entryKey}`">
+      <template
+        v-for="entry in messageTimelineEntries"
+        :key="isTypingPreviewTimelineItem(entry) ? entry.entryKey : `${listRevision}-${entry.entryKey}`"
+      >
+        <template v-if="isTypingPreviewTimelineItem(entry)">
+          <div
+            v-for="preview in resolveTypingTimelinePreviewList(entry.previewKey)"
+            :key="entry.entryKey"
+            :class="typingTimelineRowClass(preview)"
+            data-sc-ui="typing-preview"
+            data-sc-typing-preview-placement="timeline"
+            :data-sc-typing-preview-self="isTypingTimelinePreviewSelf(preview) ? 'true' : 'false'"
+            :data-sc-typing-preview-state="preview.indicatorOnly ? 'indicator' : 'content'"
+            :data-sc-typing-preview-position="typingTimelinePositionMode(entry.previewKey)"
+            :data-sc-typing-preview-drag="isTypingDraftDragSource(preview) ? 'source' : undefined"
+            :data-sc-tone="preview.tone"
+            data-ui-text-replace-ignore
+            :ref="el => registerTypingTimelineRow(el as HTMLElement | null, entry.previewKey)"
+          >
+            <div :class="typingTimelineSurfaceClass(preview)" :data-tone="preview.tone">
+              <template v-if="compactInlineGridLayout">
+                <div class="message-row__grid">
+                  <div class="message-row__grid-handle">
+                    <div
+                      :class="typingTimelineHandleClass(preview)"
+                      :aria-hidden="!canDragTypingTimelineDraft(preview)"
+                      :title="canDragTypingTimelineDraft(preview) ? '拖动调整发送位置' : undefined"
+                      :data-sc-typing-preview-part="canDragTypingTimelineDraft(preview) ? 'handle' : undefined"
+                      @pointerdown="onTypingTimelineDraftHandlePointerDown($event, preview)"
+                    >
+                      <span class="message-row__dot" v-for="n in 3" :key="n"></span>
+                    </div>
+                  </div>
+                  <div class="message-row__grid-name">
+                    <div class="message-row__name-wrap">
+                      <span
+                        class="message-row__name"
+                        :style="getTypingPreviewNameStyle(preview)"
+                        data-sc-typing-preview-part="name"
+                      >{{ preview.displayName }}</span>
+                    </div>
+                  </div>
+                  <div class="message-row__grid-colon">
+                    <span class="message-row__colon">：</span>
+                  </div>
+                  <div class="message-row__grid-content">
+                    <TypingPreviewRow
+                      :preview="preview"
+                      :chat-skin="preview.chatSkin"
+                      :html="preview.indicatorOnly ? '' : renderPreviewContent(preview.content)"
+                      :layout="display.layout"
+                      :palette="display.palette"
+                      :skin-enabled="display.settings.chatSkinEnabled"
+                      :is-self="isTypingTimelinePreviewSelf(preview)"
+                      :show-avatar="false"
+                      :hide-avatar="false"
+                      :body-only="true"
+                      :truncated="isTypingTimelinePreviewTruncated(preview)"
+                    />
+                  </div>
+                </div>
+              </template>
+              <template v-else>
+                <div
+                  :class="typingTimelineHandleClass(preview)"
+                  :aria-hidden="!canDragTypingTimelineDraft(preview)"
+                  :title="canDragTypingTimelineDraft(preview) ? '拖动调整发送位置' : undefined"
+                  :data-sc-typing-preview-part="canDragTypingTimelineDraft(preview) ? 'handle' : undefined"
+                  @pointerdown="onTypingTimelineDraftHandlePointerDown($event, preview)"
+                >
+                  <span class="message-row__dot" v-for="n in 3" :key="n"></span>
+                </div>
+                <TypingPreviewRow
+                  :preview="preview"
+                  :chat-skin="preview.chatSkin"
+                  :html="preview.indicatorOnly ? '' : renderPreviewContent(preview.content)"
+                  :layout="display.layout"
+                  :palette="display.palette"
+                  :skin-enabled="display.settings.chatSkinEnabled"
+                  :is-self="isTypingTimelinePreviewSelf(preview)"
+                  :show-avatar="getTypingPreviewAvatarRenderState(preview).showAvatar"
+                  :hide-avatar="getTypingPreviewAvatarRenderState(preview).hideAvatar"
+                  :truncated="isTypingTimelinePreviewTruncated(preview)"
+                />
+              </template>
+            </div>
+          </div>
+        </template>
         <div
+          v-else
           :class="rowClass(entry.message)"
           :data-message-id="entry.message.id"
           data-sc-ui="message"
+          :data-sc-typing-preview-drop="typingDraftDropPosition(entry.message)"
           :ref="el => registerMessageRow(el as HTMLElement | null, entry.message.id || '')"
         >
           <div :class="rowSurfaceClass(entry.message)">
@@ -17696,11 +18261,13 @@ onBeforeUnmount(() => {
         </div>
       </template>
 
-      <div class="typing-preview-viewport" v-if="typingPreviewItems.length" ref="typingPreviewViewportRef">
+      <div class="typing-preview-viewport" v-if="typingPreviewItems.length && !typingPreviewTimelineMode" ref="typingPreviewViewportRef">
         <div
           v-for="preview in typingPreviewItems"
           :key="`${preview.userId}-typing`"
           :class="typingPreviewItemClass(preview)"
+          data-sc-ui="typing-preview"
+          data-sc-typing-preview-placement="standalone"
           :ref="el => registerTypingPreviewRow(el as HTMLElement | null, preview)"
         >
           <div :class="typingPreviewSurfaceClass(preview)" :data-tone="preview.tone">
@@ -17827,7 +18394,7 @@ onBeforeUnmount(() => {
             </VirtualList> -->
     </div>
     <div
-      v-if="rows.length === 0 && (!display.settings.showPinnedMessages || pinnedRows.length === 0) && !messageWindow.loadingLatest"
+      v-if="rows.length === 0 && (!display.settings.showPinnedMessages || pinnedRows.length === 0) && !messageWindow.loadingLatest && !typingTimelineHasPreview"
       class="flex h-full items-center text-2xl justify-center text-gray-400"
     >说点什么吧</div>
 
@@ -17996,7 +18563,11 @@ onBeforeUnmount(() => {
             aria-hidden="true"
             @pointerdown="handleInputBorderPointerDown"
           />
-          <div v-if="activeMessageInsertTarget" class="message-insert-banner">
+          <div
+            v-if="activeMessageInsertTarget && !isDraftMessageInsertTarget"
+            class="message-insert-banner"
+            :data-sc-message-insert-source="activeMessageInsertTarget.source"
+          >
             <div class="message-insert-banner__main">
               <span class="message-insert-banner__badge">插入到上方</span>
               <span class="message-insert-banner__text">后续新消息将插到：{{ messageInsertHintText }} 上方</span>
@@ -18619,6 +19190,8 @@ onBeforeUnmount(() => {
                     @mention-search="atHandleSearch"
                     @mention-select="handleMentionSelect"
                     @keydown="keyDown"
+                    @composition-start="composerComposing = true"
+                    @composition-end="composerComposing = false"
                     @selection-change="handleComposerSelectionChange"
                     @blur="handleChatInputBlur"
                     @input="handleSlashInput"
@@ -18790,6 +19363,8 @@ onBeforeUnmount(() => {
                   @mention-search="atHandleSearch"
                   @mention-select="handleMentionSelect"
                   @keydown="keyDown"
+                  @composition-start="composerComposing = true"
+                  @composition-end="composerComposing = false"
                   @selection-change="handleComposerSelectionChange"
                   @blur="handleChatInputBlur"
                   @input="handleSlashInput"

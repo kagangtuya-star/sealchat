@@ -70,6 +70,14 @@ func (ctx *ChatContext) rangeChannelConnMaps(channelId string, f func(userId str
 	if ctx == nil || ctx.UserId2ConnInfo == nil || channelId == "" || f == nil {
 		return
 	}
+	allowed := channelDiscussionRecipientFilter(channelId)
+	visit := f
+	f = func(userID string, connMap *utils.SyncMap[*WsSyncConn, *ConnInfo], indexed bool) bool {
+		if !allowed(userID) {
+			return true
+		}
+		return visit(userID, connMap, indexed)
+	}
 	includeObservers := len(includeUnindexedObservers) > 0 && includeUnindexedObservers[0]
 	if ctx.ChannelUsersMap != nil {
 		if userSet, ok := ctx.ChannelUsersMap.Load(channelId); ok && userSet != nil {
@@ -232,17 +240,23 @@ func (ctx *ChatContext) BroadcastEventInWorld(worldID string, data *protocol.Eve
 }
 
 func (ctx *ChatContext) BroadcastEventInChannel(channelId string, data *protocol.Event) {
+	notifyLogSourceViewers(channelId, data)
 	data.Timestamp = time.Now().Unix()
 	class := reliableClassForChannelEvent(data)
+	controller, generation := worldPresentationControllers.grant(channelId, data)
 	ctx.rangeChannelConnMaps(channelId, func(_ string, connMap *utils.SyncMap[*WsSyncConn, *ConnInfo], indexed bool) bool {
 		connMap.Range(func(conn *WsSyncConn, info *ConnInfo) bool {
 			if info != nil && ((indexed && info.ChannelId == "") || info.ChannelId == channelId) {
+				event := *data
+				if conn == controller {
+					event.WorldPresentationController = generation
+				}
 				writeConnReliableJSONAndPrune(connMap, conn, class, struct {
 					protocol.Event
 					Op protocol.Opcode `json:"op"`
 				}{
 					// 协议规定: 事件中必须含有 channel，message，user
-					Event: *data,
+					Event: event,
 					Op:    protocol.OpEvent,
 				})
 			}
@@ -484,6 +498,13 @@ func normalizeWhisperTargetIDs(ids []string) []string {
 }
 
 func (ctx *ChatContext) BroadcastEventInChannelExcept(channelId string, ignoredUserIds []string, data *protocol.Event) {
+	ctx.broadcastEventInChannelExcept(channelId, ignoredUserIds, data, nil)
+}
+
+// broadcastEventInChannelExcept 的投递范围与 BroadcastEventInChannelExcept 一致；variant 非空时
+// 按接收者选择事件副本（用于按可见性裁剪字段），返回 nil 则跳过该接收者。
+func (ctx *ChatContext) broadcastEventInChannelExcept(channelId string, ignoredUserIds []string, data *protocol.Event, variant func(userId string) *protocol.Event) {
+	notifyLogSourceViewers(channelId, data)
 	ignoredMap := make(map[string]struct{}, len(ignoredUserIds))
 	for _, id := range ignoredUserIds {
 		ignoredMap[id] = struct{}{}
@@ -494,13 +515,20 @@ func (ctx *ChatContext) BroadcastEventInChannelExcept(channelId string, ignoredU
 		if _, ignored := ignoredMap[userId]; ignored {
 			return true
 		}
+		event := data
+		if variant != nil {
+			if event = variant(userId); event == nil {
+				return true
+			}
+			event.Timestamp = data.Timestamp
+		}
 		value.Range(func(conn *WsSyncConn, info *ConnInfo) bool {
 			if info != nil && ((indexed && info.ChannelId == "") || info.ChannelId == channelId) {
 				writeConnReliableJSONAndPrune(value, conn, class, struct {
 					protocol.Event
 					Op protocol.Opcode `json:"op"`
 				}{
-					Event: *data,
+					Event: *event,
 					Op:    protocol.OpEvent,
 				})
 			}
@@ -514,6 +542,7 @@ func (ctx *ChatContext) BroadcastEventInChannelToUsers(channelId string, userIds
 	if len(userIds) == 0 {
 		return
 	}
+	notifyLogSourceViewers(channelId, data)
 	targets := make(map[string]struct{}, len(userIds))
 	for _, id := range userIds {
 		targets[id] = struct{}{}
@@ -533,7 +562,11 @@ func (ctx *ChatContext) BroadcastEventInChannelToUsers(channelId string, userIds
 	}
 	data.Timestamp = time.Now().Unix()
 	class := reliableClassForChannelEvent(data)
+	allowed := channelDiscussionRecipientFilter(channelId)
 	for userId := range targets {
+		if !allowed(userId) {
+			continue
+		}
 		value, ok := ctx.UserId2ConnInfo.Load(userId)
 		if !ok || value == nil {
 			continue

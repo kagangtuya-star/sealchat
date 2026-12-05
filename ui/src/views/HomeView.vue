@@ -1,5 +1,5 @@
 <script setup lang="tsx">
-import { computed, ref, onMounted, onBeforeUnmount, watch } from 'vue';
+import { computed, h, ref, onMounted, onBeforeUnmount, watch } from 'vue';
 import Chat from './chat/chat.vue'
 import ChatHeader from './components/header.vue'
 import ChatSidebar from './components/sidebar.vue'
@@ -11,6 +11,9 @@ import { useMessage } from 'naive-ui';
 import { useEmailBindReminder, EmailBindPrompt } from '@/composables/useEmailBindReminder';
 import ChannelWorkbench from '@/features/channel-workbench/ChannelWorkbench.vue';
 import { WORKBENCH_DISPLAY_MODE } from '@/features/channel-workbench/types';
+import DiscussionPanel from '@/features/channel-discussion/DiscussionPanel.vue';
+import { useChannelDiscussionStore } from '@/features/channel-discussion/store';
+import { parseDiscussionOpenMessage } from '@/features/channel-discussion/host';
 
 const { width } = useWindowSize()
 const chat = useChatStore();
@@ -49,6 +52,33 @@ watch(() => [chat.curChannel?.id, chat.currentWorldId], () => {
 })
 watch(isWorkbenchChannel, (value) => {
   if (!value) workbenchImmersive.value = false
+})
+
+// 讨论区面板：首次打开后保持挂载（关闭时仅隐藏），保留其中 iframe 的会话状态。
+const channelDiscussion = useChannelDiscussionStore()
+const discussionPanelMounted = ref(false)
+watch(() => channelDiscussion.panelOpen, (open) => {
+  if (open) discussionPanelMounted.value = true
+})
+watch(() => chat.currentWorldId, (worldId) => {
+  channelDiscussion.resetForWorld(String(worldId || ''))
+}, { immediate: true })
+// 页内分屏 iframe 中的讨论区入口通过 postMessage 请求在主界面打开。
+const handleDiscussionOpenMessage = (event: MessageEvent) => {
+  const discussionId = parseDiscussionOpenMessage(event)
+  if (discussionId) channelDiscussion.openDiscussion(discussionId)
+}
+// 关注的讨论区有新回复时提示；正在查看该讨论区时不提示（store 已过滤）。
+watch(() => channelDiscussion.lastNotice, (notice) => {
+  if (!notice || notice.worldId !== chat.currentWorldId) return
+  const label = `${notice.mentioned ? '有人在讨论区提到你' : '讨论区有新回复'}「${notice.title || '讨论区'}」${notice.speakerName ? ` · ${notice.speakerName}` : ''}${notice.preview ? `：${notice.preview}` : ''}`
+  const toast = message.info(() => h('span', {
+    style: 'cursor: pointer',
+    onClick: () => {
+      channelDiscussion.openDiscussion(notice.discussionId)
+      toast.destroy()
+    },
+  }, label), { duration: 5000, closable: true })
 })
 
 const computedCollapsed = computed(() => isMobileViewport.value || isSidebarCollapsed.value || immersiveActive.value)
@@ -166,6 +196,7 @@ const handleSidebarResizePointerCancel = (event: PointerEvent) => {
 }
 
 onMounted(() => {
+  window.addEventListener('message', handleDiscussionOpenMessage)
   const worldId = typeof route.params.worldId === 'string' ? route.params.worldId.trim() : '';
   if (!worldId) {
     chat.ensureWorldReady();
@@ -377,6 +408,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  window.removeEventListener('message', handleDiscussionOpenMessage)
   deepLinkTaskEpoch++;
   urlSyncTaskEpoch++;
   clearResizeCursorState()
@@ -432,17 +464,22 @@ onBeforeUnmount(() => {
           <n-button @click="handleDeepLink">重试进入世界</n-button>
         </n-alert>
         <n-spin v-if="deepLinkPending" show description="正在连接目标世界..." />
-        <div v-show="!deepLinkPending && !deepLinkError && !isWorkbenchChannel" class="h-full">
-          <Chat :ui-visible="!isWorkbenchChannel" @drawer-show="active = true" />
+        <div class="sc-discussion-host">
+          <div class="sc-discussion-host__main">
+            <div v-show="!deepLinkPending && !deepLinkError && !isWorkbenchChannel" class="h-full">
+              <Chat :ui-visible="!isWorkbenchChannel" @drawer-show="active = true" />
+            </div>
+            <ChannelWorkbench
+              v-if="isWorkbenchChannel && chat.curChannel"
+              v-show="!deepLinkPending && !deepLinkError"
+              v-model:immersive="workbenchImmersive"
+              :channel="chat.curChannel"
+              :world-id="chat.currentWorldId"
+              :is-mobile="isMobileViewport"
+            />
+          </div>
+          <DiscussionPanel v-if="discussionPanelMounted && !chat.isObserver" :is-mobile="isMobileViewport" />
         </div>
-        <ChannelWorkbench
-          v-if="isWorkbenchChannel && chat.curChannel"
-          v-show="!deepLinkPending && !deepLinkError"
-          v-model:immersive="workbenchImmersive"
-          :channel="chat.curChannel"
-          :world-id="chat.currentWorldId"
-          :is-mobile="isMobileViewport"
-        />
 
         <n-drawer v-model:show="active" :width="'65%'" placement="left">
           <n-drawer-content closable body-content-style="padding: 0">
@@ -463,6 +500,21 @@ onBeforeUnmount(() => {
 </template>
 
 <style lang="scss">
+.sc-discussion-host {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+.sc-discussion-host__main {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+}
+
 @media (max-width: 640px) {
   .sc-layout-root--observer {
     margin-top: 5rem !important;

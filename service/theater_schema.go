@@ -103,11 +103,12 @@ type theaterRoomConstructionSetPayload struct {
 }
 
 type theaterTransitionPayload struct {
-	Type       string                         `json:"type,omitempty"`
-	DurationMS *int64                         `json:"durationMs,omitempty"`
-	Curtain    *bool                          `json:"curtain,omitempty"`
-	Enter      *theaterTransitionPhasePayload `json:"enter,omitempty"`
-	Exit       *theaterTransitionPhasePayload `json:"exit,omitempty"`
+	Type               string                         `json:"type,omitempty"`
+	DurationMS         *int64                         `json:"durationMs,omitempty"`
+	Curtain            *bool                          `json:"curtain,omitempty"`
+	DisableObjectMorph *bool                          `json:"disableObjectMorph,omitempty"`
+	Enter              *theaterTransitionPhasePayload `json:"enter,omitempty"`
+	Exit               *theaterTransitionPhasePayload `json:"exit,omitempty"`
 }
 
 type theaterTransitionPhasePayload struct {

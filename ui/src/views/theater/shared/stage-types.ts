@@ -555,6 +555,7 @@ export interface StageSceneTransitionPhase {
 
 export interface StageSceneTransition {
   curtain: boolean
+  disableObjectMorph: boolean
   enter: StageSceneTransitionPhase
   exit: StageSceneTransitionPhase
 }
@@ -564,6 +565,7 @@ export const STAGE_SCENE_TRANSITION_MAX_DURATION_MS = 5_000
 
 export const createDefaultStageSceneTransition = (): StageSceneTransition => ({
   curtain: true,
+  disableObjectMorph: true,
   enter: { type: 'none', durationMs: 400 },
   exit: { type: 'none', durationMs: 400 },
 })
@@ -586,13 +588,16 @@ export const normalizeStageSceneTransition = (input: unknown): StageSceneTransit
   const value = input && typeof input === 'object'
     ? input as Partial<StageSceneTransition> & { type?: string, durationMs?: number }
     : {}
+  // Missing fields belong to existing scenes and retain their shared-element animation.
+  const disableObjectMorph = value.disableObjectMorph === true
   if (value.type === 'crossfade') {
     const phase = normalizeStageSceneTransitionPhase({ type: 'fade', durationMs: value.durationMs }, fallback.enter)
-    return { curtain: value.curtain !== false, enter: phase, exit: { ...phase } }
+    return { curtain: value.curtain !== false, disableObjectMorph, enter: phase, exit: { ...phase } }
   }
-  if (value.type === 'none') return fallback
+  if (value.type === 'none') return { ...fallback, disableObjectMorph }
   return {
     curtain: value.curtain !== false,
+    disableObjectMorph,
     enter: normalizeStageSceneTransitionPhase(value.enter, fallback.enter),
     exit: normalizeStageSceneTransitionPhase(value.exit, fallback.exit),
   }

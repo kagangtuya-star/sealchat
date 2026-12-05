@@ -15,7 +15,7 @@
       class="iform-frame__iframe iform-frame__iframe--embed"
       :srcdoc="embedSrcDoc"
       allow="autoplay; fullscreen; microphone; camera; clipboard-read; clipboard-write"
-      sandbox="allow-scripts allow-forms allow-pointer-lock allow-popups allow-modals allow-downloads"
+      sandbox="allow-scripts allow-forms allow-pointer-lock allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
       referrerpolicy="no-referrer"
       loading="lazy"
     ></iframe>
@@ -24,7 +24,7 @@
       class="iform-frame__iframe"
       :src="form.url"
       allow="autoplay; fullscreen; microphone; camera; clipboard-read; clipboard-write"
-      sandbox="allow-same-origin allow-scripts allow-forms allow-pointer-lock allow-popups"
+      sandbox="allow-same-origin allow-scripts allow-forms allow-pointer-lock allow-popups allow-popups-to-escape-sandbox"
       referrerpolicy="no-referrer"
       loading="lazy"
     ></iframe>
@@ -121,7 +121,7 @@ const sanitizedIframeEmbed = computed(() => {
     return '';
   }
   const sanitized = DOMPurify.sanitize(embedCode.value, {
-    ADD_ATTR: ['allow', 'allowfullscreen', 'frameborder', 'referrerpolicy', 'loading'],
+    ADD_ATTR: ['allow', 'allowfullscreen', 'frameborder', 'referrerpolicy', 'loading', 'sandbox'],
     ADD_TAGS: ['iframe'],
   });
   return injectIframeConfig(sanitized);

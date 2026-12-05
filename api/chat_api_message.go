@@ -230,7 +230,7 @@ func isUniqueConstraintError(err error) bool {
 	return false
 }
 
-func resolveMessageDisplayOrderForPlacement(db *gorm.DB, channelID string, placement messageOrderPlacement, currentMessageID string, fallback float64, reset *bool) (float64, error) {
+func resolveMessageDisplayOrderForPlacement(db *gorm.DB, channelID string, placement messageOrderPlacement, currentMessageID string, fallback float64, reset *bool, allowRebalance bool) (float64, error) {
 	beforeID := strings.TrimSpace(placement.BeforeID)
 	afterID := strings.TrimSpace(placement.AfterID)
 	currentMessageID = strings.TrimSpace(currentMessageID)
@@ -240,8 +240,11 @@ func resolveMessageDisplayOrderForPlacement(db *gorm.DB, channelID string, place
 
 	var beforeMsg, afterMsg model.MessageModel
 	loadNeighbor := func(messageID string, target *model.MessageModel) error {
-		if messageID == "" || messageID == currentMessageID {
+		if messageID == "" {
 			return nil
+		}
+		if messageID == currentMessageID {
+			return fmt.Errorf("目标位置不能指向正在移动的消息")
 		}
 		if err := db.Where("id = ? AND channel_id = ? AND is_deleted = ?", messageID, channelID, false).Limit(1).Find(target).Error; err != nil {
 			return err
@@ -265,11 +268,35 @@ func resolveMessageDisplayOrderForPlacement(db *gorm.DB, channelID string, place
 	if beforeMsg.ID != "" && afterMsg.ID != "" && beforeMsg.ID == afterMsg.ID {
 		return 0, fmt.Errorf("before_id 与 after_id 不应指向同一条消息")
 	}
+	// Resolve the real gap, including messages outside the client's loaded window.
+	if afterMsg.ID != "" || beforeMsg.ID != "" {
+		anchor, op, direction := afterMsg, ">", "asc"
+		if anchor.ID == "" {
+			anchor, op, direction = beforeMsg, "<", "desc"
+		}
+		var adjacent model.MessageModel
+		err := db.Where("channel_id = ? AND is_deleted = ? AND id <> ?", channelID, false, currentMessageID).
+			Where("(display_order, created_at, id) "+op+" (?, ?, ?)", anchor.DisplayOrder, anchor.CreatedAt, anchor.ID).
+			Order("display_order " + direction + ", created_at " + direction + ", id " + direction).Limit(1).Find(&adjacent).Error
+		if err != nil {
+			return 0, err
+		}
+		if afterMsg.ID == "" {
+			afterMsg, afterID = adjacent, adjacent.ID
+		} else if beforeMsg.ID == "" {
+			beforeMsg, beforeID = adjacent, adjacent.ID
+		} else if adjacent.ID != beforeID {
+			return 0, fmt.Errorf("目标位置已变化，请重试")
+		}
+	}
 
 	newOrder := fallback
 	switch {
 	case beforeMsg.ID != "" && afterMsg.ID != "":
 		if !hasDisplayOrderSpace(afterMsg.DisplayOrder, beforeMsg.DisplayOrder, 1) {
+			if !allowRebalance {
+				return 0, service.ErrLogReorderNeedsRebalance
+			}
 			if err := model.RebalanceChannelDisplayOrderTx(db, channelID); err != nil {
 				return 0, err
 			}
@@ -909,6 +936,7 @@ func apiMessageDelete(ctx *ChatContext, data *messageDeletePayload) (any, error)
 		}
 
 		_ = model.WebhookEventLogAppendForMessage(data.ChannelID, "message-deleted", item.ID)
+		go notifyChannelDiscussionMessagesChanged(data.ChannelID, item.ID)
 
 		return &struct {
 			Success bool `json:"success"`
@@ -1068,6 +1096,7 @@ func apiMessageRemove(ctx *ChatContext, data *messageRemovePayload) (any, error)
 
 		_ = model.WebhookEventLogAppendForMessage(channelID, "message-removed", msg.ID)
 	}
+	go notifyChannelDiscussionMessagesChanged(channelID, ids...)
 
 	return &messageRemoveResult{
 		Success:    true,
@@ -2097,6 +2126,14 @@ func apiMessageCreate(ctx *ChatContext, data *struct {
 		}
 	}
 
+	isDiscussionChannel := len(channelId) < 30 && service.ChannelDiscussionParentID(channelId) != ""
+	if isDiscussionChannel {
+		// 讨论区的归档、锁定与父频道状态在写入前统一校验，失败时明确返回原因（包括机器人回复）。
+		if err := service.ChannelDiscussionCheckSend(ctx.User.ID, channelId, ctx.User.IsBot); err != nil {
+			return nil, err
+		}
+	}
+
 	identity, err := service.ChannelIdentityValidateMessageIdentity(ctx.User.ID, data.ChannelID, data.IdentityID)
 	if err != nil {
 		return nil, err
@@ -2170,7 +2207,19 @@ func apiMessageCreate(ctx *ChatContext, data *struct {
 	channelData := channel.ToProtocolType()
 	if !ctx.User.IsBot {
 		if defaultDiceExpr, matched := parseConfiguredChannelDefaultDiceSetCommand(content); matched {
-			if _, err := updateChannelDefaultDice(ctx, channel.ID, defaultDiceExpr); err != nil {
+			if isDiscussionChannel {
+				// 讨论区内设置默认骰只写入讨论区的局部覆盖，不修改父频道。
+				if _, err := service.ChannelDiscussionUpdateConfig(ctx.User.ID, channel.ID, service.ChannelDiscussionConfigPatch{
+					DefaultDiceExpr: &service.ChannelDiscussionDefaultDicePatch{Value: defaultDiceExpr},
+				}); err != nil {
+					return nil, err
+				}
+				if refreshed, refreshErr := model.ChannelGet(channelId); refreshErr == nil && refreshed.ID != "" {
+					channel = refreshed
+					channelData = channel.ToProtocolType()
+				}
+				go broadcastChannelDiscussionUpdated(channel.ID, "config")
+			} else if _, err := updateChannelDefaultDice(ctx, channel.ID, defaultDiceExpr); err != nil {
 				return nil, err
 			}
 			if !service.IsBotFeatureEffectivelyEnabled(channel) {
@@ -2347,6 +2396,13 @@ func apiMessageCreate(ctx *ChatContext, data *struct {
 	if len(whisperRecipientIDs) > 10 {
 		return nil, fmt.Errorf("悄悄话收件人数量不能超过10人")
 	}
+	if isDiscussionChannel {
+		for _, id := range append([]string{whisperTo}, whisperRecipientIDs...) {
+			if id != "" && id != ctx.User.ID && !service.ChannelDiscussionCanRead(id, channelId) {
+				return nil, fmt.Errorf("悄悄话对象无法访问该讨论区")
+			}
+		}
+	}
 	if len(whisperRecipientIDs) > 0 && whisperTo == "" {
 		whisperTo = whisperRecipientIDs[0]
 	}
@@ -2359,6 +2415,10 @@ func apiMessageCreate(ctx *ChatContext, data *struct {
 		}
 		if len(channelId) < 30 {
 			member, _ := model.MemberGetByUserIDAndChannelIDBase(whisperTo, channelId, "", false)
+			if member == nil && isDiscussionChannel && service.ChannelDiscussionCanRead(whisperTo, channelId) {
+				// 讨论区成员行在首次进入时才创建；可访问讨论区的父频道成员同样可以成为悄悄话对象。
+				member, _ = model.MemberGetByUserIDAndChannelIDBase(whisperTo, channelId, "", true)
+			}
 			if member == nil {
 				return nil, nil
 			}
@@ -2429,7 +2489,7 @@ func apiMessageCreate(ctx *ChatContext, data *struct {
 		resolvedOrder, err := resolveMessageDisplayOrderForPlacement(db, channelId, messageOrderPlacement{
 			BeforeID: data.BeforeID,
 			AfterID:  data.AfterID,
-		}, "", displayOrder, &reset)
+		}, "", displayOrder, &reset, true)
 		if reset {
 			broadcastDisplayOrderReset(ctx, channelId)
 		}
@@ -2678,11 +2738,13 @@ func apiMessageCreate(ctx *ChatContext, data *struct {
 		_ = model.WebhookEventLogAppend(data.ChannelID, "message-created", m.ID, "", "", "", "")
 		trace.StageDone(perfprofiler.MessageStageWebhook, webhookStarted)
 		notifyAppMessageCreated(m.ID)
-		go func(channelID string, message model.MessageModel) {
-			if err := service.RecordDigestWindowMessage(channelID, &message); err != nil {
-				log.Printf("digest-push: 记录消息摘要窗口失败 channel=%s message=%s err=%v", channelID, message.ID, err)
-			}
-		}(data.ChannelID, m)
+		if !isDiscussionChannel {
+			go func(channelID string, message model.MessageModel) {
+				if err := service.RecordDigestWindowMessage(channelID, &message); err != nil {
+					log.Printf("digest-push: 记录消息摘要窗口失败 channel=%s message=%s err=%v", channelID, message.ID, err)
+				}
+			}(data.ChannelID, m)
+		}
 
 		if isHiddenDice && len(channelId) < 30 {
 			go sendHiddenDicePrivateCopy(ctx, channelData, messageData)
@@ -2749,7 +2811,10 @@ func apiMessageCreate(ctx *ChatContext, data *struct {
 		}
 		noticeSource := worldMessageNoticeSourceFromProtocol(channel.WorldID, channelData, messageData, ctx.User.ID, m.SenderMemberName)
 		trace.StageDone(perfprofiler.MessageStageMention, mentionStarted)
-		if whisperUser != nil || channel.PermType == "private" {
+		if isDiscussionChannel {
+			discussionWhisperRecipients := lo.Uniq(append(append([]string{ctx.User.ID, whisperTo}, whisperRecipientIDs...)))
+			go afterChannelDiscussionMessageCreated(ctx, channel.Name, &m, discussionWhisperRecipients, mentionTargets, noticeSource.SpeakerName, buildWorldMessageNoticePreview(noticeSource.Content))
+		} else if whisperUser != nil || channel.PermType == "private" {
 			if !hasMention || mentionStateReady {
 				noticePreview := buildWorldMessageNoticePreview(noticeSource.Content)
 				for _, uid := range noticeTargets {
@@ -2800,6 +2865,7 @@ func apiMessageList(ctx *ChatContext, data *struct {
 
 	// 权限检查
 	channelId := data.ChannelID
+	isDiscussion := false
 	if ctx.IsReadOnly() {
 		if _, err := checkReadOnlyChannelAccess(ctx, channelId); err != nil {
 			return nil, err
@@ -2812,6 +2878,8 @@ func apiMessageList(ctx *ChatContext, data *struct {
 			return nil, fmt.Errorf("频道不存在")
 		} else if service.IsChannelDeletedForAccess(ch) {
 			return nil, fmt.Errorf("频道已被解散")
+		} else {
+			isDiscussion = ch.DiscussionParentID != ""
 		}
 		if !pm.CanWithChannelRole(ctx.User.ID, channelId, pm.PermFuncChannelRead, pm.PermFuncChannelReadAll) {
 			return nil, nil
@@ -2956,7 +3024,7 @@ func apiMessageList(ctx *ChatContext, data *struct {
 		i.Quote = x[0]
 	}, "id, content, created_at, user_id, is_revoked, is_deleted, whisper_to, channel_id, sender_member_name, sender_identity_id, sender_identity_variant_id, sender_identity_name, sender_identity_color, sender_identity_avatar_id, sender_identity_avatar_text_style, sender_identity_is_temporary, sender_theater_presentation, whisper_sender_member_id, whisper_sender_member_name, whisper_sender_user_name, whisper_sender_user_nick, whisper_target_member_id, whisper_target_member_name, whisper_target_user_name, whisper_target_user_nick")
 
-	if !ctx.IsReadOnly() && !hasCursor && data.Type != "time" {
+	if !ctx.IsReadOnly() && !isDiscussion && !hasCursor && data.Type != "time" {
 		_ = model.ChannelReadSet(data.ChannelID, ctx.User.ID)
 	}
 
@@ -3659,6 +3727,9 @@ func apiMessageUpdateVersioned(ctx *ChatContext, data *messageUpdatePayload) (an
 			if err := model.ReplaceWhisperRecipientsTx(tx, msg.ID, pendingRecipientIDs); err != nil {
 				return err
 			}
+			if err := service.ChannelDiscussionSyncSourceAudienceTx(tx, msg.ID); err != nil {
+				return err
+			}
 		}
 		if err := tx.Where("id = ?", msg.ID).Take(&msg).Error; err != nil {
 			return err
@@ -3708,21 +3779,44 @@ func apiMessageUpdateVersioned(ctx *ChatContext, data *messageUpdatePayload) (an
 	}
 
 	_ = model.WebhookEventLogAppendForMessage(data.ChannelID, "message-updated", msg.ID)
+	go notifyChannelDiscussionMessagesChanged(data.ChannelID, msg.ID)
 
 	return &struct {
 		Message *protocol.Message `json:"message"`
 	}{Message: messageData}, nil
 }
 
-func apiMessageReorder(ctx *ChatContext, data *struct {
+type messageReorderRequest = struct {
 	ChannelID       string `json:"channel_id"`
 	MessageID       string `json:"message_id"`
 	BeforeID        string `json:"before_id"`
 	AfterID         string `json:"after_id"`
 	ClientOpID      string `json:"client_op_id"`
 	ExpectedVersion *int64 `json:"expected_version"`
+}
+
+func apiMessageReorder(ctx *ChatContext, data *messageReorderRequest) (any, error) {
+	return messageReorder(ctx, data, nil)
+}
+
+func apiLogMessageReorder(ctx *ChatContext, data *struct {
+	messageReorderRequest
+	LogDraft service.LogMessageReorderDraft `json:"log_draft"`
 }) (any, error) {
-	opHash, replay, replayErr := service.MessageOperationReplay(ctx.User.ID, data.ClientOpID, "message.reorder", data)
+	return messageReorder(ctx, &data.messageReorderRequest, &data.LogDraft)
+}
+
+func messageReorder(ctx *ChatContext, data *messageReorderRequest, logDraft *service.LogMessageReorderDraft) (any, error) {
+	operation := "message.reorder"
+	var payload any = data
+	if logDraft != nil {
+		operation = "message.reorder.log"
+		payload = struct {
+			*messageReorderRequest
+			LogDraft *service.LogMessageReorderDraft `json:"log_draft"`
+		}{data, logDraft}
+	}
+	opHash, replay, replayErr := service.MessageOperationReplay(ctx.User.ID, data.ClientOpID, operation, payload)
 	if replayErr != nil {
 		return nil, replayErr
 	}
@@ -3763,31 +3857,85 @@ func apiMessageReorder(ctx *ChatContext, data *struct {
 		return nil, fmt.Errorf("您没有权限调整该消息的位置")
 	}
 
-	if strings.TrimSpace(data.BeforeID) == "" && strings.TrimSpace(data.AfterID) == "" {
+	if strings.TrimSpace(data.BeforeID) == "" && strings.TrimSpace(data.AfterID) == "" && logDraft == nil {
 		return nil, fmt.Errorf("缺少目标位置参数")
+	}
+	var draftCommit *service.LogMessageReorderCommit
+	var draftVersion int64
+	var historyCheck func(*gorm.DB, []string) (service.LogSection, error)
+	if logDraft != nil {
+		if data.ExpectedVersion == nil {
+			return nil, fmt.Errorf("INVALID_INPUT: 缺少消息版本")
+		}
+		draftCommit, err = service.PrepareLogMessageReorder(ctx.User.ID, data.ChannelID, data.MessageID, *logDraft)
+		if err != nil {
+			return nil, err
+		}
+		draftVersion = draftCommit.DraftVersion()
+		if logDraft.History != nil {
+			historyCheck, err = service.PrepareLogReorderHistory(ctx.User.ID, data.ChannelID, logDraft.ProjectID, logDraft.SectionID)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	reset := false
-	err = db.Transaction(func(tx *gorm.DB) error {
+	var historyResponse map[string]any
+	err = service.RunLogReorderTransaction(db, data.ChannelID, []string{data.MessageID}, historyCheck != nil, func(tx *gorm.DB, allowRebalance bool) error {
+		var history *service.LogReorderHistory
+		if historyCheck != nil {
+			var err error
+			history, err = service.CaptureLogReorderHistory(tx, ctx.User.ID, data.ClientOpID, data.ChannelID, *logDraft, draftCommit,
+				[]string{data.MessageID}, []string{data.BeforeID, data.AfterID}, historyCheck)
+			if err != nil {
+				return err
+			}
+		}
 		if err := model.MessageUpdateTx(tx, msg.ID, data.ExpectedVersion, map[string]any{"updated_at": time.Now()}); err != nil {
 			return err
 		}
-		newOrder, err := resolveMessageDisplayOrderForPlacement(tx, data.ChannelID, messageOrderPlacement{BeforeID: data.BeforeID, AfterID: data.AfterID}, data.MessageID, msg.DisplayOrder, &reset)
-		if err != nil {
-			return err
+		if data.BeforeID != "" || data.AfterID != "" {
+			newOrder, err := resolveMessageDisplayOrderForPlacement(tx, data.ChannelID, messageOrderPlacement{BeforeID: data.BeforeID, AfterID: data.AfterID}, data.MessageID, msg.DisplayOrder, &reset, allowRebalance)
+			if err != nil {
+				return err
+			}
+			if err := model.MessageUpdateTx(tx, msg.ID, nil, map[string]any{"display_order": newOrder}); err != nil {
+				return err
+			}
 		}
-		if err := model.MessageUpdateTx(tx, msg.ID, nil, map[string]any{"display_order": newOrder}); err != nil {
-			return err
+		if draftCommit != nil {
+			if err := draftCommit.Apply(tx); err != nil {
+				return err
+			}
 		}
 		if err := tx.Where("id = ?", msg.ID).Take(&msg).Error; err != nil {
 			return err
 		}
-		return service.RecordMessageOperation(tx, ctx.User.ID, data.ClientOpID, opHash, map[string]any{"message_id": msg.ID, "channel_id": data.ChannelID, "display_order": msg.DisplayOrder, "version": msg.Version, "reset": reset})
+		result := map[string]any{"message_id": msg.ID, "channel_id": data.ChannelID, "display_order": msg.DisplayOrder, "version": msg.Version, "reset": reset}
+		if draftCommit != nil {
+			result["draft_version"] = draftVersion
+		}
+		if history != nil {
+			if err := history.Finish(tx, data.ClientOpID, result); err != nil {
+				return err
+			}
+			historyResponse = result
+		}
+		return history.Record(tx, ctx.User.ID, data.ClientOpID, opHash, result)
 	})
 	if err != nil {
+		if historyCheck != nil {
+			if replay := service.ReplayCommittedMessageOperation(ctx.User.ID, data.ClientOpID, opHash); replay != nil {
+				return replay, nil
+			}
+		}
 		return nil, err
 	}
 	_ = service.SyncBattleReportOrderFromDisplayMessage(data.ChannelID)
+	if draftCommit != nil && draftVersion != logDraft.ExpectedVersion {
+		notifyLogDraftChange(ctx, logDraft.ProjectID, draftVersion)
+	}
 	if reset && msg.IsWhisper {
 		broadcastDisplayOrderReset(ctx, data.ChannelID)
 	}
@@ -3846,16 +3994,21 @@ func apiMessageReorder(ctx *ChatContext, data *struct {
 		ctx.BroadcastEventInChannelForBot(data.ChannelID, ev)
 	}
 
+	if historyResponse != nil {
+		return historyResponse, nil
+	}
 	return &struct {
 		MessageID    string  `json:"message_id"`
 		ChannelID    string  `json:"channel_id"`
 		DisplayOrder float64 `json:"display_order"`
 		Reset        bool    `json:"reset,omitempty"`
+		DraftVersion int64   `json:"draft_version,omitempty"`
 	}{
 		MessageID:    msg.ID,
 		ChannelID:    data.ChannelID,
 		DisplayOrder: msg.DisplayOrder,
 		Reset:        reset,
+		DraftVersion: draftVersion,
 	}, nil
 }
 
@@ -4026,8 +4179,9 @@ type messageRelocateGroup struct {
 }
 
 // normalizeMessageRelocateGroups 把单组参数与 groups 统一成分组列表：
-// 各组消息互不重叠、目标互不相同且不在任何组内；组内顺序在执行时按当前显示顺序确定。
-func normalizeMessageRelocateGroups(messageIDs []string, targetMessageID string, groups []messageRelocateGroup) ([]messageRelocateGroup, []string, error) {
+// 各组消息互不重叠、非空目标互不相同且不在任何组内；空目标仅用于 LOG 元素落点。
+// 组内顺序在执行时按当前显示顺序确定。
+func normalizeMessageRelocateGroups(messageIDs []string, targetMessageID string, groups []messageRelocateGroup, allowAnchorOnly bool) ([]messageRelocateGroup, []string, error) {
 	if len(groups) > 0 {
 		if len(collectMessageIDs(messageIDs)) > 0 || strings.TrimSpace(targetMessageID) != "" {
 			return nil, nil, fmt.Errorf("groups 不能与 message_ids/target_message_id 同时使用")
@@ -4045,13 +4199,15 @@ func normalizeMessageRelocateGroups(messageIDs []string, targetMessageID string,
 			return nil, nil, fmt.Errorf("message_ids 不能为空")
 		}
 		target := strings.TrimSpace(group.TargetMessageID)
-		if target == "" {
+		if target == "" && !allowAnchorOnly {
 			return nil, nil, fmt.Errorf("target_message_id 不能为空")
 		}
-		if _, ok := targets[target]; ok {
-			return nil, nil, fmt.Errorf("多个分组不能使用同一目标消息")
+		if target != "" {
+			if _, ok := targets[target]; ok {
+				return nil, nil, fmt.Errorf("多个分组不能使用同一目标消息")
+			}
+			targets[target] = struct{}{}
 		}
-		targets[target] = struct{}{}
 		for _, id := range groupIDs {
 			if _, ok := seen[id]; ok {
 				return nil, nil, fmt.Errorf("同一消息不能出现在多个分组中")
@@ -4071,15 +4227,18 @@ func normalizeMessageRelocateGroups(messageIDs []string, targetMessageID string,
 
 // apiMessageRelocateBatch 在一个事务中把一组或多组消息移动到各自目标消息之后（placement=after，默认）
 // 或之前（placement=before），每组保持原有相对顺序；任一校验失败则整体不生效。
-func apiMessageRelocateBatch(ctx *ChatContext, data *struct {
-	ChannelID        string                 `json:"channel_id"`
-	MessageIDs       []string               `json:"message_ids"`
-	TargetMessageID  string                 `json:"target_message_id"`
-	Placement        string                 `json:"placement"`
-	Groups           []messageRelocateGroup `json:"groups"`
-	ClientOpID       string                 `json:"client_op_id"`
-	ExpectedVersions map[string]int64       `json:"expected_versions"`
-}) (any, error) {
+type messageRelocateBatchRequest struct {
+	ChannelID        string                          `json:"channel_id"`
+	MessageIDs       []string                        `json:"message_ids"`
+	TargetMessageID  string                          `json:"target_message_id"`
+	Placement        string                          `json:"placement"`
+	Groups           []messageRelocateGroup          `json:"groups"`
+	ClientOpID       string                          `json:"client_op_id"`
+	ExpectedVersions map[string]int64                `json:"expected_versions"`
+	LogDraft         *service.LogMessageReorderDraft `json:"log_draft,omitempty"`
+}
+
+func apiMessageRelocateBatch(ctx *ChatContext, data *messageRelocateBatchRequest) (any, error) {
 	opHash, replay, replayErr := service.MessageOperationReplay(ctx.User.ID, data.ClientOpID, "message.relocate.batch", data)
 	if replayErr != nil {
 		return nil, replayErr
@@ -4091,10 +4250,11 @@ func apiMessageRelocateBatch(ctx *ChatContext, data *struct {
 	if channelID == "" {
 		return nil, fmt.Errorf("channel_id 不能为空")
 	}
-	groups, ids, groupErr := normalizeMessageRelocateGroups(data.MessageIDs, data.TargetMessageID, data.Groups)
-	if groupErr != nil {
-		return nil, groupErr
+	groups, ids, err := normalizeMessageRelocateGroups(data.MessageIDs, data.TargetMessageID, data.Groups, data.LogDraft != nil)
+	if err != nil {
+		return nil, err
 	}
+	anchorOnly := lo.EveryBy(groups, func(group messageRelocateGroup) bool { return group.TargetMessageID == "" })
 	if len(ids) > 200 {
 		return nil, fmt.Errorf("TOO_LARGE: 每次最多移动 200 条消息")
 	}
@@ -4147,9 +4307,35 @@ func apiMessageRelocateBatch(ctx *ChatContext, data *struct {
 		targetID string
 	}
 	targetIDs := lo.Map(groups, func(group messageRelocateGroup, _ int) string { return group.TargetMessageID })
+	var commit *service.LogMessageReorderCommit
+	var historyCheck func(*gorm.DB, []string) (service.LogSection, error)
+	if data.LogDraft != nil {
+		if (len(groups) != 1 && !data.LogDraft.VisualStep) || data.ExpectedVersions == nil || data.ClientOpID == "" {
+			return nil, fmt.Errorf("INVALID_INPUT: 批量元素落点需要消息版本和操作 ID")
+		}
+		commit, err = service.PrepareLogMessagesReorder(ctx.User.ID, channelID, ids, *data.LogDraft)
+		if err != nil {
+			return nil, err
+		}
+		if data.LogDraft.History != nil {
+			historyCheck, err = service.PrepareLogReorderHistory(ctx.User.ID, channelID, data.LogDraft.ProjectID, data.LogDraft.SectionID)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	results := make([]reorderResult, 0, len(ids))
 	reset := false
-	err = db.Transaction(func(tx *gorm.DB) error {
+	var historyResponse map[string]any
+	err = service.RunLogReorderTransaction(db, channelID, ids, historyCheck != nil, func(tx *gorm.DB, allowRebalance bool) error {
+		var history *service.LogReorderHistory
+		if historyCheck != nil {
+			var err error
+			history, err = service.CaptureLogReorderHistory(tx, ctx.User.ID, data.ClientOpID, channelID, *data.LogDraft, commit, ids, targetIDs, historyCheck)
+			if err != nil {
+				return err
+			}
+		}
 		loadMessages := func() ([]model.MessageModel, error) {
 			var messages []model.MessageModel
 			q := tx.Preload("User", func(db *gorm.DB) *gorm.DB {
@@ -4157,6 +4343,9 @@ func apiMessageRelocateBatch(ctx *ChatContext, data *struct {
 			}).Preload("Member", func(db *gorm.DB) *gorm.DB {
 				return db.Select("id, nickname, channel_id, user_id")
 			}).Where("channel_id = ? AND is_deleted = ?", channelID, false)
+			if anchorOnly {
+				q = q.Where("id IN ?", ids)
+			}
 			if err := q.Order("display_order asc").Order("created_at asc").Order("id asc").Find(&messages).Error; err != nil {
 				return nil, err
 			}
@@ -4177,6 +4366,9 @@ func apiMessageRelocateBatch(ctx *ChatContext, data *struct {
 				if gi, ok := groupOf[msg.ID]; ok {
 					selected[gi] = append(selected[gi], msg)
 					count++
+					if groups[gi].TargetMessageID == "" {
+						remaining = append(remaining, msg)
+					}
 				} else {
 					remaining = append(remaining, msg)
 				}
@@ -4197,6 +4389,9 @@ func apiMessageRelocateBatch(ctx *ChatContext, data *struct {
 			}
 			slots := make([]slot, len(groups))
 			for gi, group := range groups {
+				if group.TargetMessageID == "" {
+					continue
+				}
 				targetIndex, ok := remainingIndex[group.TargetMessageID]
 				if !ok {
 					return fmt.Errorf("目标消息已不可用，请重新选择")
@@ -4213,6 +4408,9 @@ func apiMessageRelocateBatch(ctx *ChatContext, data *struct {
 					s.upper, s.hasUpper = remaining[gap+1].DisplayOrder, true
 				}
 				if s.hasLower && s.hasUpper && !hasDisplayOrderSpace(s.lower, s.upper, len(selected[gi])) {
+					if !allowRebalance {
+						return service.ErrLogReorderNeedsRebalance
+					}
 					if err := model.RebalanceChannelDisplayOrderTx(tx, channelID); err != nil {
 						return err
 					}
@@ -4224,6 +4422,12 @@ func apiMessageRelocateBatch(ctx *ChatContext, data *struct {
 
 			updated := make([]reorderResult, 0, len(ids))
 			for gi, group := range groups {
+				if group.TargetMessageID == "" {
+					for _, msg := range selected[gi] {
+						updated = append(updated, reorderResult{message: msg})
+					}
+					continue
+				}
 				s := slots[gi]
 				n := float64(len(selected[gi]) + 1)
 				lower := s.lower
@@ -4280,20 +4484,40 @@ func apiMessageRelocateBatch(ctx *ChatContext, data *struct {
 			return assignErr
 		}
 		record := map[string]any{"message_ids": ids, "target_message_id": targetMessageID}
+		if commit != nil {
+			if err := commit.Apply(tx); err != nil {
+				return err
+			}
+			record["draft_version"] = commit.DraftVersion()
+		}
 		if len(data.Groups) > 0 {
 			record["target_message_ids"] = targetIDs
 		}
 		if placement != "after" {
 			record["placement"] = placement
 		}
-		return service.RecordMessageOperation(tx, ctx.User.ID, data.ClientOpID, opHash, record)
+		if history != nil {
+			if err := history.Finish(tx, data.ClientOpID, record); err != nil {
+				return err
+			}
+			historyResponse = record
+		}
+		return history.Record(tx, ctx.User.ID, data.ClientOpID, opHash, record)
 	})
 	if err != nil {
+		if historyCheck != nil {
+			if replay := service.ReplayCommittedMessageOperation(ctx.User.ID, data.ClientOpID, opHash); replay != nil {
+				return replay, nil
+			}
+		}
 		return nil, err
 	}
 
 	if reset {
 		broadcastDisplayOrderReset(ctx, channelID)
+	}
+	if commit != nil && commit.DraftVersion() != data.LogDraft.ExpectedVersion {
+		notifyLogDraftChange(ctx, data.LogDraft.ProjectID, commit.DraftVersion())
 	}
 	channelData := channel.ToProtocolType()
 	operatorData := ctx.User.ToProtocolType()
@@ -4342,11 +4566,15 @@ func apiMessageRelocateBatch(ctx *ChatContext, data *struct {
 		}
 	}
 
+	if historyResponse != nil {
+		return historyResponse, nil
+	}
 	response := struct {
 		MessageIDs       []string `json:"message_ids"`
 		TargetMessageID  string   `json:"target_message_id"`
 		TargetMessageIDs []string `json:"target_message_ids,omitempty"`
 		Placement        string   `json:"placement,omitempty"`
+		DraftVersion     int64    `json:"draft_version,omitempty"`
 	}{
 		MessageIDs:      ids,
 		TargetMessageID: targetMessageID,
@@ -4354,10 +4582,34 @@ func apiMessageRelocateBatch(ctx *ChatContext, data *struct {
 	if len(data.Groups) > 0 {
 		response.TargetMessageIDs = targetIDs
 	}
+	if commit != nil {
+		response.DraftVersion = commit.DraftVersion()
+	}
 	if placement != "after" {
 		response.Placement = placement
 	}
 	return &response, nil
+}
+
+func apiLogMessageReorderRestore(ctx *ChatContext, data *service.LogReorderRestoreRequest) (any, error) {
+	channel, err := model.ChannelGet(data.ChannelID)
+	if err != nil {
+		return nil, err
+	}
+	result, err := service.RestoreLogMessageReorder(ctx.User.ID, *data, canReorderAllMessages(ctx.User.ID, channel), hasDisplayOrderSpace, displayOrderGap)
+	if err != nil {
+		return nil, err
+	}
+	if committed, ok := result.(map[string]any); ok {
+		if committed["reordered"] == true {
+			broadcastDisplayOrderReset(ctx, data.ChannelID)
+			_ = service.SyncBattleReportOrderFromDisplayMessage(data.ChannelID)
+		}
+		if version, ok := committed["draft_version"].(int64); ok && version != data.ExpectedVersion {
+			notifyLogDraftChange(ctx, data.ProjectID, version)
+		}
+	}
+	return result, nil
 }
 
 func apiMessageEditHistory(ctx *ChatContext, data *struct {
@@ -4458,6 +4710,128 @@ func normalizeIcMode(raw string) string {
 	return "ic"
 }
 
+const (
+	typingDraftIDMaxLength   = 64
+	typingDraftMaxDurationMs = int64(24 * 60 * 60 * 1000)
+)
+
+// normalizeTypingDraftID 只接受短的 URL 安全标识；非法值按旧客户端处理（不关联草稿）。
+func normalizeTypingDraftID(raw string) string {
+	value := strings.TrimSpace(raw)
+	if value == "" || len(value) > typingDraftIDMaxLength {
+		return ""
+	}
+	for _, r := range value {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			continue
+		}
+		return ""
+	}
+	return value
+}
+
+// resolveTypingDraftStartedAt 把客户端声明的草稿时长换算为服务端时间基准的输入起点，
+// 与 message.create 的 typing_duration_ms 使用同一换算方式。同一草稿只换算一次，
+// 避免网络抖动让预览位置来回跳动；未声明时长或时长越界时返回 0（不提供起点）。
+func resolveTypingDraftStartedAt(prevDraftID string, prevStartedAt int64, draftID string, elapsedMs *int64, nowMs int64) int64 {
+	if elapsedMs == nil || *elapsedMs < 0 || *elapsedMs > typingDraftMaxDurationMs {
+		return 0
+	}
+	if draftID != "" && draftID == prevDraftID && prevStartedAt > 0 {
+		return prevStartedAt
+	}
+	startedAt := nowMs - *elapsedMs
+	if startedAt <= 0 {
+		return 1
+	}
+	return startedAt
+}
+
+const (
+	typingPlacementModeAuto       = "auto"
+	typingPlacementModeBefore     = "before"
+	typingPlacementModeAfter      = "after"
+	typingPlacementMessageIDLimit = 128
+)
+
+type typingPlacementRequest struct {
+	Mode      string `json:"mode"`
+	MessageID string `json:"message_id"`
+}
+
+// typingPlacementState 是校验后的草稿落位。Mode 为空表示旧客户端未提供字段（不广播 placement）；
+// anchor 仅在 before/after 时存在，用于按接收者判断锚点可见性。
+type typingPlacementState struct {
+	Mode      string
+	MessageID string
+	anchor    *model.MessageModel
+}
+
+// resolveTypingPlacement 校验草稿落位的结构、锚点所属频道与发送者的访问权限。
+// 结构非法或锚点不可用时降级为明确的 auto，避免接收端残留旧的手动位置。
+func resolveTypingPlacement(userID, channelID string, raw *typingPlacementRequest) typingPlacementState {
+	if raw == nil {
+		return typingPlacementState{}
+	}
+	mode := strings.ToLower(strings.TrimSpace(raw.Mode))
+	messageID := strings.TrimSpace(raw.MessageID)
+	if mode != typingPlacementModeBefore && mode != typingPlacementModeAfter {
+		return typingPlacementState{Mode: typingPlacementModeAuto}
+	}
+	if messageID == "" || len(messageID) > typingPlacementMessageIDLimit {
+		return typingPlacementState{Mode: typingPlacementModeAuto}
+	}
+	var anchor model.MessageModel
+	err := model.GetDB().
+		Select("id, channel_id, user_id, is_whisper, whisper_to, is_deleted").
+		Where("id = ? AND channel_id = ? AND is_deleted = ?", messageID, channelID, false).
+		Limit(1).
+		Find(&anchor).Error
+	if err != nil || anchor.ID == "" || !canUserAccessWhisperMessage(userID, channelID, &anchor) {
+		return typingPlacementState{Mode: typingPlacementModeAuto}
+	}
+	return typingPlacementState{Mode: mode, MessageID: anchor.ID, anchor: &anchor}
+}
+
+func (p typingPlacementState) toProtocol() *protocol.TypingPlacement {
+	if p.Mode == "" {
+		return nil
+	}
+	return &protocol.TypingPlacement{Mode: p.Mode, MessageID: p.MessageID}
+}
+
+// visibilityFilter 返回判断接收者能否看到锚点的函数；锚点公开（或无锚点）时返回 nil。
+func (p typingPlacementState) visibilityFilter(channelID string) func(userID string) bool {
+	if p.anchor == nil || !p.anchor.IsWhisper {
+		return nil
+	}
+	allowed := map[string]bool{}
+	for _, id := range append(model.GetWhisperRecipientIDs(p.anchor.ID), p.anchor.UserID, p.anchor.WhisperTo) {
+		if id = strings.TrimSpace(id); id != "" {
+			allowed[id] = true
+		}
+	}
+	return func(userID string) bool {
+		if visible, ok := allowed[userID]; ok {
+			return visible
+		}
+		visible := canUserReadAllWhispersInChannel(userID, channelID)
+		allowed[userID] = visible
+		return visible
+	}
+}
+
+// withoutTypingPlacement 复制事件并去掉锚点，看不到锚点的接收者按旧协议降级展示。
+func withoutTypingPlacement(event *protocol.Event) *protocol.Event {
+	hidden := *event
+	if event.Typing != nil {
+		typing := *event.Typing
+		typing.Placement = nil
+		hidden.Typing = &typing
+	}
+	return &hidden
+}
+
 func apiMessageTyping(ctx *ChatContext, data *struct {
 	ChannelID         string   `json:"channel_id"`
 	State             string   `json:"state"`
@@ -4471,6 +4845,10 @@ func apiMessageTyping(ctx *ChatContext, data *struct {
 	ICModeSnake       string   `json:"ic_mode"`
 	ICModeCamel       string   `json:"icMode"`
 	OrderKey          *float64 `json:"order_key"`
+	DraftID           string   `json:"draft_id"`
+	DraftElapsedMs    *int64   `json:"draft_elapsed_ms"`
+	// Placement 由新客户端在每次输入更新时携带；缺失按旧客户端处理，不沿用连接上的旧位置。
+	Placement *typingPlacementRequest `json:"placement"`
 }) (any, error) {
 	channelId := data.ChannelID
 	var privateOtherUser string
@@ -4519,7 +4897,17 @@ func apiMessageTyping(ctx *ChatContext, data *struct {
 	if data.OrderKey != nil && *data.OrderKey > 0 {
 		broadcastOrderKey = *data.OrderKey
 	}
+	draftID := normalizeTypingDraftID(data.DraftID)
+	var placement typingPlacementState
 	if isActive {
+		placement = resolveTypingPlacement(ctx.User.ID, channelId, data.Placement)
+		draftStartedAt := resolveTypingDraftStartedAt(
+			ctx.ConnInfo.TypingDraftID,
+			ctx.ConnInfo.TypingStartedAt,
+			draftID,
+			data.DraftElapsedMs,
+			now,
+		)
 		if ctx.ConnInfo.TypingEnabled &&
 			ctx.ConnInfo.TypingState == state &&
 			now-ctx.ConnInfo.TypingUpdatedAt < typingThrottleGap &&
@@ -4528,6 +4916,10 @@ func apiMessageTyping(ctx *ChatContext, data *struct {
 			ctx.ConnInfo.TypingIcMode == typingTone &&
 			ctx.ConnInfo.TypingIdentityID == data.IdentityID &&
 			ctx.ConnInfo.TypingIdentityVariantID == data.IdentityVariantID &&
+			ctx.ConnInfo.TypingDraftID == draftID &&
+			ctx.ConnInfo.TypingStartedAt == draftStartedAt &&
+			ctx.ConnInfo.TypingPlacementMode == placement.Mode &&
+			ctx.ConnInfo.TypingPlacementMessageID == placement.MessageID &&
 			(broadcastOrderKey == 0 || ctx.ConnInfo.TypingOrderKey == broadcastOrderKey) {
 			return &struct {
 				Success bool `json:"success"`
@@ -4541,10 +4933,18 @@ func apiMessageTyping(ctx *ChatContext, data *struct {
 		ctx.ConnInfo.TypingIcMode = typingTone
 		ctx.ConnInfo.TypingIdentityID = data.IdentityID
 		ctx.ConnInfo.TypingIdentityVariantID = data.IdentityVariantID
+		ctx.ConnInfo.TypingDraftID = draftID
+		ctx.ConnInfo.TypingStartedAt = draftStartedAt
+		ctx.ConnInfo.TypingPlacementMode = placement.Mode
+		ctx.ConnInfo.TypingPlacementMessageID = placement.MessageID
 		if broadcastOrderKey > 0 {
 			ctx.ConnInfo.TypingOrderKey = broadcastOrderKey
 		}
 	} else {
+		// 停止事件携带被结束的草稿，接收端据此忽略迟到的旧草稿，不误删新草稿。
+		if draftID == "" {
+			draftID = ctx.ConnInfo.TypingDraftID
+		}
 		ctx.ConnInfo.TypingEnabled = false
 		ctx.ConnInfo.TypingState = protocol.TypingStateSilent
 		ctx.ConnInfo.TypingContent = ""
@@ -4554,6 +4954,10 @@ func apiMessageTyping(ctx *ChatContext, data *struct {
 		ctx.ConnInfo.TypingIdentityID = ""
 		ctx.ConnInfo.TypingIdentityVariantID = ""
 		ctx.ConnInfo.TypingOrderKey = 0
+		ctx.ConnInfo.TypingDraftID = ""
+		ctx.ConnInfo.TypingStartedAt = 0
+		ctx.ConnInfo.TypingPlacementMode = ""
+		ctx.ConnInfo.TypingPlacementMessageID = ""
 	}
 
 	channel, _ := model.ChannelGet(channelId)
@@ -4610,6 +5014,11 @@ func apiMessageTyping(ctx *ChatContext, data *struct {
 	if broadcastOrderKey > 0 {
 		event.Typing.OrderKey = broadcastOrderKey
 	}
+	event.Typing.DraftID = draftID
+	if isActive && ctx.ConnInfo.TypingStartedAt > 0 {
+		event.Typing.StartedAt = ctx.ConnInfo.TypingStartedAt
+	}
+	event.Typing.Placement = placement.toProtocol()
 	if data.IdentityID != "" {
 		identity, _ := model.ChannelIdentityGetByID(data.IdentityID)
 		if identity != nil && identity.ChannelID == channelId && identity.UserID == ctx.User.ID {
@@ -4630,9 +5039,22 @@ func apiMessageTyping(ctx *ChatContext, data *struct {
 		}
 	}
 
+	// 沿用公开/悄悄话广播规则；看不到悄悄话锚点的接收者收不到锚点 ID，按旧协议降级展示。
+	canSeeAnchor := placement.visibilityFilter(channelId)
 	if whisperUser != nil {
 		event.Typing.TargetUserID = whisperUser.ID
+		if canSeeAnchor != nil && !canSeeAnchor(whisperUser.ID) {
+			event = withoutTypingPlacement(event)
+		}
 		ctx.BroadcastEventInChannelToUsers(channelId, []string{whisperUser.ID}, event)
+	} else if canSeeAnchor != nil {
+		hidden := withoutTypingPlacement(event)
+		ctx.broadcastEventInChannelExcept(channelId, []string{ctx.User.ID}, event, func(userID string) *protocol.Event {
+			if canSeeAnchor(userID) {
+				return event
+			}
+			return hidden
+		})
 	} else {
 		ctx.BroadcastEventInChannelExcept(channelId, []string{ctx.User.ID}, event)
 	}

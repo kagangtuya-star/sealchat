@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"gorm.io/gorm"
 	"sealchat/model"
@@ -53,7 +54,7 @@ func MessageOperationReplay(actor, clientOp, kind string, input any) (string, js
 	if row.PayloadHash != hash {
 		return "", nil, logError("VERSION_CONFLICT", "操作标识已用于其他请求")
 	}
-	return hash, json.RawMessage(row.ResultJSON), nil
+	return hash, publicMessageOperationResult(row.ResultJSON), nil
 }
 func RecordMessageOperation(tx *gorm.DB, actor, clientOp, hash string, result any) error {
 	if clientOp == "" {
@@ -90,5 +91,18 @@ func ReplayCommittedMessageOperation(actor, clientOp, hash string) json.RawMessa
 	if model.GetDB().Where("actor_id = ? AND client_op_id = ? AND payload_hash = ?", actor, clientOp, hash).Take(&row).Error != nil {
 		return nil
 	}
-	return json.RawMessage(row.ResultJSON)
+	return publicMessageOperationResult(row.ResultJSON)
+}
+
+func publicMessageOperationResult(raw string) json.RawMessage {
+	if !strings.Contains(raw, `"`+logReorderHistoryPrivateKey+`"`) {
+		return json.RawMessage(raw)
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &fields) == nil && fields[logReorderHistoryPrivateKey] != nil {
+		delete(fields, logReorderHistoryPrivateKey)
+		public, _ := json.Marshal(fields)
+		return public
+	}
+	return json.RawMessage(raw)
 }

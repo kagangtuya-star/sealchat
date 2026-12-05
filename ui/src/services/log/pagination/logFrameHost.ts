@@ -6,6 +6,7 @@ import baseCss from './logFrame.css?raw';
 import type { LogPageSettings } from '@/types/log';
 import type { LogImageResize } from '../logImageLayout';
 import { LogFrameChannel } from './logFrameChannel';
+import { logHistoryShortcut, type LogHistoryAction } from './logHistoryShortcut';
 
 export interface FrameBlock {
   id: string;
@@ -19,6 +20,7 @@ export interface FrameBlock {
 }
 
 export interface FrameDocument {
+  sectionComplete?: boolean;
   page: LogPageSettings;
   css: string;
   rootVars: Record<string, string>;
@@ -45,13 +47,14 @@ export interface FrameLayoutResult {
 
 export type FrameEvent =
   | ({ type: 'imageResize' } & LogImageResize)
-  | { type: 'select'; nodeId: string | null; kind?: string; shift?: boolean; additive?: boolean }
+  | { type: 'select'; nodeId: string | null; kind?: string; side?: 'before' | 'after'; shift?: boolean; additive?: boolean }
   | { type: 'open'; nodeId: string; kind?: string }
   | { type: 'dragStart' }
   | { type: 'drop'; nodeId: string; targetId: string; side: 'before' | 'after' }
-  | { type: 'action'; nodeId: string; action: 'edit' | 'insert-before' | 'insert-after' }
+  | { type: 'action'; nodeId: string; action: 'edit' | 'insert-before' | 'insert-after' | 'jump-source' }
   | { type: 'anchor'; anchor: FrameAnchor | null; nearEnd?: boolean }
   | { type: 'key'; key: string }
+  | { type: 'historyAction'; action: LogHistoryAction }
   /** 设计态在原消息上打开右键菜单；x/y 为 iframe 视口坐标。 */
   | { type: 'context'; nodeId: string; x: number; y: number }
   | { type: 'progress'; revision: number; done: number; total: number }
@@ -100,6 +103,8 @@ export interface FrameProofView {
 
 export interface FrameAsset { token: string; data: ArrayBuffer | null; mime: string }
 export interface FrameRelocation { sourceMessageIds: string[] }
+/** 协作标记：其他设计者在某个节点上的光标或编辑锁（设计态提示层）。 */
+export interface FrameCollabMark { nodeId: string; label: string; color: string; editing: boolean }
 export interface FramePrintRange { fromPage: number; toPage: number }
 
 export interface LayoutRequest {
@@ -108,6 +113,7 @@ export interface LayoutRequest {
   spread: boolean;
   design: boolean;
   canResizeImages: boolean;
+  canMoveElements?: boolean;
   selection: string[];
   relocation?: FrameRelocation | null;
   /** 多选模式：隐藏单条快捷操作与图片手柄，点击只切换选择。 */
@@ -138,7 +144,8 @@ const buildSrcdoc = (token: string, nonce: string) => {
     "form-action 'none'",
     "base-uri 'none'",
   ].join('; ');
-  const script = runtimeSource.replace("'__LOG_FRAME_TOKEN__'", JSON.stringify(token));
+  const script = `const logHistoryShortcut = ${logHistoryShortcut.toString()};\n`
+    + runtimeSource.replace("'__LOG_FRAME_TOKEN__'", JSON.stringify(token));
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">`
     + `<meta http-equiv="Content-Security-Policy" content="${csp}">`
     + `<meta name="referrer" content="no-referrer">`

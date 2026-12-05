@@ -9,8 +9,28 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"sealchat/pm"
+	"sealchat/protocol"
 	"sealchat/service"
 )
+
+// Other sessions of the same user also need the invalidation. Only the
+// originating connection adopts the commit directly from its command reply.
+func notifyLogDraftChange(ctx *ChatContext, projectID string, version int64) {
+	if ctx.UserId2ConnInfo == nil {
+		return
+	}
+	event := fiber.Map{"op": protocol.OpEvent, "type": "log-project-draft-changed", "projectId": projectID, "draftVersion": version}
+	for _, userID := range service.LogDraftChangeRecipients(projectID, ctx.UserId2ConnInfo.Exists) {
+		if conns, _ := ctx.UserId2ConnInfo.Load(userID); conns != nil {
+			conns.Range(func(conn *WsSyncConn, info *ConnInfo) bool {
+				if conn != ctx.Conn && info != nil && !info.IsObserver && !info.IsGuest && info.User != nil && !info.User.IsBot {
+					writeConnJSONAndPrune(conns, conn, event)
+				}
+				return true
+			})
+		}
+	}
+}
 
 func bindLogProjectRoutes(auth fiber.Router) {
 	bindLogStyleRoutes(auth)
@@ -29,6 +49,11 @@ func bindLogProjectRoutes(auth fiber.Router) {
 	auth.Get("/log/projects/:id/assets/:assetId", logAuthentication, logProjectAssetGet)
 	auth.Get("/log/projects/:id/sections/:sectionId/message-context/:messageId", logAuthentication, logMessagesGet)
 	auth.Put("/log/projects/:id/sections/:sectionId/exclusions", logAuthentication, logExclusionsPut)
+	auth.Get("/log/projects/:id/bookmarks", logAuthentication, logBookmarksGet)
+	auth.Get("/log/projects/:id/bookmarks/:bookmarkId", logAuthentication, logBookmarkGet)
+	auth.Post("/log/projects/:id/bookmarks", logAuthentication, logBookmarkCreate)
+	auth.Patch("/log/projects/:id/bookmarks/:bookmarkId", logAuthentication, logBookmarkPatch)
+	auth.Delete("/log/projects/:id/bookmarks/:bookmarkId", logAuthentication, logBookmarkDelete)
 }
 
 func logBodyAssetGet(c *fiber.Ctx) error {
@@ -89,8 +114,12 @@ func logResponse(c *fiber.Ctx, data any, err error) error {
 }
 
 func logDecodeBody(c *fiber.Ctx, target any) error {
-	if len(c.Body()) > 2<<20 {
-		return &service.LogError{Code: "TOO_LARGE", Message: "请求超过 2MB"}
+	return logDecodeBodyLimit(c, target, 2<<20)
+}
+
+func logDecodeBodyLimit(c *fiber.Ctx, target any, limit int) error {
+	if len(c.Body()) > limit {
+		return &service.LogError{Code: "TOO_LARGE", Message: "请求超过 " + strconv.Itoa(limit>>20) + "MB"}
 	}
 	d := json.NewDecoder(bytes.NewReader(c.Body()))
 	d.DisallowUnknownFields()
@@ -143,6 +172,9 @@ func logDraftPut(c *fiber.Ctx) error {
 		return logResponse(c, nil, err)
 	}
 	data, err := service.SaveLogDraft(c.Params("id"), u.ID, input)
+	if err == nil {
+		notifyLogDraftViewers(c.Params("id"), data.DraftVersion, "draft")
+	}
 	return logResponse(c, data, err)
 }
 func logExclusionsPut(c *fiber.Ctx) error {
@@ -151,11 +183,86 @@ func logExclusionsPut(c *fiber.Ctx) error {
 		return logResponse(c, nil, &service.LogError{Code: "UNAUTHENTICATED", Message: "请先登录"})
 	}
 	var input service.LogExclusionUpdate
+	// Conditional undo contains both old and new placements; it can exceed the
+	// draft's 2MB cap. Keep the larger allowance local to this bounded operation.
+	if err := logDecodeBodyLimit(c, &input, 8<<20); err != nil {
+		return logResponse(c, nil, err)
+	}
+	result, err := service.UpdateLogExclusionsWithPlacements(c.Params("id"), c.Params("sectionId"), u.ID, input)
+	if err == nil {
+		reason := "exclusions"
+		if len(result.ChangedMessageIDs) == 0 && len(result.Placements) == 0 {
+			reason = "draft"
+		}
+		notifyLogDraftViewers(c.Params("id"), result.DraftVersion, reason)
+	}
+	return logResponse(c, result, err)
+}
+
+func logBookmarksGet(c *fiber.Ctx) error {
+	u := getCurUser(c)
+	if u == nil {
+		return logResponse(c, nil, &service.LogError{Code: "UNAUTHENTICATED", Message: "请先登录"})
+	}
+	items, err := service.ListLogBookmarks(c.Params("id"), u.ID)
+	return logResponse(c, fiber.Map{"items": items}, err)
+}
+
+func logBookmarkCreate(c *fiber.Ctx) error {
+	u := getCurUser(c)
+	if u == nil {
+		return logResponse(c, nil, &service.LogError{Code: "UNAUTHENTICATED", Message: "请先登录"})
+	}
+	var input service.LogBookmarkCreate
 	if err := logDecodeBody(c, &input); err != nil {
 		return logResponse(c, nil, err)
 	}
-	version, err := service.UpdateLogExclusions(c.Params("id"), c.Params("sectionId"), u.ID, input)
-	return logResponse(c, fiber.Map{"draftVersion": version}, err)
+	item, err := service.CreateLogBookmark(c.Params("id"), u.ID, input)
+	if err == nil {
+		notifyLogBookmarkViewers(c.Params("id"), item)
+	}
+	return logResponse(c, item, err)
+}
+
+func logBookmarkGet(c *fiber.Ctx) error {
+	u := getCurUser(c)
+	if u == nil {
+		return logResponse(c, nil, &service.LogError{Code: "UNAUTHENTICATED", Message: "请先登录"})
+	}
+	item, err := service.GetLogBookmark(c.Params("id"), u.ID, c.Params("bookmarkId"))
+	return logResponse(c, item, err)
+}
+
+func logBookmarkPatch(c *fiber.Ctx) error {
+	u := getCurUser(c)
+	if u == nil {
+		return logResponse(c, nil, &service.LogError{Code: "UNAUTHENTICATED", Message: "请先登录"})
+	}
+	var input service.LogBookmarkUpdate
+	if err := logDecodeBody(c, &input); err != nil {
+		return logResponse(c, nil, err)
+	}
+	item, err := service.UpdateLogBookmark(c.Params("id"), u.ID, c.Params("bookmarkId"), input)
+	if err == nil {
+		notifyLogBookmarkViewers(c.Params("id"), item)
+	}
+	return logResponse(c, item, err)
+}
+
+func logBookmarkDelete(c *fiber.Ctx) error {
+	u := getCurUser(c)
+	if u == nil {
+		return logResponse(c, nil, &service.LogError{Code: "UNAUTHENTICATED", Message: "请先登录"})
+	}
+	item, err := service.GetLogBookmark(c.Params("id"), u.ID, c.Params("bookmarkId"))
+	if err != nil {
+		return logResponse(c, nil, err)
+	}
+	err = service.DeleteLogBookmark(c.Params("id"), u.ID, c.Params("bookmarkId"))
+	if err == nil {
+		notifyLogBookmarkViewers(c.Params("id"), item)
+	}
+	return logResponse(c, fiber.Map{"success": err == nil}, err)
 }
 func logMessagesGet(c *fiber.Ctx) error {
 	u := getCurUser(c)

@@ -147,6 +147,7 @@ audio:
 # 导出配置
 export:
   storageDir: ./data/exports
+  retentionDays: 30 # 本地消息/LOG 导出结果保留天数，<= 0 关闭自动清理
   downloadBandwidthKBps: 0
   downloadBurstKB: 0
   htmlPageSizeDefault: 100

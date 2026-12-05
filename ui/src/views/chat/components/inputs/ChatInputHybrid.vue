@@ -3,7 +3,9 @@ import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import type { MentionOption } from 'naive-ui';
 import { matchText } from '@/utils/pinyinMatch';
 import { useChatStore } from '@/stores/chat';
+import { useDisplayStore } from '@/stores/display';
 import { isBotCommandLikeContent } from '@/utils/botCommand';
+import { normalizePdfPasteText } from '@/utils/pdfCopyNormalizer';
 import {
   buildHybridCaretAnchorHtml,
   findImageMarkerAtPosition,
@@ -59,6 +61,7 @@ const emit = defineEmits<{
 }>();
 
 const chat = useChatStore();
+const display = useDisplayStore();
 
 const editorRef = ref<HTMLDivElement | null>(null);
 const wrapperRef = ref<HTMLDivElement | null>(null);
@@ -1282,6 +1285,7 @@ const handleMentionSearchKeydown = (event: KeyboardEvent) => {
 
 // Mention 面板键盘导航
 const handleMentionKeydown = (event: KeyboardEvent): boolean => {
+  if (event.isComposing || isComposing.value || event.keyCode === 229) return false;
   if (!mentionVisible.value) {
     return false;
   }
@@ -1445,7 +1449,21 @@ const handlePaste = (event: ClipboardEvent) => {
   if (plainText) {
     event.preventDefault();
     pendingInputContext = null;
-    insertPlainTextAtCursor(plainText);
+    const { start, end } = getSelectionRange();
+    // 先清理粘贴文本，再进入输入历史、实时预览与发送时的二次处理。
+    const text = display.settings.pdfPasteOptimizationEnabled
+      ? normalizePdfPasteText(plainText, {
+        before: props.modelValue.slice(0, start),
+        after: props.modelValue.slice(end),
+        isCommandLike: content => isBotCommandLikeContent(content, chat.curChannel?.botCommandPrefixes),
+        shortcutTriggers: [
+          display.settings.identityQuickSwitchTrigger || '/',
+          display.settings.identityVariantQuickSwitchTrigger || '=',
+        ],
+      })
+      : plainText;
+    if (!text) return;
+    insertPlainTextAtCursor(text);
     handleInput();
   }
 };
@@ -1536,7 +1554,7 @@ const handleKeydown = (event: KeyboardEvent) => {
     return;
   }
 
-  const composing = event.isComposing || isComposing.value;
+  const composing = event.isComposing || isComposing.value || event.keyCode === 229;
   const bareEnter = !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
   if (!composing && event.key === 'Enter' && bareEnter && props.sendShortcut === 'ctrlEnter') {
     emit('keydown', event);

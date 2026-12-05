@@ -26,17 +26,28 @@ const page = (start, nextCursor, sourceVersion = 1) => ({
   nextCursor, sourceVersion,
 });
 
-function setup(t) {
+function setup(t, withRange = false) {
   const requests = [];
+  const ranges = [];
   const cleanup = [];
+  const events = new Map(), browserEvents = new Map();
+  const browser = {
+    visibilityState: 'visible',
+    addEventListener: (name, fn) => browserEvents.set(name, fn),
+    removeEventListener: (name, fn) => { if (browserEvents.get(name) === fn) browserEvents.delete(name); },
+  };
+  browser.defaultView = browser;
   const module = { exports: {} };
   const scope = vue.effectScope();
   evaluate(read('views/log/composables/useLogMessageWindow.ts'), {
     module, exports: module.exports, AbortController, setTimeout, clearTimeout,
-    document: { addEventListener() {}, removeEventListener() {} },
+    document: browser, window: browser,
     require: name => {
       if (name === 'vue') return { ...vue, onBeforeUnmount: fn => cleanup.push(fn) };
-      if (name === '@/stores/chat') return { chatEvent: { on() {}, off() {} } };
+      if (name === '@/stores/chat') return { chatEvent: {
+        on: (name, fn) => events.set(name, fn),
+        off: (name, fn) => { if (events.get(name) === fn) events.delete(name); },
+      } };
       if (name === '@/services/log/logApi') return {
         LogDomainError, isLogError: (err, code) => err instanceof LogDomainError && err.code === code,
         describeLogError: err => err.message,
@@ -49,10 +60,144 @@ function setup(t) {
   });
   const projectId = vue.ref('p1');
   const section = vue.ref({ id: 's1', source: { channelId: 'c1' } });
-  const win = scope.run(() => module.exports.useLogMessageWindow(projectId, section));
+  const win = scope.run(() => module.exports.useLogMessageWindow(projectId, section, withRange ? {
+    checkRange: (...args) => { const pending = deferred(); ranges.push({ args, ...pending }); return pending.promise; },
+  } : undefined));
   t.after(() => { cleanup.forEach(fn => fn()); scope.stop(); });
-  return { requests, projectId, section, win };
+  return { requests, ranges, projectId, section, win, events, browserEvents, browser, cleanup };
 }
+
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+test('LOG 专用通知合并刷新当前窗口，其他工程或频道不触发，保留多页窗口', async t => {
+  const { requests, win, events } = setup(t);
+  requests[0].resolve(page(0, 'c100')); await flush();
+  const more = win.loadMore(); requests[1].resolve(page(100, null)); await more;
+  const notify = events.get('log-project-source-changed');
+  notify({ projectId: 'other', channelId: 'c1' });
+  notify({ projectId: 'p1', channelId: 'other' });
+  await pause(180);
+  assert.equal(requests.length, 2);
+  for (let i = 0; i < 8; i++) notify({ projectId: 'p1', channelId: 'c1' });
+  assert.equal(win.staleHint.value, true);
+  assert.equal(win.items.value.length, 200);
+  await pause(180);
+  assert.equal(requests.length, 3);
+  requests[2].resolve(page(1000, 'new100', 2)); await flush();
+  assert.equal(win.items.value.length, 200, '完整重建前保留原预览');
+  assert.equal(requests[3].args[2], 'new100');
+  requests[3].resolve(page(1100, null, 2)); await flush();
+  assert.equal(win.items.value.length, 200);
+  assert.equal(win.items.value[0].message.id, 'm1000');
+  assert.equal(win.sourceVersion.value, 2);
+  assert.equal(win.staleHint.value, false);
+});
+
+test('加载期间收到失效通知，在加载完成后补刷，不能被迟到快照吞掉', async t => {
+  const { requests, events, win } = setup(t);
+  events.get('log-project-source-changed')({ projectId: 'p1', channelId: 'c1' });
+  requests[0].resolve(page(0, null, 1)); await flush();
+  await pause(180);
+  assert.equal(requests.length, 2);
+  requests[1].resolve(page(500, null, 2)); await flush();
+  assert.equal(win.sourceVersion.value, 2);
+});
+
+test('focus 与可见性恢复合并检查，探测去重，版本变化后自动刷新', async t => {
+  const { requests, browserEvents, win } = setup(t);
+  requests[0].resolve(page(0, null)); await flush();
+  browserEvents.get('focus')(); browserEvents.get('visibilitychange')();
+  await pause(130);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].args[3], 1);
+  const first = win.probe(), second = win.probe();
+  assert.equal(first, second);
+  requests[1].resolve(page(0, null, 2)); await flush();
+  assert.equal(requests.length, 3);
+  requests[2].resolve(page(500, null, 2)); await first;
+  assert.equal(win.items.value[0].message.id, 'm500');
+});
+
+test('范围外新增消息通过范围检查提示，保留固定截止时间且隔离旧章节响应', async t => {
+  const { requests, ranges, events, section, win } = setup(t, true);
+  section.value.source.toTime = '2026-11-20T00:00:00Z'; await vue.nextTick();
+  requests.at(-1).resolve(page(0, null)); await flush();
+  const currentRange = ranges.at(-1);
+  currentRange.resolve({ count: 0, latestTime: null, draftVersion: 1 }); await flush();
+  const toTime = section.value.source.toTime;
+  events.get('message-created')({ channel: { id: 'c1' }, message: { createdAt: Date.parse('2026-11-29T00:00:00Z') } });
+  ranges.at(-1).resolve({ count: 1, latestTime: '2026-11-29T00:00:00Z', draftVersion: 1 }); await flush();
+  assert.equal(win.outsideRange.value.count, 1);
+  assert.equal(section.value.source.toTime, toTime);
+  const probing = win.probe(); requests.at(-1).resolve(page(0, null)); await flush();
+  const staleRange = ranges.at(-1);
+  section.value = { id: 's2', source: { channelId: 'c2' } }; await vue.nextTick();
+  staleRange.resolve({ count: 99, latestTime: '2026-12-01T00:00:00Z', draftVersion: 1 }); await probing;
+  assert.equal(win.outsideRange.value, null);
+  requests.at(-1).resolve(page(500, null)); await flush();
+  ranges.at(-1).resolve({ count: 0, latestTime: null, draftVersion: 1 }); await flush();
+  assert.equal(win.outsideRange.value.count, 0);
+});
+
+test('卸载清理通知、窗口监听及延迟探测，迟到响应不再刷新', async t => {
+  const { requests, events, browserEvents, cleanup, win } = setup(t);
+  requests[0].resolve(page(0, null)); await flush();
+  const pending = win.probe();
+  browserEvents.get('focus')();
+  cleanup.forEach(fn => fn());
+  assert.equal(events.size, 0);
+  assert.equal(browserEvents.size, 0);
+  requests[1].resolve(page(0, null, 2)); await pending;
+  await pause(180);
+  assert.equal(requests.length, 2);
+  assert.equal(win.sourceVersion.value, 1);
+});
+
+function workbenchVariables(names, context) {
+  const source = read('views/log/components/LogWorkbench.vue').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1];
+  const ast = ts.createSourceFile('workbench.ts', source, ts.ScriptTarget.Latest, true);
+  const statements = ast.statements.filter(node => ts.isVariableStatement(node)
+    && node.declarationList.declarations.some(decl => names.includes(decl.name.getText(ast))));
+  evaluate(`${statements.map(node => node.getText(ast)).join('\n')}\nglobalThis.actual = { ${names.join(', ')} };`, context);
+  return context.actual;
+}
+
+test('协作气泡只列正在编辑者，按用户去重，释放编辑状态后消失', () => {
+  const others = vue.ref([
+    { userId: 'a', editingMessageId: '' }, { userId: 'a', editingMessageId: 'm1' },
+    { userId: 'a', editingMessageId: 'm2' }, { userId: 'b', editingMessageId: 'm3' },
+  ]);
+  const { editingPeers } = workbenchVariables(['editingPeers'], { computed: vue.computed, collab: { others } });
+  assert.deepEqual(Array.from(editingPeers.value, p => p.userId), ['a', 'b']);
+  others.value = others.value.map(p => ({ ...p, editingMessageId: '' }));
+  assert.equal(editingPeers.value.length, 0);
+  const template = read('views/log/components/LogWorkbench.vue');
+  assert.match(template, /!previewPublish && editingPeers.length/);
+  assert.match(template, /@click="followPresence\(p\)"/);
+});
+
+test('延长范围必须显式点击，权限或来源快照过期时禁止写入，保留其他草稿字段', () => {
+  const currentSection = vue.ref({ id: 's1', source: { channelId: 'c1', toTime: '2026-11-20T00:00:00Z' } });
+  const querySection = vue.ref(JSON.parse(JSON.stringify(currentSection.value)));
+  const draft = { sections: [currentSection.value], title: '尚未保存的标题' };
+  let writes = 0;
+  const context = { computed: vue.computed, caps: vue.ref({ manageSources: true }), currentSection, querySection,
+    draftCtl: { paused: vue.ref(false), status: vue.ref('dirty'), draftVersion: vue.ref(2), update: fn => { writes++; fn(draft); } },
+    win: { outsideRange: vue.ref({ count: 1, latestTime: '2026-11-29T00:00:00Z', draftVersion: 1 }) } };
+  const { canExtendSourceRange, extendSourceRange } = workbenchVariables(['canExtendSourceRange', 'extendSourceRange'], context);
+  assert.equal(writes, 0);
+  currentSection.value.source.channelId = 'changed';
+  extendSourceRange(); assert.equal(writes, 0, '来源尚未保存时不能写入');
+  currentSection.value.source.channelId = 'c1';
+  context.caps.value.manageSources = false;
+  extendSourceRange(); assert.equal(writes, 0, '无权限不能写入');
+  context.caps.value.manageSources = true;
+  assert.equal(canExtendSourceRange.value, true);
+  extendSourceRange(); assert.equal(writes, 1);
+  assert.equal(draft.sections[0].source.toTime, '2026-11-29T00:00:00Z');
+  assert.equal(draft.title, '尚未保存的标题');
+  assert.equal(canExtendSourceRange.value, false, '来源修改后等待保存再允许操作');
+});
 
 test('首屏与每次显式追加只请求 100 条，100 → 200 → 300，最后一页才 complete', async t => {
   const { requests, win } = setup(t);
@@ -171,7 +316,7 @@ for (const change of ['section', 'project', 'source', 'empty section']) {
 
 test('预览转发 near-end，并在追加后的 layout 继续传递 lastAnchor；工作台保留手动入口', async () => {
   const layouts = [], events = [], mounted = [];
-  const props = { doc: { blocks: [] }, assetTokens: [], selection: [], zoom: 1,
+  const props = { doc: { blocks: [] }, assetTokens: [], selection: [], collabMarks: [], zoom: 1,
     prepareAssets: async doc => ({ doc, assets: [] }) };
   const source = read('views/log/components/LogPreviewFrame.vue').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1];
   const ctx = {
@@ -183,7 +328,7 @@ test('预览转发 near-end，并在追加后的 layout 继续传递 lastAnchor�
       if (name === '@/services/log/pagination/logFrameHost') return {
         LogFrameEngine: class {
           ready = Promise.resolve();
-          zoom() {} proofView() {} proofMarks() {} hasAsset() { return true; } async provideAssets() {}
+          zoom() {} proofView() {} proofMarks() {} collab() {} hasAsset() { return true; } async provideAssets() {}
           async layout(input, revision) { layouts.push(input); return { revision }; }
         },
       };
@@ -203,7 +348,7 @@ test('预览转发 near-end，并在追加后的 layout 继续传递 lastAnchor�
   assert.deepEqual(JSON.parse(JSON.stringify(layouts.at(-1).anchor)), anchor);
   const workbench = read('views/log/components/LogWorkbench.vue');
   assert.match(workbench, /@near-end="onNearEnd"/);
-  assert.match(workbench, /@click="win\.load\(\)">重试/);
+  assert.match(workbench, /@click="win\.load\(\{ preserveWindow: true \}\)">重试/);
   assert.match(workbench, /@click="win\.loadMore\(\)">加载更多/);
   assert.match(workbench, /composeDesignSection\([^\n]*win\.complete\.value/);
 });
@@ -222,7 +367,7 @@ test('校对跨章节定位按需加载超过首屏的消息，并在预览及�
   t.after(() => scope.stop());
   scope.run(() => vue.watch(sectionId, id => { section.value = { id, source: { channelId: `c-${id}` } }; }, { flush: 'sync' }));
   const source = read('views/log/components/LogWorkbench.vue');
-  const snippet = source.slice(source.indexOf('/** 预览和批注都已准备好时才定位'), source.indexOf('// ---- 定位搜索'));
+  const snippet = source.slice(source.indexOf('/** 预览和批注都已准备好时才定位'), source.indexOf('\nconst revealNode ='));
   assert.ok(snippet.includes('const continueProofReveal'), '提取真实工作台的导航控制流程');
   const ctx = {
     win, sectionId, querySection: section, proofMarks, layoutInfo, previewRef,

@@ -1525,7 +1525,8 @@ func syncWorldChannelRoles(worldID, userID, worldRole string) error {
 
 func syncWorldChannelRolesTx(tx *gorm.DB, worldID, userID, worldRole string) error {
 	var channels []*model.ChannelModel
-	err := tx.Where("world_id = ? AND is_private = ? AND status IN ?", worldID, false,
+	// 讨论区没有自己的频道角色（权限委托给父频道），不参与世界角色同步。
+	err := tx.Where("world_id = ? AND is_private = ? AND status IN ? AND COALESCE(discussion_parent_id, '') = ''", worldID, false,
 		[]string{model.ChannelStatusActive, model.ChannelStatusArchived}).Find(&channels).Error
 	if err != nil {
 		return err

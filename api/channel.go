@@ -599,6 +599,15 @@ func ChannelInfoGet(c *fiber.Ctx) error {
 			"error": "频道已被解散",
 		})
 	}
+	if channel.DiscussionParentID != "" {
+		// 讨论区名称可能来自受限消息，只对可访问者返回；返回的配置已是父频道 + 覆盖的有效值。
+		user := getCurUser(c)
+		if user == nil || !service.ChannelDiscussionCanRead(user.ID, channel.ID) {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+				"error": "无权访问该讨论区",
+			})
+		}
+	}
 
 	return c.JSON(fiber.Map{
 		"item": channel,

@@ -484,6 +484,7 @@ type ChannelEmbedToolsConfig struct {
 }
 
 type AppConfig struct {
+	ConnectPublicURL          string                    `json:"connectPublicUrl" yaml:"connectPublicUrl"`
 	MCP                       MCPConfig                 `json:"mcp" yaml:"mcp"`
 	ServeAt                   string                    `json:"serveAt" yaml:"serveAt"`
 	Domain                    string                    `json:"domain" yaml:"domain"`
@@ -544,6 +545,7 @@ type StatusPageConfig struct {
 
 type ExportConfig struct {
 	StorageDir            string          `json:"storageDir" yaml:"storageDir"`
+	RetentionDays         int             `json:"retentionDays" yaml:"retentionDays"` // 本地导出结果保留天数，<= 0 关闭自动清理
 	DownloadBandwidthKBps int             `json:"downloadBandwidthKBps" yaml:"downloadBandwidthKBps"`
 	DownloadBurstKB       int             `json:"downloadBurstKB" yaml:"downloadBurstKB"`
 	HTMLPageSizeDefault   int             `json:"htmlPageSizeDefault" yaml:"htmlPageSizeDefault"`
@@ -638,7 +640,7 @@ func ReadConfig() *AppConfig {
 			DefaultBitrateKbps:          96,
 			AlternateBitrates:           []int{64, 128},
 			FFmpegPath:                  "",
-			AllowWorldAudioWorkbench:    false,
+			AllowWorldAudioWorkbench:    true,
 			AllowWorldAudioS3DirectRead: false,
 			AllowNonAdminCreateWorld:    true,
 		},
@@ -662,6 +664,7 @@ func ReadConfig() *AppConfig {
 		},
 		Export: ExportConfig{
 			StorageDir:            defaultExportStorageDir,
+			RetentionDays:         30,
 			DownloadBandwidthKBps: 0,
 			DownloadBurstKB:       0,
 			HTMLPageSizeDefault:   defaultExportHTMLPageSize,
@@ -893,6 +896,11 @@ func ReadConfig() *AppConfig {
 	config.UITextReplace = NormalizeUITextReplaceConfig(config.UITextReplace)
 	config.Certificate = NormalizeCertificateConfig(config.Certificate)
 	config.MCP = NormalizeMCPConfig(config.MCP)
+	connectPublicURL, err := NormalizeConnectPublicURL(config.ConnectPublicURL)
+	if err != nil {
+		panic(err)
+	}
+	config.ConnectPublicURL = connectPublicURL
 	if err := ValidateMCPConfig(config.MCP); err != nil {
 		panic(err)
 	}
@@ -2015,6 +2023,12 @@ func WriteConfigChecked(config *AppConfig) error {
 		return fmt.Errorf("配置复制失败: %w", err)
 	}
 	if config != nil {
+		publicURL, err := NormalizeConnectPublicURL(config.ConnectPublicURL)
+		if err != nil {
+			return err
+		}
+		config.ConnectPublicURL = publicURL
+		_ = candidateK.Set("connectPublicUrl", publicURL)
 		config.UICustomization = NormalizeUICustomizationPolicy(config.UICustomization)
 		if err := ValidateUICustomizationPolicy(config.UICustomization); err != nil {
 			return err
@@ -2141,6 +2155,7 @@ func WriteConfigChecked(config *AppConfig) error {
 		_ = candidateK.Set("sqlite.autoVacuumEnabled", config.SQLite.AutoVacuumEnabled)
 		_ = candidateK.Set("sqlite.autoVacuumIntervalHours", config.SQLite.AutoVacuumIntervalHours)
 		_ = candidateK.Set("export.storageDir", config.Export.StorageDir)
+		_ = candidateK.Set("export.retentionDays", config.Export.RetentionDays)
 		_ = candidateK.Set("export.downloadBandwidthKBps", config.Export.DownloadBandwidthKBps)
 		_ = candidateK.Set("export.downloadBurstKB", config.Export.DownloadBurstKB)
 		_ = candidateK.Set("export.htmlPageSizeDefault", config.Export.HTMLPageSizeDefault)

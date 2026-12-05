@@ -13,6 +13,12 @@ export type WorkbenchPanelStyle = '' | 'flat' | 'outlined' | 'glass'
 export type WorkbenchPanelChrome = '' | 'minimal'
 export type WorkbenchMinimalActionsPlacement = '' | 'inside' | 'outside'
 export type WorkbenchWebDisplay = '' | 'embed' | 'link'
+/** 浏览 / 编辑时的设备编排目标。 */
+export type WorkbenchDevice = 'desktop' | 'mobile'
+/** 面板在哪些设备编排中出现；空表示两端。只是展示编排，不是权限。 */
+export type WorkbenchPanelDevices = '' | WorkbenchDevice
+/** 移动端纵向堆叠时的面板高度；空表示默认（中）。 */
+export type WorkbenchMobileSize = '' | 'compact' | 'tall' | 'fill'
 
 export interface WorkbenchGrid {
   columns: 12 | 24
@@ -52,8 +58,15 @@ export interface WorkbenchPanel {
   source: WorkbenchSource
   hiddenByDefault?: boolean
   chrome?: WorkbenchPanelChrome
+  /** 'mobile' 的面板不占用桌面网格（rect 仍保留在网格内，切回两端时优先复用）。 */
+  devices?: WorkbenchPanelDevices
+  mobileSize?: WorkbenchMobileSize
 }
 
+/**
+ * 两端编排：面板内容（标题、资源、外观、玩家显隐）共享；
+ * 桌面编排 = grid + panel.rect；移动编排 = panels 数组顺序 + devices + mobileSize + settings.mobileMode。
+ */
 export interface WorkbenchLayout {
   version: typeof WORKBENCH_LAYOUT_VERSION
   grid: WorkbenchGrid

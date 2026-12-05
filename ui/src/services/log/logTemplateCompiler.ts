@@ -3,7 +3,7 @@
 import DOMPurify from 'dompurify';
 import { markLogImages } from './logImageLayout';
 
-export const LOG_RENDERER_VERSION = '1.2.0';
+export const LOG_RENDERER_VERSION = '1.3.0';
 
 const ALLOWED_TAGS = new Set([
   'div', 'span', 'p', 'section', 'article', 'header', 'footer', 'main', 'aside', 'figure', 'figcaption', 'img',
@@ -122,6 +122,12 @@ const parseTemplate = (templateId: string, src: string, customFields: Set<string
           case 'data-log-part':
             if (!KEY_PATTERN.test(value)) fail(`片段引用 ${value} 无效`);
             else parts.push(value);
+            break;
+          case 'data-log-pagination':
+            if (value !== 'flow' && value !== 'keep') fail('data-log-pagination 只能是 flow/keep');
+            break;
+          case 'data-log-split':
+            if (value !== 'body' || !['div', 'section', 'p'].includes(tag)) fail('data-log-split 只能是 body，且只用于 div/section/p');
             break;
           default:
             fail(`不允许的属性 ${name}（禁止事件、内联样式、id、src/href 与源映射属性）`);

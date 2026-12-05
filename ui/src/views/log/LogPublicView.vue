@@ -244,7 +244,7 @@ const rebuild = () => {
     if (n.kind === 'element' && n.type === 'heading') toc.push({ targetId: n.id, text: n.fields.text || '', level: n.level || 1 });
   }
   const bg = typeof d.page.backgroundAssetId === 'string' && /^[a-f0-9]{32}$/.test(d.page.backgroundAssetId) ? `pub:${d.page.backgroundAssetId}` : null;
-  const r = buildFrameDocument({ style: publicDocumentStyle(d), page: d.page, title: d.title, sectionTitle: sectionTitle.value, nodes, toc, backgroundToken: bg, templateSelection: { displayRules: d.displayRules } });
+  const r = buildFrameDocument({ style: publicDocumentStyle(d), page: d.page, title: d.title, sectionTitle: sectionTitle.value, nodes, toc, backgroundToken: bg, messageImageLayout: d.messageImageLayout, templateSelection: { displayRules: d.displayRules } });
   frame.value = { doc: r.doc, assetTokens: r.assetTokens };
 };
 watch([items, doc, sectionTitle], () => {
@@ -452,6 +452,7 @@ onBeforeUnmount(() => {
           <n-button v-if="partial" size="tiny" @click="loadItems()">从章节开头阅读</n-button>
           <n-button v-else-if="nextCursor && !loadingItems" size="tiny" @click="loadItems(true)">加载更多</n-button>
           <span v-if="mode === 'paged' && layout">{{ complete ? `共 ${layout.pageCount} 页` : '页数待完整加载后确定' }}</span>
+          <span v-if="mode === 'paged' && layout?.warnings.some(w => w.code.startsWith('ANCHOR_GROUP_'))">部分锚定组超出一页或遇到模板分页，已按原顺序分页。</span>
         </footer>
         <LogPrintDialog
           v-model:show="printShow"

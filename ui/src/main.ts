@@ -70,7 +70,8 @@ import { useChatStore } from './stores/chat'
 
 router.beforeEach(async (to, from, next) => {
   // 允许未登录访问的公开路由
-  const publicRoutes = ['user-signin', 'user-signup', 'password-recovery', 'world-private-hint', 'observer-entry', 'log-public'];
+  // connect-authorize 自行处理登录跳转，以便登录后回到外站授权请求。
+  const publicRoutes = ['user-signin', 'user-signup', 'password-recovery', 'world-private-hint', 'observer-entry', 'log-public', 'connect-authorize'];
   if (publicRoutes.includes(to.name as string)) {
     return next();
   }

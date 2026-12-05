@@ -549,6 +549,8 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1.Get("/platform-fonts/:id/subset/*", PlatformFontSubsetFileHandler)
 	// Embed SDK 只提供静态客户端代码，不读取用户数据，保持无鉴权。
 	v1.Get("/channel-embed-sdk.js", ChannelEmbedSDKHandler)
+	// SealChat Connect 外站授权入口与 code 兑换由浏览器跳转 / 外站后端直接调用，不走 SignCheck。
+	bindExternalAuthPublicRoutes(v1)
 	// Builtin channel tools stay outside frontend bundle and are opened only on
 	// the browser's explicit iframe request.
 	v1.Get("/channel-embed-tools/builtin/:key/assets/*", ChannelIFormBuiltinAsset)
@@ -559,6 +561,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	bindUICustomizationRoutes(v1Auth)
 	bindPersonalAPIKeyRoutes(v1Auth)
 	bindMCPOAuthConsentRoutes(v1Auth)
+	bindExternalAuthUserRoutes(v1Auth)
 	v1Auth.Post("/user-password-change", UserChangePassword)
 	v1Auth.Get("/user-info", UserInfo)
 	v1Auth.Post("/user-info-update", UserInfoUpdate)
@@ -807,6 +810,13 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1Auth.Post("/channel-background-edit", ChannelBackgroundEdit)
 	v1Auth.Post("/channel-info-edit", ChannelInfoEdit)
 	v1Auth.Get("/channel-info", ChannelInfoGet)
+	v1Auth.Get("/channel-discussions", ChannelDiscussionList)
+	v1Auth.Post("/channel-discussions", ChannelDiscussionCreate)
+	v1Auth.Get("/channel-discussions/:id", ChannelDiscussionGet)
+	v1Auth.Patch("/channel-discussions/:id", ChannelDiscussionUpdate)
+	v1Auth.Put("/channel-discussions/:id/follow", ChannelDiscussionFollow)
+	v1Auth.Put("/channel-discussions/:id/read", ChannelDiscussionMarkRead)
+	v1Auth.Put("/channel-discussions/:id/config", ChannelDiscussionConfigUpdate)
 	v1Auth.Get("/channel-perm-tree", ChannelPermTree)
 	v1Auth.Get("/channel-role-perms", ChannelRolePermGet)
 	v1Auth.Post("/channel-role-perms-batch", ChannelRolePermBatchGet)
@@ -830,6 +840,8 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	worldGroup.Patch("/:worldId", WorldUpdateHandler)
 	worldGroup.Get("/:worldId/dice3d", WorldDice3DConfigGet)
 	worldGroup.Put("/:worldId/dice3d", WorldDice3DConfigPut)
+	worldGroup.Get("/:worldId/presentation", worldPresentationGet)
+	worldGroup.Put("/:worldId/presentation", worldPresentationPut)
 	worldGroup.Get("/:worldId/dice3d/profile", WorldDice3DProfileGet)
 	worldGroup.Put("/:worldId/dice3d/profile", WorldDice3DProfilePut)
 	worldGroup.Put("/:worldId/theater-presentation-template", WorldTheaterPresentationTemplateSet)
@@ -839,6 +851,9 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	worldGroup.Post("/:worldId/archive", WorldArchiveSetHandler)
 	worldGroup.Delete("/:worldId/archive", WorldArchiveSetHandler)
 	worldGroup.Get("/:worldId/sections", WorldSectionsHandler)
+	worldGroup.Get("/:worldId/stats/overview", WorldMessageStatsOverviewHandler)
+	worldGroup.Get("/:worldId/stats/by-channel", WorldMessageStatsByChannelHandler)
+	worldGroup.Get("/:worldId/stats/timeline", WorldMessageStatsTimelineHandler)
 	worldGroup.Post("/:worldId/invites", WorldInviteCreateHandler)
 	worldGroup.Get("/favorites", WorldFavoriteListHandler)
 	worldGroup.Post("/:worldId/favorite", WorldFavoriteToggleHandler)
@@ -929,6 +944,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1Auth.Get("/bot-list", BotList)
 
 	v1AuthAdmin := v1Auth.Group("", UserRoleAdminMiddleware)
+	bindExternalAuthAdminRoutes(v1AuthAdmin)
 	BindTTSAdminRoutes(v1AuthAdmin)
 	v1AuthAdmin.Get("/admin/bot-token-list", BotTokenList)
 	v1AuthAdmin.Post("/admin/bot-token-add", BotTokenAdd)
@@ -1079,6 +1095,10 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 			}
 		}
 		newConfig, err := mergeConfigPatchForWrite(appConfig, ctx.Body())
+		if err != nil {
+			return ctx.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": err.Error()})
+		}
+		newConfig.ConnectPublicURL, err = utils.NormalizeConnectPublicURL(newConfig.ConnectPublicURL)
 		if err != nil {
 			return ctx.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": err.Error()})
 		}

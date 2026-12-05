@@ -2,14 +2,16 @@
 // SOURCE_CHANGED 时丢弃旧游标整体重建，绝不拼接不同版本的页。
 import { computed, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue';
 import { chatEvent } from '@/stores/chat';
-import { fetchLogSectionMessages, isLogError, describeLogError, LogDomainError } from '@/services/log/logApi';
+import { fetchLogSectionMessages, isLogError, describeLogError, LogDomainError, type LogSourceRangeCheck } from '@/services/log/logApi';
 import type { LogDesignMessage, LogProtocolMessage, LogSection } from '@/types/log';
 
 const PAGE_LIMIT = 100;
 
 type ChatMessageEvent = { message?: LogProtocolMessage & { channel?: { id?: string } }; channel?: { id?: string } };
 
-export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSection | null>) => {
+export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSection | null>, options?: {
+  checkRange: (projectId: string, sectionId: string) => Promise<LogSourceRangeCheck>;
+}) => {
   const items = shallowRef<LogDesignMessage[]>([]);
   const loadedSectionId = ref('');
   const nextCursor = ref<string | null>(null);
@@ -18,17 +20,41 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
   const error = ref('');
   const errorCode = ref('');
   const staleHint = ref(false);
+  const outsideRange = shallowRef<LogSourceRangeCheck | null>(null);
   let generation = 0;
   let controller: AbortController | null = null;
   let appending = false;
   let reloadTimer: ReturnType<typeof setTimeout> | null = null;
   let preserveScheduledWindow = false;
+  let refreshPending = false;
+  let disposed = false;
+  let probeTimer: ReturnType<typeof setTimeout> | null = null;
+  let probing: { generation: number; promise: Promise<void> } | null = null;
+  let checkingRange: { generation: number; promise: Promise<void> } | null = null;
   /** 本页面发出的写入：messageId → 预期的新版本下界，用于识别自己的 WS 回声。 */
   const ownWrites = new Map<string, number>();
 
   const complete = computed(() => !loading.value && !error.value && nextCursor.value === null && sourceVersion.value !== null);
   const indexOf = (id: string) => items.value.findIndex((it) => it.message.id === id);
   const byId = (id: string) => items.value.find((it) => it.message.id === id) || null;
+
+  const checkRange = (): Promise<void> => {
+    const sec = section.value;
+    const pid = projectId.value;
+    const gen = generation;
+    if (disposed || !options || !sec || !pid) return Promise.resolve();
+    if (checkingRange?.generation === gen) return checkingRange.promise;
+    const request = { generation: gen, promise: Promise.resolve() };
+    checkingRange = request;
+    request.promise = options.checkRange(pid, sec.id).then((result) => {
+      if (!disposed && gen === generation && pid === projectId.value && sec.id === section.value?.id) outsideRange.value = result;
+    }).catch(() => {
+      // 仅作提示，失败后保留现有范围，下次返回或通知时重试。
+    }).finally(() => {
+      if (checkingRange === request) checkingRange = null;
+    });
+    return request.promise;
+  };
 
   const cancel = () => {
     generation += 1;
@@ -47,6 +73,7 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
       return;
     }
     const gen = generation;
+    refreshPending = false;
     const ctrl = new AbortController();
     controller = ctrl;
     appending = append;
@@ -95,17 +122,20 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
       if (gen === generation) {
         appending = false;
         loading.value = false;
+        if (refreshPending) {
+          refreshPending = false;
+          scheduleReload(150, true);
+        } else if (!append) void checkRange();
       }
     }
   };
 
-  /** 默认只加载第一页；排序后从新游标重建原窗口，避免旧游标失效或视图缩回首屏。 */
+  /** 来源切换加载第一页；同来源刷新从新游标重建原窗口。 */
   const load = (options?: { preserveWindow?: boolean }) => {
-    if (!options?.preserveWindow) return loadPage();
     if (reloadTimer) clearTimeout(reloadTimer);
     reloadTimer = null;
     preserveScheduledWindow = false;
-    return loadPage(false, 0, items.value.length);
+    return loadPage(false, 0, options?.preserveWindow ? items.value.length : undefined);
   };
 
   const loadMore = async () => {
@@ -119,7 +149,7 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
     loading.value = false;
   };
 
-  const scheduleReload = (delay = 800, preserveWindow = false) => {
+  const scheduleReload = (delay = 800, preserveWindow = true) => {
     if (reloadTimer) clearTimeout(reloadTimer);
     preserveScheduledWindow ||= preserveWindow;
     reloadTimer = setTimeout(() => {
@@ -158,6 +188,19 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
 
   const markOwnWrite = (id: string, expectedAtLeast: number) => ownWrites.set(id, expectedAtLeast);
 
+  /** 排序已在服务端提交后，与新元素锚点同步更新预览；随后仍从新游标校准窗口。 */
+  const placeLocal = (ids: string | string[], placement: { beforeId?: string; afterId?: string }) => {
+    const selected = new Set(typeof ids === 'string' ? [ids] : ids);
+    const moving = items.value.filter(it => selected.has(it.message.id));
+    if (moving.length !== selected.size) return;
+    const rest = items.value.filter((it) => !selected.has(it.message.id));
+    const index = placement.beforeId ? rest.findIndex((it) => it.message.id === placement.beforeId)
+      : placement.afterId ? rest.findIndex((it) => it.message.id === placement.afterId) + 1 : 0;
+    if (index < 0 || (placement.afterId && !rest.some((it) => it.message.id === placement.afterId))) return;
+    rest.splice(index, 0, ...moving);
+    items.value = rest;
+  };
+
   // ---- 既有消息事件同步：只处理本章节来源频道；按引用注册与注销 ----
 
   const eventChannel = (e: ChatMessageEvent) => e?.channel?.id || e?.message?.channel?.id || '';
@@ -182,11 +225,14 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
     if (!relevant(e) || !e.message?.id) return;
     if (byId(e.message.id)) scheduleReload(300);
   };
-  const onStructural = (e: ChatMessageEvent, preserveWindow = false) => {
+  const onStructural = (e: ChatMessageEvent, preserveWindow = true) => {
     if (!relevant(e)) return;
     const created = e.message?.createdAt;
     const toTime = section.value ? Date.parse(section.value.source.toTime) : NaN;
-    if (typeof created === 'number' && Number.isFinite(toTime) && created > toTime) return;
+    if (typeof created === 'number' && Number.isFinite(toTime) && created > toTime) {
+      void checkRange();
+      return;
+    }
     staleHint.value = true;
     scheduleReload(1200, preserveWindow);
   };
@@ -194,6 +240,12 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
   const onConnected = () => {
     // 重连不假设补发全部历史事件：用 sourceVersion 校验后重载。
     void probe();
+  };
+  const onSourceChanged = (event: { projectId: string; channelId: string }) => {
+    if (disposed || event.projectId !== projectId.value || event.channelId !== section.value?.source.channelId) return;
+    staleHint.value = true;
+    if (loading.value) refreshPending = true;
+    else scheduleReload(150, true);
   };
 
   chatEvent.on('message-updated' as any, onUpdated as any);
@@ -204,46 +256,76 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
   chatEvent.on('message-archived' as any, onStructural as any);
   chatEvent.on('message-unarchived' as any, onStructural as any);
   chatEvent.on('connected' as any, onConnected as any);
+  chatEvent.on('log-project-source-changed', onSourceChanged);
 
   /** 轻量探测：比较 sourceVersion，不一致则整体重载。 */
-  const probe = async () => {
+  const probe = (): Promise<void> => {
     const sec = section.value;
     const pid = projectId.value;
     const gen = generation;
-    if (!sec || sourceVersion.value === null || loading.value) return;
-    try {
-      const w = await fetchLogSectionMessages(pid, sec.id, null, 1);
-      if (gen !== generation || projectId.value !== pid || section.value?.id !== sec.id) return;
-      if (w.sourceVersion !== sourceVersion.value) {
-        staleHint.value = true;
-        void load();
-      }
-    } catch {
-      // 探测失败不打断编辑；下一次操作会给出明确错误。
+    if (disposed || !sec) return Promise.resolve();
+    if (loading.value) {
+      refreshPending = true;
+      return Promise.resolve();
     }
+    if (sourceVersion.value === null) return Promise.resolve();
+    if (probing?.generation === gen) return probing.promise;
+    const request = { generation: gen, promise: Promise.resolve() };
+    probing = request;
+    request.promise = (async () => {
+      try {
+        const w = await fetchLogSectionMessages(pid, sec.id, null, 1);
+        if (disposed || gen !== generation || projectId.value !== pid || section.value?.id !== sec.id) return;
+        if (w.sourceVersion !== sourceVersion.value) {
+          staleHint.value = true;
+          await load({ preserveWindow: true });
+        } else await checkRange();
+      } catch {
+        // 探测失败不打断编辑；下一次操作会给出明确错误。
+      } finally {
+        if (probing === request) probing = null;
+      }
+    })();
+    return request.promise;
   };
   const onVisible = () => {
-    if (document.visibilityState === 'visible') void probe();
+    if (disposed || document.visibilityState !== 'visible') return;
+    if (probeTimer) clearTimeout(probeTimer);
+    probeTimer = setTimeout(() => {
+      probeTimer = null;
+      void probe();
+    }, 100);
   };
   document.addEventListener('visibilitychange', onVisible);
+  document.defaultView?.addEventListener('focus', onVisible);
 
-  watch(() => [projectId.value, section.value?.id, JSON.stringify(section.value?.source || null)], () => {
+  watch([() => projectId.value, () => section.value?.id, () => {
+    const s = section.value?.source;
+    return s && JSON.stringify([s.channelId, s.fromTime, !!s.fromExclusive, s.toTime, s.includeOoc, s.includeArchived, [...(s.identityIds || [])].sort()]);
+  }], () => {
     items.value = [];
     loadedSectionId.value = '';
     nextCursor.value = null;
     sourceVersion.value = null;
     error.value = '';
     errorCode.value = '';
+    outsideRange.value = null;
+    refreshPending = false;
     if (reloadTimer) clearTimeout(reloadTimer);
     reloadTimer = null;
     preserveScheduledWindow = false;
     ownWrites.clear();
     void load();
   }, { immediate: true });
+  watch(() => !!section.value?.source.showQuoteContent, () => {
+    if (items.value.length) void load({ preserveWindow: true });
+  });
 
   onBeforeUnmount(() => {
+    disposed = true;
     cancel();
     if (reloadTimer) clearTimeout(reloadTimer);
+    if (probeTimer) clearTimeout(probeTimer);
     chatEvent.off('message-updated' as any, onUpdated as any);
     chatEvent.off('message-deleted' as any, onRemoved as any);
     chatEvent.off('message-removed' as any, onRemoved as any);
@@ -252,7 +334,9 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
     chatEvent.off('message-archived' as any, onStructural as any);
     chatEvent.off('message-unarchived' as any, onStructural as any);
     chatEvent.off('connected' as any, onConnected as any);
+    chatEvent.off('log-project-source-changed', onSourceChanged);
     document.removeEventListener('visibilitychange', onVisible);
+    document.defaultView?.removeEventListener('focus', onVisible);
   });
 
   return {
@@ -265,6 +349,7 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
     errorCode,
     complete,
     staleHint,
+    outsideRange,
     byId,
     indexOf,
     load,
@@ -274,6 +359,7 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
     applyServerMessage,
     removeLocal,
     markOwnWrite,
+    placeLocal,
     scheduleReload,
   };
 };

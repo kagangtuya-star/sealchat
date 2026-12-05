@@ -24,11 +24,12 @@ import {
   Photo as PhotoIcon,
   Presentation as TheaterIcon,
   Star as StarIcon,
+  Stars as PresentationIcon,
   Upload as UploadIcon,
   Users as UsersIcon,
   Volume as SpeechIcon,
 } from '@vicons/tabler'
-import { DocumentTextOutline, MailOutline, NotificationsOutline } from '@vicons/ionicons5'
+import { ChatbubblesOutline, DocumentTextOutline, MailOutline, NotificationsOutline } from '@vicons/ionicons5'
 
 export interface ActionRibbonCatalogItem {
   key: string
@@ -45,6 +46,7 @@ export const ACTION_RIBBON_CATALOG: readonly ActionRibbonCatalogItem[] = Object.
   { key: 'export', label: '导出记录', icon: DownloadIcon },
   { key: 'gallery', label: '表情资源', icon: EmojiIcon },
   { key: 'channel-images', label: '图片浏览', icon: PhotoIcon },
+  { key: 'discussions', label: '讨论区', icon: ChatbubblesOutline, condition: '主聊天页进入世界后可用，旁观模式不显示' },
   { key: 'clue-box', label: '线索箱', icon: ClueBoxIcon, condition: '进入频道后可用' },
   { key: 'clue-board', label: '线索画板', icon: ClueBoardIcon, condition: '进入频道后可用' },
   { key: 'battle-summary', label: '战报总结', icon: DocumentTextOutline, condition: '需开启战报功能' },
@@ -66,6 +68,7 @@ export const ACTION_RIBBON_CATALOG: readonly ActionRibbonCatalogItem[] = Object.
   { key: 'observer-link-management', label: '旁观链接', icon: ObserverLinkIcon },
   { key: 'custom-ui-management', label: '定制界面', icon: CustomUiIcon },
   { key: 'input-stats', label: '输入统计', icon: DocumentTextOutline },
+  { key: 'world-presentation', label: '演出与特效', icon: PresentationIcon, condition: '普通聊天页的世界管理员可见' },
   { key: 'app-notification-settings', label: 'APP 推送', icon: NotificationsOutline },
   { key: 'bridge-status', label: '桥接状态', icon: BridgeStatusIcon },
   { key: 'email-notification', label: '未读提醒', icon: MailOutline, condition: '需频道管理权限' },

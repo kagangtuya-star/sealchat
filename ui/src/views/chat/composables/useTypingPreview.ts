@@ -1,5 +1,6 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch, type ComputedRef, type Ref } from 'vue';
 import { throttle } from 'lodash-es';
+import { nanoid } from 'nanoid';
 import type { AvatarDecoration } from '@/types';
 import { normalizeAvatarTextStyle } from '@/utils/channelIdentityAvatar';
 import type { GeneratedAvatarStyle } from '@/utils/generatedAvatarImage';
@@ -8,6 +9,15 @@ import { useUserStore } from '@/stores/user';
 import { useDisplayStore } from '@/stores/display';
 import { resolveAttachmentUrl } from '@/composables/useAttachmentResolver';
 import { isTipTapJson } from '@/utils/tiptap-render';
+import {
+  createTypingDraftLifecycle,
+  normalizeTypingDraftId,
+  normalizeTypingDraftPlacement,
+  normalizeTypingStartedAt,
+  shouldApplyTypingStop,
+  shouldClearTypingPreviewOnMessageCreated,
+  type TypingDraftPlacement,
+} from '../typingPreviewTimeline';
 
 export interface TypingPreviewOptions {
   chat: ReturnType<typeof useChatStore>;
@@ -28,6 +38,10 @@ export interface TypingPreviewOptions {
   isContentMeaningful: (mode: 'plain' | 'rich', content: string) => boolean;
   isNearBottom: () => boolean;
   scrollToBottom: () => void;
+  /** 可用于融合落位的本机草稿起点（Date.now 基准）；不满足输入起点排序条件时返回 null。 */
+  resolveDraftTimelineStartMs?: () => number | null;
+  /** 自己草稿的明确落位（与发送共用同一锚点解析）；未提供时不携带 placement，保持旧行为。 */
+  resolveSelfDraftPlacement?: () => TypingDraftPlacement;
 }
 
 export interface TypingPreviewItem {
@@ -45,7 +59,16 @@ export interface TypingPreviewItem {
   messageId?: string;
   isTemporary?: boolean;
   tone: 'ic' | 'ooc';
+  /** undefined 表示事件未提供身份；空字符串表示明确无角色。 */
+  identityId?: string;
+  isWhisper?: boolean;
   orderKey: number;
+  /** 远端草稿标识，仅用于关联预览与停止事件。 */
+  draftId?: string;
+  /** 远端草稿在服务端时间基准下的输入起点。 */
+  startedAt?: number;
+  /** 远端草稿的明确落位；undefined 表示旧客户端或锚点不可见，按自动规则落位。 */
+  placement?: TypingDraftPlacement;
 }
 
 export interface EditingPreviewInfo {
@@ -85,6 +108,8 @@ export const useTypingPreview = (options: TypingPreviewOptions) => {
     isContentMeaningful,
     isNearBottom,
     scrollToBottom,
+    resolveDraftTimelineStartMs,
+    resolveSelfDraftPlacement,
   } = options;
   const typingPreviewViewportRef = ref<HTMLElement | null>(null);
 
@@ -452,9 +477,12 @@ const onPreviewDragHandlePointerDown = (event: PointerEvent, preview: TypingPrev
   event.preventDefault();
 };
 const inputPreviewEnabled = computed(() => display.settings.showInputPreview !== false);
+// 融合模式只改变展示位置；滚动跟随由消息流按预览行处理，独立区域的观察器停用。
+const typingPreviewTimelineMode = computed(() => display.settings.typingPreviewPlacement === 'timeline');
 const autoScrollTypingPreviewAlways = computed(() => display.settings.autoScrollTypingPreview === true);
 const shouldObserveTypingPreview = computed(() => (
   inputPreviewEnabled.value
+  && !typingPreviewTimelineMode.value
   && (autoScrollTypingPreviewAlways.value || (!inHistoryMode.value && !historyLocked.value))
 ));
 const activeIdentityForPreview = computed(() => {
@@ -603,7 +631,7 @@ const shouldAutoScrollTypingPreview = () => {
 };
 
 const scheduleSelfPreviewAutoScroll = () => {
-  if (pendingSelfPreviewScroll) {
+  if (pendingSelfPreviewScroll || typingPreviewTimelineMode.value) {
     return;
   }
   if (!shouldAutoScrollTypingPreview()) {
@@ -802,7 +830,8 @@ const syncSelfTypingPreview = () => {
   let previewContent = draft;
   if (inputMode.value !== 'rich') {
     const normalized = plainTypingPreviewContent.value;
-    previewContent = normalized.length > 500 ? normalized.slice(0, 500) : normalized;
+    // 融合模式在消息流中显示自己的完整草稿；独立区域保留原有长度。
+    previewContent = !typingPreviewTimelineMode.value && normalized.length > 500 ? normalized.slice(0, 500) : normalized;
   }
   const payload: TypingPreviewItem = {
     userId: selfPreviewUserId.value,
@@ -815,6 +844,8 @@ const syncSelfTypingPreview = () => {
     indicatorOnly: false,
     mode: 'typing',
     tone,
+    identityId: activeIdentityForPreview.value?.id || '',
+    isWhisper: chat.whisperTargets.length > 0,
     messageId: undefined,
     isTemporary: Boolean(activeIdentityAppearanceForPreview.value?.isTemporary),
     avatarTextStyle: normalizeAvatarTextStyle(activeIdentityAppearanceForPreview.value?.avatarTextStyle),
@@ -822,6 +853,9 @@ const syncSelfTypingPreview = () => {
   };
   upsertTypingPreview(payload);
 };
+watch(typingPreviewTimelineMode, () => {
+  syncSelfTypingPreview();
+});
 watch(selfPreviewUserId, (next, prev) => {
 	if (prev && prev !== next) {
 		removeTypingPreview(prev, 'typing');
@@ -882,6 +916,7 @@ const scheduleTypingPreviewRemoval = (userId: string, mode: 'typing' | 'editing'
 
 const resetTypingPreview = () => {
 	cancelAllTypingPreviewRemovals();
+	remoteDraftLifecycle.clear();
 	typingPreviewList.value = [];
 	typingPreviewOrderSeq = Date.now();
 	resetSelfPreviewOrder();
@@ -890,8 +925,37 @@ const resetTypingPreview = () => {
 
 const resolveCurrentWhisperTargetId = (): string | null => chat.whisperTargets[0]?.id || null;
 
+// 自己当前草稿的标识：开始广播时生成，停止广播（发送、清空、切换悄悄话等）后作废。
+let selfDraftId = '';
+const ensureSelfDraftId = () => {
+	if (!selfDraftId) {
+		selfDraftId = nanoid(12);
+	}
+	return selfDraftId;
+};
+const resolveSelfDraftElapsedMs = (): number | undefined => {
+	const startedAt = resolveDraftTimelineStartMs?.();
+	if (typeof startedAt !== 'number' || !Number.isFinite(startedAt) || startedAt <= 0) {
+		return undefined;
+	}
+	return Math.max(0, Date.now() - startedAt);
+};
+const remoteDraftLifecycle = createTypingDraftLifecycle();
+const remoteDraftScope = (userId: string, mode: 'typing' | 'editing') => `${userId}-${mode}`;
+
 const sendTypingUpdate = throttle(
-	(state: TypingBroadcastState, content: string, channelId: string, options?: { whisperTo?: string | null; orderKey?: number }) => {
+	(
+		state: TypingBroadcastState,
+		content: string,
+		channelId: string,
+		options?: {
+			whisperTo?: string | null;
+			orderKey?: number;
+			draftId?: string;
+			draftElapsedMs?: number;
+			placement?: TypingDraftPlacement;
+		},
+	) => {
 		const targetId = options?.whisperTo ?? resolveCurrentWhisperTargetId();
 		const icMode = chat.icMode === 'ooc' ? 'ooc' : 'ic';
 		const extra: {
@@ -900,10 +964,16 @@ const sendTypingUpdate = throttle(
 			orderKey?: number;
 			identityId?: string;
 			identityVariantId?: string;
+			draftId?: string;
+			draftElapsedMs?: number;
+			placement?: TypingDraftPlacement;
 		} = {
 			icMode,
 			identityId: activeIdentityForPreview.value?.id || undefined,
 			identityVariantId: activeIdentityVariantForPreview.value?.id || undefined,
+			draftId: options?.draftId || undefined,
+			draftElapsedMs: options?.draftElapsedMs,
+			placement: options?.placement,
 		};
 		if (targetId) {
 			extra.whisperTo = targetId;
@@ -933,11 +1003,15 @@ const stopTypingPreviewNow = () => {
   sendTypingUpdate.cancel();
   if (typingPreviewActive.value && lastTypingChannelId) {
     const icMode = chat.icMode === 'ooc' ? 'ooc' : 'ic';
-    const extra: { whisperTo?: string; icMode: 'ic' | 'ooc' } = lastTypingWhisperTargetId
+    const extra: { whisperTo?: string; icMode: 'ic' | 'ooc'; draftId?: string } = lastTypingWhisperTargetId
       ? { whisperTo: lastTypingWhisperTargetId, icMode }
       : { icMode };
+    if (selfDraftId) {
+      extra.draftId = selfDraftId;
+    }
     chat.messageTyping('silent', '', lastTypingChannelId, extra);
   }
+  selfDraftId = '';
   typingPreviewActive.value = false;
   lastTypingChannelId = '';
   lastTypingWhisperTargetId = null;
@@ -1052,7 +1126,19 @@ const emitTypingPreview = () => {
 	sendTypingUpdate(typingPreviewMode.value, content, channelId, {
 		whisperTo: resolveCurrentWhisperTargetId(),
 		orderKey: orderKeyForBroadcast,
+		draftId: ensureSelfDraftId(),
+		draftElapsedMs: resolveSelfDraftElapsedMs(),
+		placement: resolveSelfDraftPlacement?.(),
 	});
+};
+
+// 明确落位变化（拖动松手、菜单指定、恢复自动、锚点失效）只在变化后广播一次，不逐帧请求。
+const flushTypingPlacementBroadcast = () => {
+	if (!typingPreviewActive.value || !chat.curChannel?.id || isEditing.value) {
+		return;
+	}
+	emitTypingPreview();
+	sendTypingUpdate.flush();
 };
 
 const emitEditingPreview = () => {
@@ -1151,8 +1237,22 @@ const typingToggleClass = computed(() => ({
           return 'indicator';
       }
     })();
+    const draftId = normalizeTypingDraftId(e.typing?.draftId);
+    const draftScope = remoteDraftScope(typingUserId, mode);
     if (typingState === 'silent') {
+      if (draftId) {
+        remoteDraftLifecycle.markEnded(draftScope, draftId);
+      }
+      const current = typingPreviewList.value.find((item) => item.userId === typingUserId && item.mode === mode);
+      // 迟到的旧草稿停止事件不能清除同一成员已经开始的新草稿。
+      if (!shouldApplyTypingStop(current?.draftId, draftId)) {
+        return;
+      }
       scheduleTypingPreviewRemoval(typingUserId, mode);
+      return;
+    }
+    // 已结束的草稿不再被迟到的预览复活。
+    if (draftId && remoteDraftLifecycle.isEnded(draftScope, draftId)) {
       return;
     }
     cancelTypingPreviewRemoval(typingUserId, mode);
@@ -1177,8 +1277,32 @@ const typingToggleClass = computed(() => ({
       isTemporary: Boolean(identity?.isTemporary),
       avatarTextStyle,
       tone: resolveTypingTone(e.typing),
+      identityId: typeof identity?.id === 'string' ? identity.id : (identity === null ? '' : undefined),
+      isWhisper: typeof e.typing?.targetUserId === 'string' && e.typing.targetUserId.trim().length > 0,
       orderKey: typeof e.typing?.orderKey === 'number' ? e.typing.orderKey : Number.NaN,
+      draftId: draftId || undefined,
+      startedAt: normalizeTypingStartedAt(e.typing?.startedAt),
+      // 每个事件完整替换落位：字段缺失即无明确位置，旧手动位置不会残留。
+      placement: normalizeTypingDraftPlacement(e.typing?.placement),
     });
+  };
+
+  // 正式消息到达时结束对应成员的输入预览。自己的草稿由输入框生命周期管理（发送时已移除），
+  // 因此前一条消息的回执不会清除正在输入的下一条；远端按 draftId 判断草稿是否已结束。
+  const clearTypingPreviewAfterMessageCreated = (userId?: string) => {
+    if (!userId || userId === selfPreviewUserId.value) {
+      return;
+    }
+    const current = typingPreviewList.value.find((item) => item.userId === userId && item.mode === 'typing');
+    if (!current) {
+      return;
+    }
+    const ended = remoteDraftLifecycle.isEnded(remoteDraftScope(userId, 'typing'), current.draftId);
+    if (!shouldClearTypingPreviewOnMessageCreated(current.draftId, ended)) {
+      return;
+    }
+    cancelTypingPreviewRemoval(userId, 'typing');
+    removeTypingPreview(userId, 'typing');
   };
   chatEvent.off('typing-preview', '*');
   chatEvent.on('typing-preview', handleTypingPreviewEvent as any);
@@ -1206,6 +1330,9 @@ const typingToggleClass = computed(() => ({
           whisperTo: whisperId || undefined,
           identityId: activeIdentityForPreview.value?.id || undefined,
           identityVariantId: activeIdentityVariantForPreview.value?.id || undefined,
+          draftId: ensureSelfDraftId(),
+          draftElapsedMs: resolveSelfDraftElapsedMs(),
+          placement: resolveSelfDraftPlacement?.(),
         };
         lastTypingWhisperTargetId = whisperId ?? null;
         chat.messageTyping(mode, content, lastTypingChannelId, extra);
@@ -1249,6 +1376,7 @@ const typingToggleClass = computed(() => ({
     registerTypingPreviewRow,
     emitTypingPreview,
     emitEditingPreview,
+    flushTypingPlacementBroadcast,
     stopTypingPreviewNow,
     stopEditingPreviewNow,
     sendTypingUpdate,
@@ -1256,11 +1384,13 @@ const typingToggleClass = computed(() => ({
     resetTypingPreview,
     resetDraftOrderContext,
     removeTypingPreview,
+    clearTypingPreviewAfterMessageCreated,
     removeSelfTypingPreview,
     upsertTypingPreview,
     syncSelfTypingPreview,
     editingPreviewActive,
     inputPreviewEnabled,
+    typingPreviewTimelineMode,
     autoScrollTypingPreviewAlways,
     shouldObserveTypingPreview,
     toggleTypingPreview,

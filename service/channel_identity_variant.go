@@ -258,9 +258,6 @@ func validateChannelIdentityVariantInput(input *ChannelIdentityVariantInput) err
 	default:
 		return errors.New("无效的差分匹配式")
 	}
-	if input.SelectorEmoji == "" {
-		return errors.New("差分选择表情不能为空")
-	}
 	if utf8.RuneCountInString(input.SelectorEmoji) > 64 {
 		return errors.New("差分选择表情过长")
 	}
@@ -320,6 +317,7 @@ func serializeChannelIdentityVariantAppearanceJSON(data map[string]any) (string,
 }
 
 func ChannelIdentityVariantListByUser(channelID string, userID string) ([]*model.ChannelIdentityVariantModel, error) {
+	channelID = ResolveChannelResourceID(channelID) // 讨论区共享父频道的身份资源
 	channelID = strings.TrimSpace(channelID)
 	userID = strings.TrimSpace(userID)
 	if channelID == "" || userID == "" {
@@ -333,6 +331,9 @@ func ChannelIdentityVariantCreate(userID string, input *ChannelIdentityVariantIn
 }
 
 func ChannelIdentityVariantCreateWithAccess(ownerUserID string, operatorUserID string, input *ChannelIdentityVariantInput) (*model.ChannelIdentityVariantModel, error) {
+	if input != nil {
+		input.ChannelID = ResolveChannelResourceID(input.ChannelID) // 讨论区共享父频道的身份资源
+	}
 	if input == nil {
 		return nil, errors.New("参数不能为空")
 	}
@@ -407,6 +408,7 @@ func ChannelIdentityVariantCreateWithAccess(ownerUserID string, operatorUserID s
 }
 
 func ChannelIdentityVariantGetForUser(userID string, channelID string, variantID string) (*model.ChannelIdentityVariantModel, error) {
+	channelID = ResolveChannelResourceID(channelID) // 讨论区共享父频道的身份资源
 	item, err := model.ChannelIdentityVariantGetByID(strings.TrimSpace(variantID))
 	if err != nil {
 		return nil, err
@@ -573,6 +575,7 @@ func ChannelIdentityVariantReorder(userID string, channelID string, identityID s
 }
 
 func ChannelIdentityVariantReorderWithAccess(ownerUserID string, operatorUserID string, channelID string, identityID string, ids []string) error {
+	channelID = ResolveChannelResourceID(channelID) // 讨论区共享父频道的身份资源
 	channelID = strings.TrimSpace(channelID)
 	identityID = strings.TrimSpace(identityID)
 	if channelID == "" || identityID == "" {
@@ -886,6 +889,7 @@ func ChannelIdentityVariantMatchMessage(identity *model.ChannelIdentityModel, co
 }
 
 func ChannelIdentityVariantValidateMessageVariant(userID string, channelID string, identity *model.ChannelIdentityModel, variantID string) (*model.ChannelIdentityVariantModel, error) {
+	channelID = ResolveChannelResourceID(channelID) // 讨论区共享父频道的身份资源
 	variantID = strings.TrimSpace(variantID)
 	if variantID == "" {
 		return nil, nil

@@ -18,7 +18,7 @@ const safeUrl = computed(() => {
       v-if="safeUrl"
       :src="safeUrl"
       :title="title || '线索交互内容'"
-      sandbox="allow-scripts allow-forms allow-popups"
+      sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
       referrerpolicy="no-referrer"
       loading="lazy"
     />

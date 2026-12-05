@@ -9,6 +9,7 @@ import (
 
 	"sealchat/model"
 	"sealchat/pm"
+	"sealchat/service"
 )
 
 // MentionableMemberItem 可 @ 成员项
@@ -96,8 +97,9 @@ func ChannelMentionableMembers(c *fiber.Ctx) error {
 	// 获取当前在线用户集合
 	onlineUserIDs := getOnlineUserIDsInChannel(channelID)
 
-	// 获取频道内所有身份卡
-	identities, err := model.ChannelIdentityListAll(channelID)
+	// 获取频道内所有身份卡（讨论区取父频道身份，并按讨论区受众过滤）
+	resourceChannelID, mentionAllowed := resolveDiscussionMentionScope(channelID)
+	identities, err := model.ChannelIdentityListAll(resourceChannelID)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error":   "internal_error",
@@ -110,6 +112,9 @@ func ChannelMentionableMembers(c *fiber.Ctx) error {
 	for _, identity := range identities {
 		if identity.UserID == user.ID {
 			continue // 排除自己
+		}
+		if !mentionAllowed(identity.UserID) {
+			continue
 		}
 		userIdentities[identity.UserID] = append(userIdentities[identity.UserID], identity)
 	}
@@ -237,6 +242,8 @@ func ChannelMentionableMembersAll(c *fiber.Ctx) error {
 		})
 	}
 
+	resourceChannelID, mentionAllowed := resolveDiscussionMentionScope(channelID)
+	channelID = resourceChannelID
 	mappings, err := model.UserRoleMappingListByChannelIDAll(channelID)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
@@ -254,6 +261,9 @@ func ChannelMentionableMembersAll(c *fiber.Ctx) error {
 			continue
 		}
 		if mapping.UserID == user.ID {
+			continue
+		}
+		if !mentionAllowed(mapping.UserID) {
 			continue
 		}
 		allowedUserIDs[mapping.UserID] = true
@@ -412,6 +422,17 @@ func ChannelWhisperCandidates(c *fiber.Ctx) error {
 		}
 	}
 
+	// 讨论区的悄悄话候选来自父频道成员与身份，并按讨论区受众过滤。
+	discussionID := ""
+	if resourceID := service.ResolveChannelResourceID(channelID); resourceID != channelID {
+		discussionID = channelID
+		channelID = resourceID
+	}
+	discussionAllowed := func(string) bool { return true }
+	if discussionID != "" {
+		discussionAllowed = service.ChannelDiscussionAudienceFilter(discussionID)
+	}
+
 	channel, err := model.ChannelGet(channelID)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
@@ -439,6 +460,9 @@ func ChannelWhisperCandidates(c *fiber.Ctx) error {
 			continue
 		}
 		if isExcludedMentionRoleID(mapping.RoleID) {
+			continue
+		}
+		if !discussionAllowed(mapping.UserID) {
 			continue
 		}
 		allowedUserIDs[mapping.UserID] = true
@@ -536,6 +560,15 @@ func ChannelWhisperCandidates(c *fiber.Ctx) error {
 		"items": items,
 		"total": len(items),
 	})
+}
+
+// resolveDiscussionMentionScope 返回成员/身份数据所在的频道以及讨论区受众过滤器；普通频道不过滤。
+func resolveDiscussionMentionScope(channelID string) (string, func(string) bool) {
+	resourceID := service.ResolveChannelResourceID(channelID)
+	if resourceID == channelID {
+		return channelID, func(string) bool { return true }
+	}
+	return resourceID, service.ChannelDiscussionAudienceFilter(channelID)
 }
 
 // getOnlineUserIDsInChannel 获取频道内在线用户 ID 集合

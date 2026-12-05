@@ -17,13 +17,14 @@ var (
 )
 
 type ChannelIdentityActorContext struct {
-	OperatorUserID string
-	TargetUserID   string
-	WorldID        string
-	OperatorRank   int
-	TargetRank     int
-	IsDelegated    bool
-	IsBotTarget    bool
+	ResourceChannelID string
+	OperatorUserID    string
+	TargetUserID      string
+	WorldID           string
+	OperatorRank      int
+	TargetRank        int
+	IsDelegated       bool
+	IsBotTarget       bool
 }
 
 type ChannelIdentityManageCandidateQuery struct {
@@ -61,6 +62,12 @@ func ResolveChannelIdentityActor(channelID, operatorUserID, requestedTargetUserI
 	if operatorUserID == "" {
 		return nil, ErrChannelPermissionDenied
 	}
+	if parentID := ChannelDiscussionParentID(channelID); parentID != "" {
+		if !ChannelDiscussionCanRead(operatorUserID, channelID) {
+			return nil, ErrChannelPermissionDenied
+		}
+		channelID = parentID
+	}
 
 	channel, err := model.ChannelGet(channelID)
 	if err != nil {
@@ -96,13 +103,14 @@ func ResolveChannelIdentityActor(channelID, operatorUserID, requestedTargetUserI
 	}
 
 	ctx := &ChannelIdentityActorContext{
-		OperatorUserID: operatorUserID,
-		TargetUserID:   targetUserID,
-		WorldID:        channel.WorldID,
-		OperatorRank:   operatorRank,
-		TargetRank:     targetRank,
-		IsDelegated:    targetUserID != operatorUserID,
-		IsBotTarget:    targetIsBot,
+		ResourceChannelID: channelID,
+		OperatorUserID:    operatorUserID,
+		TargetUserID:      targetUserID,
+		WorldID:           channel.WorldID,
+		OperatorRank:      operatorRank,
+		TargetRank:        targetRank,
+		IsDelegated:       targetUserID != operatorUserID,
+		IsBotTarget:       targetIsBot,
 	}
 
 	if !ctx.IsDelegated {

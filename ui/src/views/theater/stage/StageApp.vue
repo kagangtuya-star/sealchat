@@ -75,7 +75,6 @@ import { generateInternalSurfaceLink, parseInternalSurfaceLink, resolveInternalS
 import { getUploadTimeoutMs } from '@/utils/uploadTimeout'
 import { uuid } from '@/utils/uuid'
 import { useAudioStudioStore } from '@/stores/audioStudio'
-import { compressImage } from '@/composables/useImageCompressor'
 import type { AudioAsset, AudioQuotaSummary } from '@/types/audio'
 import {
   WORLD_UNIT_PX,
@@ -148,7 +147,7 @@ import {
 } from './stage-coordinate-space'
 import { buildStageLayerRows, stageLayerSelectionExpansionIds } from './stage-layer-tree'
 import { stageSelectionRootIds } from './stage-selection'
-import { stageSceneTransitionKeyframes, stageSceneTransitionOptions, stageSurfaceTransitionFrame } from './stage-scene-transition'
+import { stageSceneObjectVisualSignature, stageSceneTransitionKeyframes, stageSceneTransitionOptions, stageSurfaceTransitionFrame } from './stage-scene-transition'
 import { createSurfaceTransitionController } from './stage-surface-transition'
 import { snapStageResizeBox, type StageGridResizeSession } from './stage-grid-resize'
 import {
@@ -170,6 +169,7 @@ import {
   theaterResourcePath as buildTheaterResourcePath,
   type TheaterStageMediaLocation,
 } from './stage-media'
+import { prepareTheaterMediaUpload } from './theater-media-upload'
 import StageDrawingToolbar, { type StageCanvasTool } from './StageDrawingToolbar.vue'
 import StageCopyToolbar from './StageCopyToolbar.vue'
 import StageGridToolbar from './StageGridToolbar.vue'
@@ -258,6 +258,7 @@ import TheaterCharacterStatsOverlay from './TheaterCharacterStatsOverlay.vue'
 import type { TheaterFloatingResource } from '@/utils/theaterFloatingBridge'
 import type { TheaterFloatingWindowAction, TheaterFloatingWindowSummary } from '../host/theater-floating-window'
 import type { TheaterDialogueRuntime } from '../dialogue/theater-dialogue-runtime'
+import { theaterDialogueMessageSource } from '../dialogue/theater-presentation-message-source'
 import type { TheaterChatBridgeStatus } from '../bridge/TheaterHostBridge'
 import type { TheaterEditorCommand, TheaterSection, TheaterSelection } from '@/components/theater-presentation/theaterPresentationEditorState'
 import type { TheaterPresentation, TheaterTransform, TheaterVisualStyle } from '@/types/theaterPresentation'
@@ -265,9 +266,10 @@ import TheaterPresentationPreview from '@/components/theater-presentation/Theate
 import TheaterEffectOverlay from '../effects/TheaterEffectOverlay.vue'
 import SceneOverlayStageHost from '../overlays/SceneOverlayStageHost.vue'
 import { TheaterEffectRuntime, type TheaterEffectPlayback } from '../effects/theater-effect-runtime'
+import type { TheaterEffectPanelAdapter } from '../effects/theater-effect-panel-adapter'
 import { TheaterSequenceRuntime } from '../sequences/theater-sequence-runtime'
-import { theaterSequencesFromServerState } from '../sequences/theater-sequence-types'
-import { isTheaterEffectObject, setTheaterEffectConfig, theaterEffectConfigFromObject } from '../effects/theater-effect-types'
+import { theaterSequencesFromServerState, THEATER_SEQUENCES_STATE_KEY, type TheaterSequence } from '../sequences/theater-sequence-types'
+import { createDefaultTheaterEffectConfig, isTheaterEffectObject, setTheaterEffectConfig, theaterEffectConfigFromObject } from '../effects/theater-effect-types'
 import {
   emptyTheaterPanelOrganizer,
   type TheaterPanelDomain,
@@ -1203,8 +1205,10 @@ const deleteTheaterAudioBatch = async (assets: AudioAsset[]) => {
   if (failed) stageMessage.warning(`${failed} 条音频删除失败；被引用素材不会删除`)
 }
 
+const effectMessageSource = theaterDialogueMessageSource(props.dialogueRuntime, { includeCurrent: true })
+const sequenceMessageSource = theaterDialogueMessageSource(props.dialogueRuntime)
 const effectRuntime = new TheaterEffectRuntime({
-  dialogueRuntime: props.dialogueRuntime,
+  messageSource: effectMessageSource,
   getObjects: () => Object.values(props.store.activeObjects.value),
   onStart: (playback) => {
     if (playback.config.audio?.assetId) {
@@ -1213,7 +1217,35 @@ const effectRuntime = new TheaterEffectRuntime({
   },
 })
 const unsubscribeEffectRuntime = effectRuntime.subscribe((playbacks) => { effectPlaybacks.value = playbacks })
+const sceneEffectAdapter: TheaterEffectPanelAdapter = {
+  add(kind) {
+    const object = props.store.addObject('effect')
+    object.name = kind === 'media' ? '新建媒体特效' : kind === 'web' ? '新建网页特效' : '新建内置特效'
+    setTheaterEffectConfig(object, createDefaultTheaterEffectConfig(kind))
+  },
+  edit(label, ids, update) {
+    const objects = ids.map((id) => props.store.activeObjects.value[id]).filter(isTheaterEffectObject)
+    if (!objects.length) return
+    props.store.beginObjectEdit(label)
+    objects.forEach(update)
+    props.store.commitObjectEdit()
+  },
+  select: (id) => props.store.selectObject(id),
+  remove: (ids) => props.store.removeObjects(ids),
+  preview: effectRuntime.preview,
+  move: (id, direction) => props.store.moveOrder(id, direction),
+  scene: {
+    isFixed: (id) => props.store.isSceneFixedObject(id),
+    setFixed: (id, value) => props.store.setEffectScope(id, value ? 'scene-fixed' : 'scene'),
+    setVisible: (id, value) => props.store.setObjectFlag(id, 'visible', value),
+    beginEdit: (label) => props.store.beginObjectEdit(label),
+    commitEdit: () => props.store.commitObjectEdit(),
+  },
+}
 const activeTheaterSequences = computed(() => theaterSequencesFromServerState(props.store.state.liveState.serverState))
+const commitSceneTheaterSequences = (sequences: TheaterSequence[]) => {
+  props.store.updateSceneServerStateExtension(props.store.state.activeSceneId, THEATER_SEQUENCES_STATE_KEY, sequences)
+}
 const sequenceClickObjectIds = computed(() => new Set(activeTheaterSequences.value
   .filter((sequence) => sequence.enabled)
   .flatMap((sequence) => sequence.triggers.flatMap((trigger) => (
@@ -1223,7 +1255,7 @@ const emitSequenceTriggered = (sequenceId: string, triggerId: string) => {
   emit('sequenceTriggered', { sequenceId, triggerId, executionId: actionId() })
 }
 const sequenceRuntime = new TheaterSequenceRuntime({
-  dialogueRuntime: props.dialogueRuntime,
+  messageSource: sequenceMessageSource,
   getSequences: () => activeTheaterSequences.value,
   onTrigger: emitSequenceTriggered,
 })
@@ -2053,7 +2085,7 @@ const updateEditingSceneTransition = (
   const current = editingSceneTransition.value
   if (patch.type === 'curtain') {
     editingSceneTransition.value = {
-      curtain: current.curtain,
+      ...current,
       enter: { ...current.enter, type: 'curtain' },
       exit: { ...current.exit, type: 'curtain' },
     }
@@ -2061,8 +2093,8 @@ const updateEditingSceneTransition = (
   }
   const phase = { ...current[direction], ...patch }
   editingSceneTransition.value = direction === 'enter'
-    ? { curtain: current.curtain, enter: phase, exit: { ...current.exit } }
-    : { curtain: current.curtain, enter: { ...current.enter }, exit: phase }
+    ? { ...current, enter: phase, exit: { ...current.exit } }
+    : { ...current, enter: { ...current.enter }, exit: phase }
 }
 
 const updateEditingSceneTransitionDuration = (direction: 'enter' | 'exit', value: number | null) => {
@@ -2936,6 +2968,7 @@ const sceneMorphTextCameras = new Map<string, HTMLDivElement>()
 let drawingDraftRoot: Konva.Group | null = null
 let pointerTraceRoot: Konva.Group | null = null
 let transformer: Konva.Transformer | null = null
+const stageTransformActive = ref(false)
 let selectionRect: Konva.Rect | null = null
 let selectionGroupHitArea: Konva.Rect | null = null
 let quickDeleteOutline: Konva.Rect | null = null
@@ -3564,7 +3597,7 @@ const quickToolOptionsFor = (tab: QuickToolTab): QuickToolOption[] => {
     url: quickToolUrl('character', `snapshot:${props.channelId}:${item.identityId}`),
   }))
   const snapshotCardIds = new Set(snapshotItems.map((item) => item.sourceCardId).filter(Boolean))
-  const cards = characterCardStore.cards
+  const cards = characterCardStore.getCardsByChannel(props.channelId)
     .filter((card) => !snapshotCardIds.has(card.id))
     .map((card) => ({
       id: card.id,
@@ -5107,7 +5140,19 @@ const selectObject = (objectId: string | null, additive = false) => {
   nextTick(updateTransformer)
 }
 
+const stopStageTransform = () => transformer?.stopTransform()
+const finishReleasedMouseTransform = (event: MouseEvent) => {
+  // A mouseup outside this window can be missed. Finish before Konva handles this move.
+  if (!(event.buttons & 1)) stopStageTransform()
+}
+const handleStageVisibilityChange = () => {
+  if (document.hidden) stopStageTransform()
+}
 const handleTheaterWindowBlur = () => {
+  if (transformer?.isTransforming()) {
+    stopStageTransform()
+    return
+  }
   if (iframeInteractionDisabled.value) return
   const activeElement = document.activeElement
   if (!(activeElement instanceof HTMLIFrameElement)) return
@@ -5525,6 +5570,7 @@ interface SceneMorphVisual {
 
 interface SceneMorphItem {
   object: StageObject
+  visualSignature: string
   visual: SceneMorphVisual
   ghost: Konva.Group | null
   textGhost: HTMLElement | null
@@ -5864,7 +5910,7 @@ const prepareSceneMorph = (captureCurrent: boolean, sceneId: string, previousSce
     started: false,
     completed: false,
   }
-  if (captureCurrent && sceneMorphStage) {
+  if (captureCurrent && sceneMorphStage && !nextTransition.disableObjectMorph && !previousTransition.disableObjectMorph) {
     const previousSceneObjects = props.store.state.scenes[previousSceneId]?.state.sceneObjects
       || props.store.state.liveState.sceneObjects
     const previous = new Map<string, SceneMorphItem>()
@@ -5882,6 +5928,7 @@ const prepareSceneMorph = (captureCurrent: boolean, sceneId: string, previousSce
       const textGhost = textElement ? textElement.cloneNode(true) as HTMLElement : null
       previous.set(object.id, {
         object: { ...object, transform: { ...object.transform }, metadata: { ...object.metadata } },
+        visualSignature: stageSceneObjectVisualSignature(object, previousSceneObjects),
         visual: {
           x: node.x(),
           y: node.y(),
@@ -5960,6 +6007,16 @@ const primeSceneMorphTargets = () => {
     const previous = snapshot.matches.get(object.id)
     if (!previous?.ghost) {
       snapshot.matches.delete(object.id)
+      return
+    }
+    if (
+      (Object.keys(target) as Array<keyof SceneMorphVisual>).every(key => previous.visual[key] === target[key])
+      && previous.visualSignature === stageSceneObjectVisualSignature(object, props.store.state.liveState.sceneObjects)
+    ) {
+      snapshot.matches.delete(object.id)
+      previous.ghost.remove()
+      previous.textGhost?.remove()
+      node.setAttrs(target)
       return
     }
     const morphRoot = sceneMorphRootFor(object.id)
@@ -8608,28 +8665,6 @@ const waitForResource = async (resourceId: string, scope = captureTheaterRequest
   throw new Error('图片处理超时')
 }
 
-const isAnimatedPNG = async (file: File) => {
-  let offset = 8
-  while (offset + 12 <= file.size) {
-    const header = new Uint8Array(await file.slice(offset, offset + 8).arrayBuffer())
-    if (header.length < 8) return false
-    const length = new DataView(header.buffer, header.byteOffset, header.byteLength).getUint32(0)
-    const type = String.fromCharCode(...header.slice(4, 8))
-    if (type === 'acTL') return true
-    if (type === 'IDAT' || type === 'IEND') return false
-    offset += 12 + length
-  }
-  return false
-}
-
-const prepareTheaterMedia = async (file: File) => {
-  const mimeType = normalizedFileType(file)
-  if (!supportedTheaterMedia.has(mimeType)) throw new Error('仅支持 PNG、APNG、JPEG、WebP、GIF、WebM')
-  if ((mimeType === 'image/png' || mimeType === 'image/apng') && await isAnimatedPNG(file)) return file
-  if (mimeType !== 'image/jpeg' && mimeType !== 'image/png') return file
-  return compressImage(file, { mimeType: 'image/webp' })
-}
-
 const theaterMediaDimensions = (file: File): Promise<{ width: number, height: number } | undefined> => new Promise((resolve) => {
   const url = URL.createObjectURL(file)
   const finish = (width?: number, height?: number) => {
@@ -8652,7 +8687,7 @@ const theaterMediaDimensions = (file: File): Promise<{ width: number, height: nu
 
 const uploadTheaterImageResource = async (file: File, targetObjectId = '', scope = captureTheaterRequestScope()) => {
   if (!scope.worldId || !scope.channelId) throw new Error('缺少小剧场频道信息')
-  const prepared = await prepareTheaterMedia(file)
+  const prepared = await prepareTheaterMediaUpload(file)
   const formData = new FormData()
   formData.append('file', prepared)
   formData.append('mediaKind', 'image')
@@ -9354,7 +9389,9 @@ onMounted(() => {
       ? snapStageResizeBox(newBox, gridResizeSession)
       : newBox,
   })
-  transformer.on('transformstart', () => {
+  transformer.on('transformstart', ({ evt }) => {
+    stageTransformActive.value = true
+    if (evt.type === 'mousedown') window.addEventListener('mousemove', finishReleasedMouseTransform, true)
     beginGridResize()
     if (!isBatchSelection.value || batchMoveBlocked.value) return
     const rootIds = [...selectedMovementRootIds()]
@@ -9370,6 +9407,8 @@ onMounted(() => {
     selectionGroupHitArea?.setAttrs({ visible: false, listening: false, draggable: false })
   })
   transformer.on('transformend', () => {
+    stageTransformActive.value = false
+    window.removeEventListener('mousemove', finishReleasedMouseTransform, true)
     finishGridResize()
     const rootIds = batchTransformRootIds
     batchTransformRootIds = null
@@ -9536,6 +9575,8 @@ onMounted(() => {
   window.addEventListener('pointerup', stopPanelDrag)
   window.addEventListener('pointercancel', stopPanelDrag)
   window.addEventListener('blur', handleTheaterWindowBlur)
+  window.addEventListener('pointercancel', stopStageTransform, true)
+  document.addEventListener('visibilitychange', handleStageVisibilityChange)
   window.addEventListener('keydown', handleStageShortcut)
   if (canManageResources.value) void fetchTheaterAudioAssets()
 })
@@ -9772,6 +9813,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerup', stopPanelDrag)
   window.removeEventListener('pointercancel', stopPanelDrag)
   window.removeEventListener('blur', handleTheaterWindowBlur)
+  window.removeEventListener('pointercancel', stopStageTransform, true)
+  window.removeEventListener('mousemove', finishReleasedMouseTransform, true)
+  document.removeEventListener('visibilitychange', handleStageVisibilityChange)
   window.removeEventListener('keydown', handleStageShortcut)
   document.removeEventListener('pointerdown', unlockTheaterAudio, true)
   document.removeEventListener('touchstart', unlockTheaterAudio, true)
@@ -10273,6 +10317,7 @@ onBeforeUnmount(() => {
       <div
         ref="viewportRef"
         class="theater-stage-viewport"
+        :data-transforming="stageTransformActive || undefined"
         :class="{ 'is-viewing': props.presentationOnly || viewToolActive, 'is-drawing': activeCanvasTool && activeCanvasTool !== 'eraser', 'is-erasing': activeCanvasTool === 'eraser', 'is-quick-deleting': quickDeleteActive, 'is-iframe-interaction-disabled': props.presentationOnly || iframeInteractionDisabled }"
         @dragover.prevent
         @drop.prevent="handleCanvasDrop"
@@ -10368,6 +10413,7 @@ onBeforeUnmount(() => {
           :world-id="worldId"
           :channel-id="channelId"
           :compact="props.pipCompact === true"
+          :top-inset="props.presentationOnly ? 0 : (props.pipCompact ? 32 : 46) + (canEditAllObjects && componentActionsExpanded && !props.pipMinimal ? (props.pipCompact ? 32 : 40) : 0)"
           @open-character-card="emit('openCharacterCard', $event)"
         />
         <TheaterDialogueOverlay
@@ -10739,6 +10785,10 @@ onBeforeUnmount(() => {
                   @update:value="updateEditingSceneTransitionDuration('enter', $event)"
                 ><template #suffix>ms</template></n-input-number>
               </div>
+              <label class="theater-scene-editor__morph">
+                <span>关闭进出场景元件切换过渡</span>
+                <n-switch v-model:value="editingSceneTransition.disableObjectMorph" size="small" aria-label="关闭进出场景元件切换过渡" />
+              </label>
               <small
                 v-if="editingSceneTransition.enter.type === 'curtain' || editingSceneTransition.exit.type === 'curtain'"
                 class="theater-scene-editor__transition-hint"
@@ -11589,8 +11639,9 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <TheaterEffectPanel
-          :store="store"
-          :runtime="effectRuntime"
+          :objects="Object.values(store.activeObjects.value)"
+          :selected-id="store.state.selectedObjectId"
+          :adapter="sceneEffectAdapter"
           :can-edit="canEditAllObjects"
           :can-upload="canUploadResources"
           :editing-target="effectEditingTarget"
@@ -11621,7 +11672,10 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <TheaterSequencePanel
-          :store="store"
+          :scope-id="store.state.activeSceneId"
+          :sequences="activeTheaterSequences"
+          :scene="{ scenes: store.scenes.value, objects: store.activeObjects.value, persistentObjects: store.state.persistentObjects }"
+          :commit-sequences="commitSceneTheaterSequences"
           :can-edit="canEditAllObjects"
           :can-test="canTriggerActions"
           @test="emitSequenceTriggered($event, 'manual')"
@@ -12114,6 +12168,7 @@ onBeforeUnmount(() => {
 .theater-surface-view-controls.is-expanded { padding: 2px 4px; background: color-mix(in srgb, var(--theater-panel) 75%, transparent); }
 .theater-surface-view-toggle { flex: 0 0 auto; }
 .theater-surface-view-actions { display: flex; align-items: center; gap: 2px; }
+.theater-stage-viewport[data-transforming] :deep(iframe) { pointer-events: none !important; }
 .theater-stage-viewport.is-iframe-interaction-disabled :deep(.theater-iframe-visual-object),
 .theater-stage-viewport.is-iframe-interaction-disabled :deep(.theater-iframe-visual-object__frame) { pointer-events: none !important; }
 .theater-stage-viewport.is-iframe-interaction-disabled :deep(.theater-iframe-visual-object *) { pointer-events: none !important; }
@@ -12337,6 +12392,7 @@ onBeforeUnmount(() => {
 .theater-scene-music-preview li.is-current { color: var(--sc-primary, #63a8ff); }
 .theater-scene-editor__transition { display: grid; grid-template-columns: 58px minmax(0, 1fr) 104px; align-items: center; gap: 6px; color: var(--sc-text-secondary, #b5b5c5); font-size: 11px; }
 .theater-scene-editor__transition-hint { color: var(--sc-fg-muted, #71717a); font-size: 10px; line-height: 1.4; }
+.theater-scene-editor__morph { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--sc-text-secondary, #b5b5c5); font-size: 11px; }
 .theater-scene-editor__actions { display: flex; justify-content: flex-end; gap: 6px; }
 .theater-object-editor__transform { display: grid; grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 6px 8px; }
 .theater-object-editor__transform label { color: var(--sc-text-secondary, #b5b5c5); font-size: 12px; }

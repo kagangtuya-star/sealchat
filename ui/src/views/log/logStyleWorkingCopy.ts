@@ -189,7 +189,7 @@ export const templateStarter = (kind: TemplateStarterKind, id: string, elementTy
       return { html: ELEMENT_STARTERS[elementType] || ELEMENT_STARTERS.heading };
     case 'custom':
       return {
-        html: `<aside class="${cls}"><strong data-log-text="props.label"></strong><p data-log-text="text"></p></aside>`,
+        html: `<aside class="${cls}" data-log-pagination="flow"><strong data-log-text="props.label"></strong><p data-log-split="body" data-log-text="text"></p></aside>`,
         schema: {
           type: 'object',
           additionalProperties: false,

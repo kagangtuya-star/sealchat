@@ -198,6 +198,25 @@ func EnqueueAppNotificationForMessageWithMeow(messageID, webURL, publicOrigin, f
 	if err != nil || world == nil {
 		return err
 	}
+	// 讨论区消息只通知关注者与被提及者（二者仍须可访问讨论区），不向整个父频道推送。
+	var discussionAudience map[string]bool
+	if channel.DiscussionParentID != "" {
+		discussionAudience = map[string]bool{}
+		for _, id := range ChannelDiscussionFollowerIDs(channel.ID) {
+			discussionAudience[id] = true
+		}
+		for id := range CollectMentionTargetIDsFromContent(message.Content) {
+			if id != "all" && ChannelDiscussionCanRead(id, channel.ID) {
+				discussionAudience[id] = true
+			}
+		}
+	}
+	canReadChannel := func(userID string) bool {
+		if discussionAudience != nil {
+			return discussionAudience[userID]
+		}
+		return IsWorldMember(channel.WorldID, userID) && CanReadChannelByUserId(userID, channel.ID)
+	}
 	instanceID := ""
 	if len(devices) > 0 {
 		instanceID, err = model.EnsureAppNotificationInstanceID()
@@ -249,7 +268,7 @@ func EnqueueAppNotificationForMessageWithMeow(messageID, webURL, publicOrigin, f
 	for _, device := range devices {
 		canRead, known := canReadByUser[device.UserID]
 		if !known {
-			canRead = IsWorldMember(channel.WorldID, device.UserID) && CanReadChannelByUserId(device.UserID, channel.ID)
+			canRead = canReadChannel(device.UserID)
 			canReadByUser[device.UserID] = canRead
 		}
 		preference := preferences[device.UserID]
@@ -268,6 +287,13 @@ func EnqueueAppNotificationForMessageWithMeow(messageID, webURL, publicOrigin, f
 			return err
 		}
 		DefaultAppNotificationHub.Enqueue(device.ID, BuildAppNotificationEvent(source, device.UserID, sequence, instanceID, webURL))
+	}
+	if discussionAudience != nil {
+		for _, preference := range externalPreferences {
+			if _, known := canReadByUser[preference.UserID]; !known {
+				canReadByUser[preference.UserID] = discussionAudience[preference.UserID]
+			}
+		}
 	}
 	serverChanErr := sendServerChanAppNotifications(source, webURL, canReadByUser, externalPreferences)
 	barkErr := sendBarkAppNotifications(source, webURL, publicOrigin, faviconURL, canReadByUser, externalPreferences)

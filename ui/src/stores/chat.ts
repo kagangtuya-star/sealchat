@@ -6,6 +6,7 @@ import type { User, Opcode, GatewayPayloadStructure, Channel, Event, GuildMember
 import type { APIChannelCreateResp, APIChannelListResp, APIMessage, AvatarDecoration, BotWhisperForwardConfig, ChannelAddWorldMembersResponse, ChannelIcOocRoleConfig, ChannelIdentity, ChannelIdentityFolder, ChannelIdentityManageCandidate, ChannelIdentityManageCandidatesResponse, ChannelIdentityVariant, ChannelMemberCandidatesResponse, ChannelRoleModel, ExportTaskListResponse, FriendInfo, FriendRequestModel, MessageReaction, MessageReactionEvent, PaginationListResponse, SatoriMessage, SChannel, UserInfo, UserRoleModel } from '@/types';
 import type { TheaterPresentation, TheaterPresentationPatch, WorldTheaterPresentationTemplate } from '@/types/theaterPresentation';
 import type { AudioPlaybackStatePayload } from '@/types/audio';
+import type { WorldMessageStatsByChannel, WorldMessageStatsOverview, WorldMessageStatsQuery, WorldMessageStatsTimeline } from '@/types/worldMessageStats';
 import { nanoid } from 'nanoid'
 import { groupBy } from 'lodash-es';
 import { Emitter } from '@/utils/event';
@@ -29,6 +30,7 @@ import { normalizeStoredChannelIcOocMode, resolveChannelRestorePreference, resol
 import { isMobileBrowserRuntime, resolveWindowFocusState, shouldSuppressExternalNotification } from '@/utils/windowFocusState';
 import { canCreateChannelSession } from '@/utils/channelCreateGuard';
 import { buildAutoCorrectPunctuationExportPayload } from '@/utils/exportPunctuationOption';
+import { fetchDiscussion } from '@/features/channel-discussion/api';
 
 const inFlightChannelIdentityLoads = new Map<string, Promise<ChannelIdentity[]>>();
 const inFlightChannelIdentityVariantLoads = new Map<string, Promise<Record<string, ChannelIdentityVariant[]>>>();
@@ -199,6 +201,10 @@ interface ChatState {
     channelId: string,
     messageId: string,
     summary: string,
+    /** 插到目标上方或下方；菜单指定位置固定为 before。 */
+    position: 'before' | 'after',
+    /** menu：持续生效直到取消；drag：只绑定当前草稿，发送或清空草稿后解除。 */
+    source: 'menu' | 'drag',
   },
 
   messageMenu: {
@@ -1203,6 +1209,8 @@ export const useChatStore = defineStore({
       channelId: '',
       messageId: '',
       summary: '',
+      position: 'before',
+      source: 'menu',
     },
 
     messageMenu: {
@@ -1917,17 +1925,26 @@ export const useChatStore = defineStore({
       this.curReplyTo = item;
     },
 
-    setMessageInsertTarget(payload: { channelId: string; messageId: string; summary?: string }) {
+    setMessageInsertTarget(payload: {
+      channelId: string;
+      messageId: string;
+      summary?: string;
+      position?: 'before' | 'after';
+      source?: 'menu' | 'drag';
+    }) {
       const channelId = String(payload?.channelId || '').trim();
       const messageId = String(payload?.messageId || '').trim();
       if (!channelId || !messageId) {
         return;
       }
+      // 拖动与菜单共用同一目标，最后一次操作生效；旧调用默认插到上方且持续生效。
       this.messageInsertTarget = {
         enabled: true,
         channelId,
         messageId,
         summary: String(payload?.summary || '').trim(),
+        position: payload?.position === 'after' ? 'after' : 'before',
+        source: payload?.source === 'drag' ? 'drag' : 'menu',
       };
     },
 
@@ -1941,6 +1958,8 @@ export const useChatStore = defineStore({
         channelId: '',
         messageId: '',
         summary: '',
+        position: 'before',
+        source: 'menu',
       };
     },
 
@@ -2435,6 +2454,21 @@ export const useChatStore = defineStore({
       return resp.data;
     },
 
+    async worldMessageStatsOverview(worldId: string, params?: WorldMessageStatsQuery) {
+      const resp = await api.get<WorldMessageStatsOverview>(`/api/v1/worlds/${encodeURIComponent(worldId)}/stats/overview`, { params });
+      return resp.data;
+    },
+
+    async worldMessageStatsByChannel(worldId: string, params?: WorldMessageStatsQuery) {
+      const resp = await api.get<WorldMessageStatsByChannel>(`/api/v1/worlds/${encodeURIComponent(worldId)}/stats/by-channel`, { params });
+      return resp.data;
+    },
+
+    async worldMessageStatsTimeline(worldId: string, params?: WorldMessageStatsQuery) {
+      const resp = await api.get<WorldMessageStatsTimeline>(`/api/v1/worlds/${encodeURIComponent(worldId)}/stats/timeline`, { params });
+      return resp.data;
+    },
+
     async worldMemberSetRole(worldId: string, userId: string, role: string) {
       const resp = await api.post(`/api/v1/worlds/${worldId}/members/${userId}/role`, { role });
       return resp.data;
@@ -2758,7 +2792,10 @@ export const useChatStore = defineStore({
         this.firstUnreadInfo = null;
       }
 
-      persistLastChannelForWorld(this.currentWorldId, id);
+      // 讨论区只在分屏中打开，不作为世界的“上次所在频道”。
+      if (!nextChannel.discussionParentId) {
+        persistLastChannelForWorld(this.currentWorldId, id);
+      }
       this.setIcMode(this.resolveChannelSessionRestoreMode(id).mode, id, undefined, { persist: false });
       this.setChannelUnreadCount(id, 0);
       this.setChannelMentionState(id, false);
@@ -4075,9 +4112,19 @@ export const useChatStore = defineStore({
       if (!channelId || !permKey) {
         return false;
       }
-      const targetUser = userId || useUserStore().info.id;
+      const currentUser = useUserStore().info.id;
+      const targetUser = userId || currentUser;
       if (!targetUser) {
         return false;
+      }
+      const channel = this.curChannel?.id === channelId ? this.curChannel : this.findChannelById(channelId);
+      if (channel?.discussionParentId && permKey === 'func_channel_text_send') {
+        // 讨论区不创建独立角色；发送能力还受受众、锁定与归档限制，以服务端当前用户视图为准。
+        if (this.observerMode || targetUser !== currentUser) {
+          return false;
+        }
+        const discussion = await fetchDiscussion(channelId);
+        return discussion.permissions?.canSend === true;
       }
       await this.ensureChannelPermissionCache(channelId);
       if (!this.channelMemberPermMap[channelId]) {
@@ -5179,6 +5226,12 @@ export const useChatStore = defineStore({
         orderKey?: number;
         identityId?: string | null;
         identityVariantId?: string | null;
+        /** 同一份输入草稿的标识，仅用于关联预览与停止事件。 */
+        draftId?: string;
+        /** 草稿已输入时长（本机单调计时），服务端换算为服务端时间的输入起点。 */
+        draftElapsedMs?: number;
+        /** 草稿明确落位；新客户端每次输入更新都携带，auto 表示明确恢复自动。 */
+        placement?: { mode: 'auto' } | { mode: 'before' | 'after'; messageId: string };
       },
     ) {
       const targetChannelId = channelId || this.curChannel?.id;
@@ -5225,6 +5278,17 @@ export const useChatStore = defineStore({
         }
         if (typeof extra?.orderKey === 'number' && Number.isFinite(extra.orderKey) && extra.orderKey > 0) {
           payload.order_key = extra.orderKey;
+        }
+        if (extra?.draftId) {
+          payload.draft_id = extra.draftId;
+        }
+        if (typeof extra?.draftElapsedMs === 'number' && Number.isFinite(extra.draftElapsedMs) && extra.draftElapsedMs >= 0) {
+          payload.draft_elapsed_ms = Math.floor(extra.draftElapsedMs);
+        }
+        if (extra?.placement) {
+          payload.placement = extra.placement.mode === 'auto'
+            ? { mode: 'auto' }
+            : { mode: extra.placement.mode, message_id: extra.placement.messageId };
         }
         const debugEnabled =
           typeof window !== 'undefined' &&
@@ -6621,6 +6685,7 @@ export const useChatStore = defineStore({
         file_name?: string;
         message?: string;
         finished_at?: number;
+        log_pdf_warnings?: Partial<Record<'ANCHOR_GROUP_BREAK' | 'ANCHOR_GROUP_OVERSIZE', number>>;
       };
     },
 

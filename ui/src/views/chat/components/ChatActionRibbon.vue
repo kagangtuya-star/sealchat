@@ -17,6 +17,7 @@ import {
   Palette,
   Photo as PhotoIcon,
   Star as StarIcon,
+  Stars as PresentationIcon,
   Upload as UploadIcon,
   Users as UsersIcon,
   Volume as SpeechIcon,
@@ -28,7 +29,7 @@ import {
   Bolt as ShortcutCommandIcon,
   Bookmark as MessageFavoritesIcon,
 } from '@vicons/tabler'
-import { DocumentTextOutline, MailOutline, NotificationsOutline } from '@vicons/ionicons5'
+import { ChatbubblesOutline, DocumentTextOutline, MailOutline, NotificationsOutline } from '@vicons/ionicons5'
 import ObserverFilterModal from '../../components/ObserverFilterModal.vue'
 import { useSpeechStore } from '@/features/tts/store'
 import TTSWorldActivationDialog from '@/features/tts/TTSWorldActivationDialog.vue'
@@ -67,6 +68,8 @@ interface Props {
   messageFavoritesEnabled?: boolean
   messageFavoritesActive?: boolean
   channelImagesActive?: boolean
+  discussionEnabled?: boolean
+  discussionActive?: boolean
   battleSummaryEnabled?: boolean
   battleSummaryActive?: boolean
   canImport?: boolean
@@ -75,6 +78,8 @@ interface Props {
   splitActive?: boolean
   theaterEnabled?: boolean
   theaterActive?: boolean
+  worldPresentationEnabled?: boolean
+  worldPresentationActive?: boolean
   icOocSplitEnabled?: boolean
   icOocSplitActive?: boolean
   stickyNoteEnabled?: boolean
@@ -114,9 +119,11 @@ interface Emits {
   (e: 'open-favorites'): void
   (e: 'open-message-favorites'): void
   (e: 'open-channel-images'): void
+  (e: 'open-discussions'): void
   (e: 'open-battle-summary'): void
   (e: 'open-split'): void
   (e: 'open-theater', mode: 'standard' | 'pip'): void
+  (e: 'open-world-presentation'): void
   (e: 'open-ic-ooc-split', side: 'left' | 'right'): void
   (e: 'open-inline-chat-split'): void
   (e: 'toggle-sticky-note'): void
@@ -202,6 +209,13 @@ const defaultActionButtons = computed<ActionButton[]>(() => {
     { key: 'export', label: '导出记录', icon: DownloadIcon, emitEvent: 'open-export', activeKey: 'exportActive' },
     { key: 'gallery', label: '表情资源', icon: EmojiIcon, emitEvent: 'open-gallery', activeKey: 'galleryActive' },
     { key: 'channel-images', label: '图片浏览', icon: PhotoIcon, emitEvent: 'open-channel-images', activeKey: 'channelImagesActive' },
+    ...(props.discussionEnabled ? [{
+      key: 'discussions',
+      label: '讨论区',
+      icon: ChatbubblesOutline,
+      emitEvent: 'open-discussions',
+      activeKey: 'discussionActive' as const,
+    }] : []),
     { key: 'clue-box', label: props.clueBoxAttention ? '线索箱 ·' : '线索箱', icon: ClueBoxIcon, emitEvent: 'toggle-clue-box', activeKey: 'clueBoxActive', disabled: () => props.clueBoxEnabled === false },
     { key: 'clue-board', label: '线索画板', icon: ClueBoardIcon, emitEvent: 'open-clue-board', activeKey: 'clueBoardActive', disabled: () => props.clueBoardEnabled === false || props.clueBoxEnabled === false },
     { key: 'battle-summary', label: '战报总结', icon: DocumentTextOutline, emitEvent: 'open-battle-summary', activeKey: 'battleSummaryActive', disabled: () => props.battleSummaryEnabled === false },
@@ -276,6 +290,9 @@ const defaultActionButtons = computed<ActionButton[]>(() => {
   buttons.push({ key: 'observer-link-management', label: '旁观链接', icon: ObserverLinkIcon, emitEvent: 'open-observer-link-management', activeKey: 'worldManagementActive' })
   buttons.push({ key: 'custom-ui-management', label: '定制界面', icon: CustomUiIcon, emitEvent: 'open-custom-ui-management', activeKey: 'worldManagementActive' })
   buttons.push({ key: 'input-stats', label: '输入统计', icon: DocumentTextOutline, emitEvent: 'open-input-stats', activeKey: 'accountUtilityActive' })
+  if (props.worldPresentationEnabled) {
+    buttons.push({ key: 'world-presentation', label: '演出与特效', icon: PresentationIcon, emitEvent: 'open-world-presentation', activeKey: 'worldPresentationActive' })
+  }
   buttons.push({ key: 'app-notification-settings', label: 'APP 推送', icon: NotificationsOutline, emitEvent: 'open-app-notification-settings', activeKey: 'accountUtilityActive' })
 
   // 诊断与提醒入口固定收在最后。

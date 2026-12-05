@@ -7,7 +7,10 @@ import type {
   LogAppearancePatch,
   LogAppearancePreview,
   LogAppearanceSelection,
+  LogElementAnchorChange,
+  LogElementPlacement,
   LogProtocolMessage,
+  LogReorderHistoryReceipt,
 } from '@/types/log';
 
 const WS_ERROR_CODE = /^([A-Z][A-Z_]{2,})(?::\s*(.*))?$/s;
@@ -96,6 +99,15 @@ export interface BatchMessageTarget {
   items: Array<{ messageId: string; expectedVersion: number }>;
 }
 
+export interface LogMessageReorderDraft {
+  projectId: string;
+  sectionId: string;
+  expectedVersion: number;
+  placements: LogElementPlacement[];
+  visualStep?: boolean;
+  history?: { sourceVersion: number; sourceHead?: string };
+}
+
 const batchBase = (t: BatchMessageTarget, prefix: string) => ({
   channel_id: t.channelId,
   message_ids: t.items.map((it) => it.messageId),
@@ -119,6 +131,7 @@ export const removeMessagesBatch = async (t: BatchMessageTarget) => {
 export const relocateMessagesBatch = async (
   t: BatchMessageTarget,
   plan: { placement: 'before' | 'after'; groups: Array<{ messageIds: string[]; targetMessageId: string }> },
+  logDraft?: LogMessageReorderDraft,
 ) => {
   const base = batchBase(t, 'relocate-batch');
   const single = plan.groups.length === 1 ? plan.groups[0] : null;
@@ -127,12 +140,14 @@ export const relocateMessagesBatch = async (
     expected_versions: base.expected_versions,
     client_op_id: base.client_op_id,
     placement: plan.placement,
+    ...(logDraft ? { log_draft: logDraft } : {}),
     ...(single
       ? { message_ids: single.messageIds, target_message_id: single.targetMessageId }
       : { groups: plan.groups.map((g) => ({ message_ids: g.messageIds, target_message_id: g.targetMessageId })) }),
   };
-  const result = await send<{ message_ids?: string[] } | null>('message.relocate.batch', payload);
-  if ((result?.message_ids?.length || 0) !== t.items.length) {
+  const result = await send<{ message_ids?: string[]; draft_version?: number; history?: LogReorderHistoryReceipt } | null>('message.relocate.batch', payload);
+  if (result?.message_ids?.length !== t.items.length || (logDraft && result.draft_version !== logDraft.expectedVersion + 1
+    && !(logDraft.history && result.draft_version === logDraft.expectedVersion))) {
     throw new LogDomainError('COMMAND_FAILED', '移动结果与所选消息不一致，请重新加载后确认');
   }
   return result;
@@ -148,6 +163,30 @@ export const reorderMessage = (t: MessageTarget, placement: { afterId?: string; 
     after_id: placement.afterId || '',
     before_id: placement.beforeId || '',
   });
+
+/** LOG 落点：原消息排序与元素锚点在同一事务中提交，普通聊天排序不受影响。 */
+export const reorderLogMessage = (
+  t: MessageTarget,
+  placement: { afterId?: string; beforeId?: string },
+  logDraft: LogMessageReorderDraft,
+) => send<{ draft_version: number; history?: LogReorderHistoryReceipt }>('message.reorder.log', {
+  ...base(t, 'reorder-log'),
+  after_id: placement.afterId || '',
+  before_id: placement.beforeId || '',
+  log_draft: logDraft,
+});
+
+export const restoreLogMessageOrder = (input: {
+  projectId: string; sectionId: string; channelId: string; token: string; sourceHead: string; expectedVersion: number; clientOpId: string;
+}) => send<{ draft_version: number; history: LogReorderHistoryReceipt; placements: LogElementAnchorChange[]; reordered: boolean }>('message.reorder.restore', {
+  channel_id: input.channelId,
+  project_id: input.projectId,
+  section_id: input.sectionId,
+  token: input.token,
+  source_head: input.sourceHead,
+  expected_version: input.expectedVersion,
+  client_op_id: input.clientOpId,
+});
 
 export const previewAppearanceBatch = (input: { channelId: string; selection: LogAppearanceSelection; patch: LogAppearancePatch }) => {
   const selection: Record<string, unknown> = {

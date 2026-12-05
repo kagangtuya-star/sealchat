@@ -32,7 +32,80 @@ func GetPerm() *gorbac.RBAC {
 // 	return perm.IsGranted(role, permission, nil)
 // }
 
+// discussionDelegablePermissions 是讨论区可以向父频道委托判定的权限集合：
+// 查看、发送与消息级管理。其他频道管理类权限（频道设置、角色、成员、iForm、小剧场等）
+// 在讨论区上一律拒绝，讨论区自身的管理只能走专用接口，避免借讨论区获得父频道资源管理权。
+var discussionDelegablePermissions = map[string]struct{}{
+	PermFuncChannelRead.ID():                  {},
+	PermFuncChannelReadAll.ID():               {},
+	PermFuncChannelTextSend.ID():              {},
+	PermFuncChannelTextSendAll.ID():           {},
+	PermFuncChannelTextSendOOC.ID():           {},
+	PermFuncChannelFileSend.ID():              {},
+	PermFuncChannelAudioSend.ID():             {},
+	PermFuncChannelMessagePin.ID():            {},
+	PermFuncChannelMessageArchive.ID():        {},
+	PermFuncChannelMessageDelete.ID():         {},
+	PermFuncChannelMessageReadWhisperAll.ID(): {},
+}
+
+// resolveDiscussionPermissionTarget 把讨论区上的权限判定转换为父频道上的判定。
+// 返回 handled=true 时调用方应直接使用 allowed 结果。
+func resolveDiscussionPermissionTarget(uid string, ch *model.ChannelModel, permissions []gorbac.Permission) (parentID string, delegated []gorbac.Permission, handled bool) {
+	if ch == nil || ch.DiscussionParentID == "" {
+		return "", nil, false
+	}
+	parent, err := model.ChannelGet(ch.DiscussionParentID)
+	if err != nil || parent == nil || parent.ID == "" || parent.DiscussionParentID != "" ||
+		strings.EqualFold(parent.Status, model.ChannelStatusDeleted) {
+		return "", nil, true
+	}
+	// 所有底层读写入口都必须满足世界准入，不能借公开父频道的 visitor 角色绕过。
+	if parent.WorldID != "" && !CanWithSystemRole(uid, PermModAdmin) {
+		var count int64
+		if err := model.GetDB().Model(&model.WorldMemberModel{}).
+			Where("world_id = ? AND user_id = ?", parent.WorldID, uid).Count(&count).Error; err != nil {
+			return "", nil, true
+		}
+		if count == 0 {
+			// 已绑定机器人是频道的系统参与者，不要求额外创建世界成员行。
+			user := model.UserGet(uid)
+			if user == nil || !user.IsBot {
+				return "", nil, true
+			}
+			if err := model.GetDB().Model(&model.UserRoleMappingModel{}).
+				Where("user_id = ? AND role_type = ? AND role_id IN ?", uid, "channel", parent.BotBindingRoleIDs()).Count(&count).Error; err != nil || count == 0 {
+				return "", nil, true
+			}
+		}
+	}
+	if !model.ChannelDiscussionAudienceAllows(ch.ID, uid) {
+		return "", nil, true
+	}
+	if !CanWithChannelRole(uid, parent.ID, PermFuncChannelRead, PermFuncChannelReadAll) {
+		return "", nil, true
+	}
+	for _, p := range permissions {
+		if _, ok := discussionDelegablePermissions[p.ID()]; ok {
+			delegated = append(delegated, p)
+		}
+	}
+	if len(delegated) == 0 {
+		return "", nil, true
+	}
+	return ch.DiscussionParentID, delegated, true
+}
+
 func canBase(uid, channelId, roleType string, permissions ...gorbac.Permission) bool {
+	if channelId != "" {
+		if ch, _ := model.ChannelGet(channelId); ch != nil && ch.DiscussionParentID != "" {
+			parentID, delegated, _ := resolveDiscussionPermissionTarget(uid, ch, permissions)
+			if parentID == "" || parentID == channelId {
+				return false
+			}
+			return canBase(uid, parentID, roleType, delegated...)
+		}
+	}
 	roles, _ := model.UserRoleMappingListByUserID(uid, channelId, roleType)
 
 	if channelId != "" {
@@ -61,6 +134,14 @@ func CanWithSystemRole(uid string, permissions ...gorbac.Permission) bool {
 
 func CanWithChannelRole(uid string, channelId string, permissions ...gorbac.Permission) bool {
 	ch, _ := model.ChannelGet(channelId)
+	if ch != nil && ch.DiscussionParentID != "" {
+		// 讨论区不嵌套：父频道本身不会是讨论区，递归只会发生一次。
+		parentID, delegated, _ := resolveDiscussionPermissionTarget(uid, ch, permissions)
+		if parentID == "" || parentID == channelId {
+			return false
+		}
+		return CanWithChannelRole(uid, parentID, delegated...)
+	}
 	if ch.RootId != "" {
 		// 如果是子频道，若根节点频道允许，则同时允许
 		var newPerm []gorbac.Permission

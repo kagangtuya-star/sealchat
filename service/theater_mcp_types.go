@@ -26,11 +26,12 @@ type TheaterMCPTransitionPhase struct {
 	DurationMS int64  `json:"durationMs"`
 }
 type TheaterMCPTransition struct {
-	Curtain    *bool                      `json:"curtain,omitempty"`
-	Enter      *TheaterMCPTransitionPhase `json:"enter,omitempty"`
-	Exit       *TheaterMCPTransitionPhase `json:"exit,omitempty"`
-	Type       string                     `json:"type,omitempty"`
-	DurationMS *int64                     `json:"durationMs,omitempty"`
+	Curtain            *bool                      `json:"curtain,omitempty"`
+	DisableObjectMorph *bool                      `json:"disableObjectMorph,omitempty"`
+	Enter              *TheaterMCPTransitionPhase `json:"enter,omitempty"`
+	Exit               *TheaterMCPTransitionPhase `json:"exit,omitempty"`
+	Type               string                     `json:"type,omitempty"`
+	DurationMS         *int64                     `json:"durationMs,omitempty"`
 }
 type TheaterMCPAudio struct {
 	AssetID string  `json:"assetId"`

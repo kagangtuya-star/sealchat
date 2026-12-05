@@ -19,6 +19,7 @@ import (
 
 type MessageExportWorkerConfig struct {
 	StorageDir          string
+	RetentionDays       int
 	HTMLPageSizeDefault int
 	HTMLPageSizeMax     int
 	HTMLMaxConcurrency  int
@@ -31,7 +32,7 @@ var (
 )
 
 // StartMessageExportWorker 启动后台导出任务处理协程。
-// 返回通道在 worker 及其 PDF 任务完成清理后关闭，供 shutdown 等待。
+// 返回通道在 worker、历史结果清理及其 PDF 任务退出后关闭，供 shutdown 等待。
 func StartMessageExportWorker(ctx context.Context, cfg MessageExportWorkerConfig) <-chan struct{} {
 	if cfg.StorageDir == "" {
 		cfg.StorageDir = "./data/exports"
@@ -62,6 +63,17 @@ func StartMessageExportWorker(ctx context.Context, cfg MessageExportWorkerConfig
 }
 
 func runMessageExportWorker(ctx context.Context, cfg MessageExportWorkerConfig) {
+	cleanupCtx, stopCleanup := context.WithCancel(ctx)
+	cleanupDone := make(chan struct{})
+	go func() {
+		defer close(cleanupDone)
+		runMessageExportCleanup(cleanupCtx, cfg.RetentionDays)
+	}()
+	defer func() {
+		stopCleanup()
+		<-cleanupDone
+	}()
+
 	var pdfJobs sync.WaitGroup
 	defer pdfJobs.Wait()
 	ticker := time.NewTicker(2 * time.Second)
@@ -414,6 +426,10 @@ func markJobFailed(job *model.MessageExportJobModel, cause error) error {
 }
 
 func markJobDone(job *model.MessageExportJobModel, filePath, fileName string) error {
+	return markJobDoneWithExtraOptions(job, filePath, fileName, nil)
+}
+
+func markJobDoneWithExtraOptions(job *model.MessageExportJobModel, filePath, fileName string, extraOptions *string) error {
 	fileSize := int64(0)
 	if info, err := os.Stat(filePath); err == nil {
 		fileSize = info.Size()
@@ -425,6 +441,9 @@ func markJobDone(job *model.MessageExportJobModel, filePath, fileName string) er
 		"file_size":   fileSize,
 		"error_msg":   "",
 		"finished_at": time.Now(),
+	}
+	if extraOptions != nil {
+		updates["extra_options"] = *extraOptions
 	}
 	return model.GetDB().Model(&model.MessageExportJobModel{}).
 		Where("id = ?", job.ID).

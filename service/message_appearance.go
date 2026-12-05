@@ -19,6 +19,9 @@ func ChannelMemberRoleRanks(channel *model.ChannelModel, userIDs []string) (map[
 	if len(userIDs) == 0 {
 		return out, nil
 	}
+	if parent := channelDiscussionRankParent(channel); parent != nil {
+		return ChannelMemberRoleRanks(parent, userIDs)
+	}
 	var roles []model.UserRoleMappingModel
 	if err := model.GetDB().Where("user_id IN ? AND role_type = ? AND role_id LIKE ?", userIDs, "channel", "ch-"+channel.ID+"-%").Find(&roles).Error; err != nil {
 		return nil, err
@@ -51,9 +54,28 @@ func ChannelMemberRoleRanks(channel *model.ChannelModel, userIDs []string) (map[
 	return out, nil
 }
 
+// channelDiscussionRankParent 讨论区的成员等级沿用父频道：讨论区没有自己的频道角色，
+// 其频道行 UserID 也来自父频道所有者，创建者不会因此获得管理等级。
+func channelDiscussionRankParent(channel *model.ChannelModel) *model.ChannelModel {
+	if channel == nil || channel.DiscussionParentID == "" {
+		return nil
+	}
+	parent, err := model.ChannelGet(channel.DiscussionParentID)
+	if err != nil || parent == nil || parent.ID == "" || parent.DiscussionParentID != "" {
+		return nil
+	}
+	return parent
+}
+
 func ChannelMemberRoleRank(channel *model.ChannelModel, channelID, userID string) int {
 	if strings.TrimSpace(userID) == "" {
 		return 0
+	}
+	if channel == nil && ChannelDiscussionParentID(channelID) != "" {
+		channel, _ = model.ChannelGet(channelID)
+	}
+	if parent := channelDiscussionRankParent(channel); parent != nil {
+		return ChannelMemberRoleRank(parent, parent.ID, userID)
 	}
 	if channel != nil && channel.UserID == userID {
 		return 4

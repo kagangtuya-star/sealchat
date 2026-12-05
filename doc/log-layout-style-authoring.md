@@ -22,7 +22,7 @@
 | `version` | string | 是 | 三段数字 SemVer；保存须大于当前最新版本，同 id+version 冲突返回 409 |
 | `name` | string | 是 | 显示名，不可为空 |
 | `license` | string | 是 | 非所有者 fork/导出要求 MIT、Apache-2.0、CC0-1.0、CC-BY-4.0 等已支持许可 |
-| `minRendererVersion` | string | 是 | 当前渲染器为 `1.2.0`（1.1.0 起有悄悄话/引用字段，1.2.0 起有 `clue.*` 字段与 `data-log-clue-kind`）；高于当前版本时导入预检给出警告 |
+| `minRendererVersion` | string | 是 | 当前渲染器为 `1.3.0`（1.1.0 起有悄悄话/引用字段，1.2.0 起有 `clue.*` 字段与 `data-log-clue-kind`，1.3.0 起有连续分页标记）；高于当前版本时导入预检给出警告 |
 | `tokens` | `Record<string, string\|number\|boolean>` | 是 | 可为 `{}`；键 `^[a-zA-Z][a-zA-Z0-9_-]{0,63}$`；字符串≤200 且不得含 `; { } \ < > @ ( )`；数字须有限 |
 | `templates` | `Record<string, string>` | 是 | 模板 ID → 受限 HTML 片段，≤64 个 |
 | `css` | string | 是 | 可为空串；≤512KB；见第 6 节 |
@@ -43,7 +43,7 @@ displayRules?: Array<{
   templateId: string
 }>
 messageTemplateOverrides?: Record<string, string> // 原消息 ID → 模板 ID
-messageContentOverrides?: Record<string, string> // 原消息 ID → 工程内正文（批量校对结果）
+messageContentOverrides?: Record<string, string> // 原消息 ID → 旧版工程正文，仅用于兼容已有数据
 ```
 
 - `displayRules` 是当前工程覆盖规则，按数组顺序取第一条有效匹配；一个规则里所有已填条件必须同时满足，禁止保存空 match。`messageType` 精确匹配解析后的 LOG 消息类型，其他三项分别精确匹配 `message.identity.id`、`message.user.id`、`message.identity.variantId`，不按显示名匹配。
@@ -51,7 +51,8 @@ messageContentOverrides?: Record<string, string> // 原消息 ID → 工程内�
 - `messageTemplateOverrides` 是 messageId 精确覆盖。“自动”会删除对应 key；多选最多 200 条，通过一次 `draftCtl.update()` 整批修改。
 - 优先级固定为 **消息精确覆盖 → 工程覆盖规则 → 样式默认 rules → 通用消息 fallback**。每层遇到失效模板都会继续尝试后续规则/层。可用于消息的模板必须通过现有模板校验，片段展开后恰好包含一个 body slot。
 - 工作台“批量 → LOG 显示规则”提供新建、编辑、删除、上移/下移；角色与用户从当前来源片段已加载消息中选择，差分可从现有身份接口补全。单选/多选工具栏“对话框格式”可强制指定或恢复自动，混合状态显示“多种格式”。元素不参与消息覆盖。
-- `messageContentOverrides` 是 LOG 工程自己的正文副本，与原消息格式相同（TipTap JSON 或旧格式文本），只由“校对”面板写入，不调用 `message.update`、不改聊天原消息。设计预览、后台 PDF 与发布都优先使用它；发布时若覆盖正文变成嵌入链接、或引用了原消息没有的附件，则忽略覆盖、按原消息发布。单条不超过 64KB，空白正文无效；值与原文相同时删除对应 key。
+- 正文编辑、查找替换、基础/AI 校对的应用与撤销都属于原消息编辑，通过 `message.update` 写回聊天记录，逐条检查消息编辑权限和 `expected_version`；不能用 `editDraft` 权限代替消息权限。批量操作按消息提交，只记录已确认成功的结果；部分失败会保留成功部分，撤销跳过后续已被修改的消息。撤销记录仅保留在当前工作台会话内；公开发布快照需要重新发布才会更新。
+- `messageContentOverrides` 仅兼容旧工程已有的正文副本，与原消息格式相同（TipTap JSON 或旧格式文本）。设计预览、后台 PDF 与发布仍优先使用它，避免升级后丢失已有校对；编辑器载入旧正文，成功保存原消息后清除对应旧覆盖。撤销涉及旧覆盖的编辑时保留恢复该旧值的能力。旧覆盖的清理与撤销清理是独立的兼容操作，不会撤销原消息编辑，也不会自动批量迁移旧正文。发布时若覆盖正文变成嵌入链接、或引用了原消息没有的附件，则忽略覆盖、按原消息发布。旧覆盖仍遵守单条 64KB、非空白的草稿约束。
 - 切换样式包或模板删除后，保留规则和精确覆盖；UI 标记失效引用并允许重新选择/清除，渲染继续降级。相邻消息只有最终选中的模板相同且满足原有合并条件时才合并，引用消息等限制保持不变。
 - 预览、PDF surface、公开 LOG 都调用 `logRenderer.resolveMessageTemplate`，不维护第二套选择/渲染逻辑。发布沿用已有 release 域哈希投影：节点的 `identityKey`、`userKey` 与工程规则中的 `identityId`、`userId` 分别用独立 identity/user 域哈希，差分沿用 variant 域；规则 ID 也被投影。精确覆盖仅作为公开消息节点的 `templateOverride` 保存，原 messageId 覆盖表不会公开。**公开 payload 不包含真实 userId、identityId、variantId 或源消息 ID**；不同 release 的匹配键也不同。旧 release 缺失这些字段时继续使用样式默认规则。
 
@@ -66,6 +67,8 @@ messageContentOverrides?: Record<string, string> // 原消息 ID → 工程内�
 | `data-log-bind-src="字段"` | 仅 img；写入受控资源 | 只接受 `speaker.avatarUrl`、`assetUrl`、`content.assetUrl`；无资源时删除该 img |
 | `data-log-slot="body"` | 插入统一清洗后的正文 | 只允许 div/section；消息模板展开后必须恰好一个 |
 | `data-log-part="模板ID"` | 内嵌另一模板 | 有向无环，深度≤8，展开访问≤4096 |
+| `data-log-pagination="flow"` / `"keep"` | 连续分页 / 整体保留 | 普通消息正文默认连续分页；`keep` 阻止所在子树拆分。`flow` 仍遵守 CSS `break-inside: avoid` |
+| `data-log-split="body"` | 声明自定义文本正文区域 | 只允许 div/section/p；一个块只能有一个正文区域；标题、标签、来源放在该区域之外。`data-log-slot="body"` 自动识别，无需重复标记 |
 
 绑定字段（类型均为字符串；缺失、null、空值都当作空串处理）：
 
@@ -277,13 +280,32 @@ CSS 经语法解析和全表词法检查。允许常见布局、颜色、`@page`
 
 分页由 SealChat 自带的分页器在隔离 iframe 内完成（不是 Paged.js），作者需要知道：
 
-- 每章独立分页；页高固定为版心高度。节点按顺序放入页面，溢出时先整体移到下一页，仍放不下才按子节点拆分；文本按字拆分，并做简单行首/行尾禁则。
-- `break-inside: avoid`（或 avoid-page/avoid-column）的元素不拆分；img、figure、hr、tr 永不拆分。超过一整页仍放不下的节点会标 `.log-oversize` 并产生警告，请避免固定大高度。
+- 每章独立分页；页高固定为版心高度。消息及带正文标记的文本元素溢出时，先尝试利用当前页空间；首片段必须包含至少两行正文，续片段也保留至少两行正文，避免标题、署名或来源单独留在页末/续页。空间不足或无法安全拆分时整体移到下一页。没有正文标记的旧自定义元素沿用先整体换页的策略。
+- 消息与锚定元素保持原顺序；整组放得下时保持同页。整组溢出但能安全拆分正文时允许跨页；无法安全拆分时仍尝试整组换页。手动分页优先。
+- `break-inside: avoid`（或 avoid-page/avoid-column）会阻止利用当前页空间拆分；超过整页时保留原有强拆兜底。新标记 `data-log-pagination="keep"` 则始终禁止拆分其子树。img、figure、hr、tr 永不拆分。无法拆分的超高节点会标 `.log-oversize` 并产生警告，请避免固定大高度。
 - 模板根元素或 `.log-node` 上的 `break-before/after: page` 会强制换页；`pageBreak` 元素总是在其后换页。
 - 图片尺寸未知时会在解码后重排；建议给 img 设置 `max-width: 100%` 和合理 `max-height`，失败时以同尺寸占位。
 - 双栏使用 CSS 多栏（`column-count: 2`），不要在模板中再做浮动分栏。
 - 页码在排版完成后填写；目录页码在全章完成后才确定，未完成时不应显示伪精确数字。
 - 流式阅读与纸张模式共用模板与 CSS，但流式没有页面，不要依赖 `.log-page` 才能阅读。
+
+自定义长材料示例（样式包 `minRendererVersion` 设为 `1.3.0`）：
+
+```html
+<aside class="material" data-log-pagination="flow">
+  <div data-log-text="props.label"></div>
+  <h3 data-log-text="props.title"></h3>
+  <p class="material-text" data-log-split="body" data-log-text="props.text"></p>
+  <p data-log-if="props.source" data-log-text="props.source"></p>
+</aside>
+```
+
+```css
+.material { break-inside: auto; }
+.material-text { white-space: pre-wrap; }
+```
+
+字段需在模板 Schema 中声明。分页只切分 DOM，不修改原字段文本，保留换行和空行；来源放在正文后，只出现在末片段。六套内置视觉样式的新版本已为 custom 材料启用此策略；工程绑定的旧样式版本不会自动迁移，需切换到新版本或更新自定义模板。编辑预览、打印和后台 PDF 共用分页器。
 
 ## 8. 无障碍要求
 

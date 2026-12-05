@@ -3,7 +3,7 @@ import { chatEvent, useChatStore } from '@/stores/chat';
 import { useUserStore } from '@/stores/user';
 import { api } from '@/stores/_config';
 import { LayoutSidebarLeftCollapse, LayoutSidebarLeftExpand, Plus, Users, Palette, Photo, Send } from '@vicons/tabler';
-import { AppsOutline, MusicalNotesOutline, SearchOutline, BrowsersOutline, NotificationsOutline, DocumentTextOutline } from '@vicons/ionicons5';
+import { AppsOutline, MusicalNotesOutline, SearchOutline, BrowsersOutline, NotificationsOutline, DocumentTextOutline, ChatbubblesOutline } from '@vicons/ionicons5';
 import { NIcon, useDialog, useMessage } from 'naive-ui';
 import { computed, ref, shallowRef, type Component, h, defineAsyncComponent, onBeforeUnmount, onMounted, watch, withDefaults } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -24,6 +24,8 @@ import { sortObserverRoleOptions } from '@/utils/observerRoleOptions';
 import { useDisplayStore } from '@/stores/display';
 import { resolveOtherChannelUnreadAggregate } from './channelAggregateBadge';
 import ObserverFilterModal from './ObserverFilterModal.vue';
+import { connectApi, connectLaunchUrl, type ConnectLaunchSite } from '@/api/connect';
+import { useChannelDiscussionStore } from '@/features/channel-discussion/store';
 
 const AdminSettings = defineAsyncComponent(() => import('../admin/admin-settings.vue'));
 
@@ -190,6 +192,28 @@ const openAdminUpdateSettings = () => {
 const iFormButtonActive = computed(() => iFormStore.drawerVisible || iFormStore.hasInlinePanels || iFormStore.hasFloatingWindows);
 const iFormHasAttention = computed(() => iFormStore.hasAttention);
 
+// 平台认可的外部网站入口；打开后由网站发起 SealChat Connect 登录并自动完成认证。
+const connectSites = ref<ConnectLaunchSite[]>([]);
+let connectSitesRequest = 0;
+const refreshConnectSites = async () => {
+  const request = ++connectSitesRequest;
+  const userId = user.info.id;
+  if (!userId) return;
+  try {
+    const items = (await connectApi.sites()).data.items;
+    if (request === connectSitesRequest && user.info.id === userId) connectSites.value = items;
+  } catch {
+    // 入口列表只是便捷功能，读取失败时不打扰用户。
+  }
+};
+watch(() => user.info.id, () => {
+  connectSites.value = [];
+  void refreshConnectSites();
+}, { immediate: true });
+const onUserMenuShow = (show: boolean) => {
+  if (show) void refreshConnectSites();
+};
+
 const options = computed(() => [
   {
     label: t('headerMenu.profile'),
@@ -207,6 +231,11 @@ const options = computed(() => [
     label: t('headerMenu.appNotification'),
     key: 'appNotification',
   },
+  connectSites.value.length ? {
+    label: t('headerMenu.connectSites'),
+    key: 'connect',
+    children: connectSites.value.map(site => ({ label: site.name, key: `connect:${site.id}` })),
+  } : null,
   user.checkPerm('mod_admin') ? {
     label: t('headerMenu.admin'),
     key: 'admin',
@@ -494,6 +523,11 @@ const handleSelect = async (key: string | number) => {
       break;
 
     default:
+      if (typeof key == "string" && key.startsWith('connect:')) {
+        const site = connectSites.value.find(item => `connect:${item.id}` === key);
+        if (site) window.open(connectLaunchUrl(site.id), '_blank', 'noopener');
+        break;
+      }
       if (typeof key == "string" && key.startsWith('lang:')) {
         if (key == 'lang:auto') {
           setLocaleByNavigator();
@@ -731,6 +765,19 @@ const toggleChannelSearch = () => {
   channelSearch.togglePanel();
 };
 
+// 讨论区列表入口：普通群聊频道显示本频道讨论区，私聊等场景直接显示“我关注的”。
+const channelDiscussion = useChannelDiscussionStore();
+const discussionListActive = computed(() => channelDiscussion.panelOpen && channelDiscussion.panelView === 'list');
+const toggleDiscussionList = () => {
+  if (discussionListActive.value) {
+    channelDiscussion.closePanel();
+    return;
+  }
+  const channelId = String(chat.curChannel?.id || '');
+  const groupChannel = channelId.length > 0 && channelId.length < 30 && !(chat.curChannel as any)?.isPrivate;
+  channelDiscussion.openList(groupChannel ? channelId : '', chat.currentWorldId, groupChannel ? 'active' : 'followed');
+};
+
 const channelImagesPanelActive = computed(() => channelImages.panelVisible);
 const openChannelImagesPanel = () => {
   const channelId = chat.curChannel?.id;
@@ -945,6 +992,7 @@ const handleOpenAppNotificationSettings = () => {
 };
 
 onMounted(() => {
+  window.addEventListener('focus', refreshConnectSites);
   chatEvent.on('action-ribbon-state', handleRibbonStateUpdate);
   chatEvent.on('open-user-profile', handleOpenUserProfile);
   chatEvent.on('open-input-stats', handleOpenInputStats);
@@ -953,6 +1001,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  ++connectSitesRequest;
+  window.removeEventListener('focus', refreshConnectSites);
   stopPresencePopoverRefreshLoop();
   chatEvent.off('action-ribbon-state', handleRibbonStateUpdate);
   chatEvent.off('open-user-profile', handleOpenUserProfile);
@@ -1115,6 +1165,22 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
         <span>搜索频道消息</span>
       </n-tooltip>
 
+      <n-tooltip v-if="chat.currentWorldId && channelDiscussion.hostMode === 'self' && !chat.isObserver" placement="bottom" trigger="hover">
+        <template #trigger>
+          <button
+            type="button"
+            class="sc-icon-button sc-search-button"
+            :class="{ 'is-active': discussionListActive }"
+            aria-label="讨论区"
+            @click="toggleDiscussionList"
+          >
+            <span v-if="channelDiscussion.followedUnreadTotal > 0" class="sc-icon-button__badge"></span>
+            <n-icon :component="ChatbubblesOutline" size="16" />
+          </button>
+        </template>
+        <span>讨论区</span>
+      </n-tooltip>
+
       <n-tooltip placement="bottom" trigger="hover">
         <template #trigger>
           <button
@@ -1159,7 +1225,7 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
       </n-tooltip>
 
       <n-dropdown :overlap="usernameOverlap" placement="bottom-end" trigger="click" :options="options"
-        @select="handleSelect">
+        @select="handleSelect" @update:show="onUserMenuShow">
         <n-tooltip trigger="hover">
           <template #trigger>
             <button
@@ -1283,7 +1349,7 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
     style="background-color: var(--n-color, var(--sc-bg-surface, #fff)); margin-left: -1.5rem;"
     class="absolute flex justify-center items-center w-full h-full sc-overlay-layer"
   >
-    <AdminSettings :initial-tab="adminInitialTab" @close="adminShow = false" />
+    <AdminSettings :initial-tab="adminInitialTab" @close="adminShow = false" @connect-sites-changed="refreshConnectSites" />
   </div>
   <div
     v-if="inputStatsShow"

@@ -1,4 +1,4 @@
-// LOG 排版器 v1 wire DTO（doc/log-layout/01-contract.md）。
+// LOG 排版器 v1 wire DTO。
 // 新 LOG REST 为 camelCase；消息命令仍沿用既有 snake_case 协议。
 
 export interface LogCapabilities {
@@ -11,6 +11,44 @@ export interface LogCapabilities {
   bulkAppearance: boolean;
   /** 服务端明确支持工程正文覆盖；旧版服务端缺少该字段。 */
   supportsContentOverrides?: boolean;
+  /** 服务端支持协作在线状态、消息编辑锁与个人书签；旧版服务端缺少该字段。 */
+  supportsCollaboration?: boolean;
+  supportsReorderHistory?: boolean;
+}
+
+export type LogBookmarkVisibility = 'private' | 'shared';
+
+/** 一个来源片段内的跳转点；独立于草稿及公开发布。 */
+export interface LogBookmark {
+  id: string;
+  sectionId: string;
+  nodeId: string;
+  label: string;
+  createdAt: string;
+  creatorId: string;
+  visibility: LogBookmarkVisibility;
+  canManage: boolean;
+}
+
+export interface LogBookmarkCreate {
+  sectionId: string;
+  nodeId: string;
+  label: string;
+  visibility: LogBookmarkVisibility;
+}
+
+/** 工作台在线状态（WS `log-project-presence`）；每个打开工作台的连接一条。 */
+export interface LogPresence {
+  sessionId: string;
+  userId: string;
+  name: string;
+  avatar?: string;
+  sectionId?: string;
+  messageId?: string;
+  /** 非空即该连接持有这条消息的编辑锁。 */
+  editingMessageId?: string;
+  activity: 'viewing' | 'selecting' | 'editing';
+  updatedAt: number;
 }
 
 export interface LogMessageCapabilities {
@@ -75,6 +113,37 @@ export interface LogElement {
   style: Record<string, unknown>;
 }
 
+/** 草稿元素锚点调整，包含片段端点。 */
+export interface LogElementAnchorChange {
+  elementId: string;
+  anchor: LogAnchor;
+  order: number;
+}
+
+/** 消息落入元素组时，与消息排序一起提交的锚点调整。 */
+export interface LogElementPlacement extends LogElementAnchorChange {
+  anchor: Extract<LogAnchor, { kind: 'message' }>;
+}
+
+export interface LogExclusionRestore {
+  before: LogElementAnchorChange;
+  after: LogElementAnchorChange;
+}
+
+export interface LogExclusionResult {
+  draftVersion: number;
+  /** 旧服务端只返回版本号。 */
+  placements?: LogElementAnchorChange[];
+  undo?: LogExclusionRestore[];
+  changedMessageIds?: string[];
+}
+
+export interface LogReorderHistoryReceipt {
+  token: string;
+  source_version: number;
+  changed: boolean;
+}
+
 export interface LogPageSettings {
   preset: 'a4' | 'a5' | 'custom';
   widthMm: number;
@@ -131,9 +200,11 @@ export interface LogDraft {
   assets?: LogProjectAsset[];
   /** 正文图片宽度 / 当前内容栏宽度，key 为 message:<id>:image:<index>。 */
   imageWidths?: Record<string, number>;
+  /** 工程级正文图片布局；缺省时按 left。 */
+  messageImageLayout?: 'none' | 'left' | 'center' | 'right';
   displayRules?: LogDisplayRule[];
   messageTemplateOverrides?: Record<string, string>;
-  /** 工程内的消息正文（如批量校对结果），key 为原消息 id；只影响 LOG，不写回聊天原消息。 */
+  /** 兼容旧版工程正文，key 为原消息 id；编辑/校对现在写回原消息，成功后清理对应旧覆盖。 */
   messageContentOverrides?: Record<string, string>;
   /** 旧工程或扩展留下的回放元数据：仅透传保存，LOG 不解析其内容。 */
   replay?: unknown;
@@ -318,6 +389,8 @@ export interface LogPublicMessageNode {
 }
 
 export interface LogPublicElementNode {
+  /** 仅引用同次发布内的公开消息节点；旧快照及章节端点无此字段。 */
+  anchorNodeId?: string;
   id: string;
   kind: 'element';
   sectionId: string;
@@ -340,6 +413,8 @@ export interface LogPublicDocument {
   chapters?: Array<{ id: string; title: string; sectionIds: string[] }>;
   page: LogPageSettings;
   style: LogPublicStylePackage | null;
+  /** 与草稿相同的工程级布局语义，旧发布版缺省时按 left。 */
+  messageImageLayout?: 'none' | 'left' | 'center' | 'right';
   /** match 中的身份/用户/差分值均已按 release 哈希，规则 ID 也是公开投影。 */
   displayRules?: LogDisplayRule[];
 }

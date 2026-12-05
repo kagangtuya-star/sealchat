@@ -67,6 +67,12 @@ var (
 	channelWorkbenchPanelIDPattern  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,40}$`)
 )
 
+// devices 为空表示两端都展示；mobileSize 为空表示纵向堆叠的默认高度。二者只是展示编排，不是权限。
+var (
+	channelWorkbenchPanelDevices = map[string]string{"": "", "both": "", "desktop": "desktop", "mobile": "mobile"}
+	channelWorkbenchMobileSizes  = map[string]string{"": "", "medium": "", "compact": "compact", "tall": "tall", "fill": "fill"}
+)
+
 type ChannelWorkbenchGrid struct {
 	Columns int `json:"columns"`
 	Rows    int `json:"rows"`
@@ -108,6 +114,14 @@ type ChannelWorkbenchPanel struct {
 	Source          ChannelWorkbenchSource `json:"source"`
 	HiddenByDefault bool                   `json:"hiddenByDefault,omitempty"`
 	Chrome          string                 `json:"chrome,omitempty"`
+	// Devices 为 "mobile" 的面板只出现在手机编排中，rect 仍需在网格内但不占用桌面网格。
+	Devices    string `json:"devices,omitempty"`
+	MobileSize string `json:"mobileSize,omitempty"`
+}
+
+// channelWorkbenchPanelOccupiesGrid reports whether the panel takes space in the desktop grid.
+func channelWorkbenchPanelOccupiesGrid(panel ChannelWorkbenchPanel) bool {
+	return panel.Devices != "mobile"
 }
 
 type ChannelWorkbenchLayout struct {
@@ -296,14 +310,27 @@ func normalizeChannelWorkbenchLayout(layout ChannelWorkbenchLayout) (ChannelWork
 		if !ok {
 			return layout, workbenchInvalid("面板标题过长")
 		}
+		devices, ok := channelWorkbenchPanelDevices[strings.TrimSpace(panel.Devices)]
+		if !ok {
+			return layout, workbenchInvalid("面板展示设备无效")
+		}
+		mobileSize, ok := channelWorkbenchMobileSizes[strings.TrimSpace(panel.MobileSize)]
+		if !ok {
+			return layout, workbenchInvalid("面板移动端高度无效")
+		}
 		rect := panel.Rect
 		if rect.X < 0 || rect.Y < 0 || rect.W < 1 || rect.H < 1 || rect.X+rect.W > grid.Columns || rect.Y+rect.H > grid.Rows {
 			return layout, workbenchInvalid("面板「%s」超出网格范围", id)
 		}
-		for _, other := range out.Panels {
-			b := other.Rect
-			if rect.X < b.X+b.W && b.X < rect.X+rect.W && rect.Y < b.Y+b.H && b.Y < rect.Y+rect.H {
-				return layout, workbenchInvalid("面板「%s」（%s）与「%s」（%s）发生重叠", title, id, other.Title, other.ID)
+		if devices != "mobile" {
+			for _, other := range out.Panels {
+				if !channelWorkbenchPanelOccupiesGrid(other) {
+					continue
+				}
+				b := other.Rect
+				if rect.X < b.X+b.W && b.X < rect.X+rect.W && rect.Y < b.Y+b.H && b.Y < rect.Y+rect.H {
+					return layout, workbenchInvalid("面板「%s」（%s）与「%s」（%s）发生重叠", title, id, other.Title, other.ID)
+				}
 			}
 		}
 		chrome := strings.TrimSpace(panel.Chrome)
@@ -324,6 +351,8 @@ func normalizeChannelWorkbenchLayout(layout ChannelWorkbenchLayout) (ChannelWork
 			Source:          source,
 			HiddenByDefault: panel.HiddenByDefault,
 			Chrome:          chrome,
+			Devices:         devices,
+			MobileSize:      mobileSize,
 		})
 	}
 	return out, nil

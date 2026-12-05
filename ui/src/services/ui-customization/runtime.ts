@@ -94,6 +94,7 @@ export function installUICustomizationRuntime({ pinia, router }: { pinia: Pinia;
     ? {
         channelId: workbenchRuntimeState.channelId,
         mode: workbenchRuntimeState.mode,
+        device: workbenchRuntimeState.device,
         immersive: workbenchRuntimeState.immersive,
         focusedPanelId: workbenchRuntimeState.focusedPanelId,
         spotlightPanelId: workbenchRuntimeState.spotlightPanelId,

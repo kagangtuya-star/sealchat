@@ -1,4 +1,39 @@
-import type { StageSceneTransitionPhase } from '../shared/stage-types'
+import type { StageObject, StageSceneTransitionPhase } from '../shared/stage-types'
+import { compareStageLayersBottomToTop } from './stage-layer-order'
+
+// Ignore scene-specific IDs and transition keys, but include the whole rendered subtree.
+export const stageSceneObjectVisualSignature = (root: StageObject, objects: Record<string, StageObject>): string => {
+  const visited = new Set<string>()
+  const visualState = (object: StageObject): unknown => {
+    if (visited.has(object.id)) return null
+    visited.add(object.id)
+    const { transitionKey: _transitionKey, ...metadata } = object.metadata
+    return {
+      type: object.type,
+      label: object.type === 'button' ? object.text || object.name : object.text,
+      transform: object.transform,
+      coordinateSpace: object.coordinateSpace,
+      viewportX: object.viewportX,
+      viewportY: object.viewportY,
+      visible: object.visible,
+      fill: object.fill,
+      image: object.image,
+      drawing: object.drawing,
+      content: object.content,
+      annotation: object.annotation,
+      ownerUserId: object.ownerUserId,
+      characterIdentityId: object.characterIdentityId,
+      metadata,
+      children: Object.values(objects).filter(child => child.parentId === object.id)
+        .sort(compareStageLayersBottomToTop).map(visualState),
+    }
+  }
+  return JSON.stringify(visualState(root), (_key, value) => (
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0))
+      : value
+  ))
+}
 
 export type StageSceneTransitionDirection = 'enter' | 'exit'
 

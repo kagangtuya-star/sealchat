@@ -1,3 +1,4 @@
+import { normalizeWorkbenchDevicePreference, type WorkbenchDevicePreference } from './device'
 import { sanitizeWorkbenchLayout } from './layout'
 import type { WorkbenchLayout } from './types'
 
@@ -6,6 +7,8 @@ import type { WorkbenchLayout } from './types'
 
 const VIEW_PREFIX = 'sealchat:workbench-view:v1:'
 const DRAFT_PREFIX = 'sealchat:workbench-draft:v1:'
+/** 浏览布局的手动选择（auto / desktop / mobile），按用户、按浏览器，对所有布局频道生效。 */
+const DEVICE_PREFIX = 'sealchat:workbench-device:v1:'
 const MAX_IDS = 64
 
 export interface WorkbenchLocalViewState {
@@ -83,6 +86,26 @@ export const writeWorkbenchDraft = (userId: string, channelId: string, draft: Wo
     const key = DRAFT_PREFIX + scopeKey(userId, channelId)
     if (draft) storage()?.setItem(key, JSON.stringify(draft))
     else storage()?.removeItem(key)
+  } catch {
+    // 同上。
+  }
+}
+
+export const readWorkbenchDevicePreference = (userId: string): WorkbenchDevicePreference => {
+  if (!userId) return 'auto'
+  try {
+    return normalizeWorkbenchDevicePreference(storage()?.getItem(DEVICE_PREFIX + encodeURIComponent(userId)))
+  } catch {
+    return 'auto'
+  }
+}
+
+export const writeWorkbenchDevicePreference = (userId: string, preference: WorkbenchDevicePreference) => {
+  if (!userId) return
+  try {
+    const key = DEVICE_PREFIX + encodeURIComponent(userId)
+    if (preference === 'auto') storage()?.removeItem(key)
+    else storage()?.setItem(key, preference)
   } catch {
     // 同上。
   }

@@ -1109,6 +1109,21 @@
   border-bottom: 3px solid var(--primary-color, var(--sc-accent, var(--sc-primary-color, #3388de)));
 }
 
+/* 草稿落位只写入发送位置、不移动正式消息，落点提示线不受“显示拖动指示线”设置限制。 */
+.message-row[data-sc-typing-preview-drop='before']:not(.message-row--drag-source)::before {
+  border-top: 3px solid var(--primary-color, var(--sc-accent, var(--sc-primary-color, #3388de)));
+}
+
+.message-row[data-sc-typing-preview-drop='after']:not(.message-row--drag-source)::after {
+  border-bottom: 3px solid var(--primary-color, var(--sc-accent, var(--sc-primary-color, #3388de)));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .typing-preview-timeline-row.message-row--drag-source {
+    transition: none;
+  }
+}
+
 /* Drag handle should prevent scroll interference */
 .message-row__handle {
   touch-action: none;
@@ -1253,6 +1268,11 @@
 .typing-preview-item--dragging {
   position: relative;
   z-index: 10;
+}
+
+/* 融入消息流的预览行沿用正式消息行布局；不参与浏览器滚动锚点选择，阅读位置由消息流按预览行修正。 */
+.typing-preview-timeline-row {
+  overflow-anchor: none;
 }
 
 .typing-preview-item--dragging .typing-preview-surface {

@@ -58,6 +58,18 @@ body {
 .log-node .log-image-box { display: contents; }
 .log-node .log-image-box.log-image-box--sized { display: inline-block; position: relative; max-width: 100%; vertical-align: bottom; line-height: 0; break-inside: avoid; }
 .log-node .log-image-box.log-image-box--sized > img { display: block; width: 100% !important; min-width: 0 !important; max-width: 100% !important; height: auto !important; min-height: 0 !important; }
+/* 工程级布局仅作用于普通消息正文；none 保留原 inline 流，其余模式独立成行并控制水平对齐。 */
+[data-log-message-image-layout="left"] .log-node[data-log-kind="message"]:not([data-log-embed]) .log-image-box.log-image-box--message,
+[data-log-message-image-layout="center"] .log-node[data-log-kind="message"]:not([data-log-embed]) .log-image-box.log-image-box--message,
+[data-log-message-image-layout="right"] .log-node[data-log-kind="message"]:not([data-log-embed]) .log-image-box.log-image-box--message {
+  display: block; position: relative; max-width: 100%; line-height: 0; break-inside: avoid;
+}
+[data-log-message-image-layout="left"] .log-node[data-log-kind="message"]:not([data-log-embed]) .log-image-box.log-image-box--message { margin-left: 0; margin-right: auto; }
+[data-log-message-image-layout="center"] .log-node[data-log-kind="message"]:not([data-log-embed]) .log-image-box.log-image-box--message { margin-inline: auto; }
+[data-log-message-image-layout="right"] .log-node[data-log-kind="message"]:not([data-log-embed]) .log-image-box.log-image-box--message { margin-left: auto; margin-right: 0; }
+[data-log-message-image-layout="left"] .log-node[data-log-kind="message"]:not([data-log-embed]) .log-image-box.log-image-box--message > img,
+[data-log-message-image-layout="center"] .log-node[data-log-kind="message"]:not([data-log-embed]) .log-image-box.log-image-box--message > img,
+[data-log-message-image-layout="right"] .log-node[data-log-kind="message"]:not([data-log-embed]) .log-image-box.log-image-box--message > img { display: block; }
 .log-img-missing {
   display: inline-flex; align-items: center; justify-content: center;
   min-width: 8em; min-height: 4.5em; padding: 0.5em; border: 1px dashed #b8b8b8; color: #888; font-size: 0.85em; background: #f6f6f6;
@@ -196,6 +208,10 @@ html:has(> body.log-design)::-webkit-scrollbar-button { display: none; }
 .log-canvas-dark body.log-design { background-image: radial-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px); }
 .log-canvas-dark .log-page { box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.05), 0 8px 28px rgba(0, 0, 0, 0.45); }
 .log-design .log-node[data-log-kind="message"], .log-design .log-node[data-log-kind="element"] { cursor: default; position: relative; border-radius: 3px; }
+/* 紧凑消息的快捷条可能越过节点边缘：悬停节点优先于相邻选中/聚焦节点，避免误点。 */
+.log-design .log-node { isolation: isolate; }
+.log-design .log-node:focus-within { z-index: 1; }
+.log-design .log-node:hover { z-index: 2; }
 .log-design .log-node:hover { box-shadow: inset 0 0 0 1px rgba(47, 111, 222, 0.35); }
 .log-design .log-node.log-selected { box-shadow: inset 0 0 0 1.5px var(--log-selection), inset 3px 0 0 var(--log-selection); background: rgba(47, 111, 222, 0.06); }
 .log-design .log-node.log-flash { animation: log-flash 1.2s ease-out 1; }
@@ -218,6 +234,8 @@ html:has(> body.log-design)::-webkit-scrollbar-button { display: none; }
 .log-message-action:disabled:hover { background: transparent; }
 .log-handle { cursor: grab; touch-action: none; }
 .log-handle:active { cursor: grabbing; }
+.log-drop-edge { position: absolute; left: 0; top: 0; z-index: 14; background: var(--log-selection); color: white; padding: 0 6px; font: 12px/18px sans-serif; }
+.log-drop-edge[data-log-edge=":sectionEnd"] { left: auto; right: 0; top: auto; bottom: 0; }
 .log-drop-indicator { position: absolute; height: 3px; background: var(--log-selection); border-radius: 2px; pointer-events: none; z-index: 20; }
 .log-drop-indicator::before, .log-drop-indicator::after { content: ''; position: absolute; top: -2px; width: 7px; height: 7px; border-radius: 50%; background: var(--log-selection); }
 .log-drop-indicator::before { left: -3px; }
@@ -232,9 +250,26 @@ html:has(> body.log-design)::-webkit-scrollbar-button { display: none; }
 }
 .log-design.log-relocating .log-node.log-relocate-target:hover::after,
 .log-design.log-relocating .log-node.log-relocate-target:focus-visible::after { opacity: 1; }
+.log-design.log-relocating .log-relocate-target[data-relocate-side="before"]::after { top: 0; bottom: auto; }
 .log-design.log-relocating .log-message-actions,
 .log-design.log-relocating .log-image-control { display: none; }
 .log-design.log-relocating .log-node.log-relocate-source.log-selected { box-shadow: none; outline: 1.5px dashed var(--log-selection); outline-offset: -2px; }
+/* 协作标记：他人的光标与编辑锁（只在设计态绘制，不拦截指针，不进入打印）。 */
+.log-collab {
+  --log-collab-color: #2f6fde;
+  position: absolute; left: -7px; top: 0; bottom: 0; z-index: 11; width: 3px; border-radius: 2px;
+  background: var(--log-collab-color); pointer-events: none;
+}
+/* 标签像协作光标的旗标一样立在节点左上角之上，与颜色条相连。 */
+.log-collab-flags { position: absolute; left: 0; bottom: 100%; display: flex; gap: 3px; width: max-content; }
+.log-collab-chip {
+  display: block; max-width: 180px; padding: 0 6px; border-radius: 4px 4px 4px 0; overflow: hidden; text-overflow: ellipsis;
+  background: var(--log-collab-color); color: #fff; font: 600 11px/16px sans-serif;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2); white-space: nowrap;
+}
+.log-collab-chip.is-editing::before { content: '✎ '; }
+.log-design .log-node.log-collab-editing { background-image: linear-gradient(color-mix(in srgb, var(--log-selection) 4%, transparent), color-mix(in srgb, var(--log-selection) 4%, transparent)); }
+body.log-printing .log-collab { display: none; }
 /* 多选：单条快捷操作与图片手柄让位；原消息首个片段右上角绘制勾选标记（绝对定位，不参与测量）。元素不参与多选。 */
 .log-design.log-multi .log-message-actions,
 .log-design.log-multi .log-image-control { display: none; }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import AvatarVue from '@/components/avatar.vue';
 import type { ChannelIdentityVariant } from '@/types';
 import { resolveAttachmentUrl } from '@/composables/useAttachmentResolver';
@@ -99,6 +99,15 @@ const draftAvatar = computed(() => variantAvatar(
 const draftEffectiveColor = computed(() => props.form.color || props.baseColor);
 const draftEmojiSrc = computed(() => resolveVariantSelectorEmojiSrc(props.form.selectorEmoji));
 const draftMatch = computed(() => props.form.matchDrafts[props.form.matchMode]);
+const saveAttempted = ref(false);
+const matchContentMissing = computed(() => saveAttempted.value && !draftMatch.value.content.trim());
+watch([() => props.editorActive, () => props.editorMode, () => props.editingVariantId], () => {
+  saveAttempted.value = false;
+});
+const handleSave = () => {
+  saveAttempted.value = true;
+  emit('save');
+};
 const draftTheaterCustomized = computed(() => Object.keys(props.form.theaterPresentation || {}).length > 0);
 const chatSkinPatchLabel = computed(() => {
   const patch = resolveVariantChatSkinPatch(editingVariant.value);
@@ -244,7 +253,7 @@ const panelHint = computed(() => {
               <AvatarVue class="idvp-item__avatar" :size="36" :border="false" v-bind="draftAvatar" />
               <span class="idvp-item__emoji">
                 <img v-if="draftEmojiSrc" :src="draftEmojiSrc" alt="" />
-                <template v-else>{{ form.selectorEmoji || '＋' }}</template>
+                <template v-else>{{ form.selectorEmoji || '🙂' }}</template>
               </span>
             </span>
             <span class="idvp-item__text">
@@ -342,10 +351,9 @@ const panelHint = computed(() => {
         <template v-else>
           <div class="idvp-detail__scroll">
             <section class="idvp-card idvp-head">
-              <button type="button" class="idvp-head__emoji" aria-label="选择差分表情" @click="emit('pick-emoji')">
+              <button type="button" class="idvp-head__emoji" aria-label="选择差分表情标识（选填）" @click="emit('pick-emoji')">
                 <img v-if="draftEmojiSrc" :src="draftEmojiSrc" alt="差分表情" />
-                <span v-else-if="form.selectorEmoji">{{ form.selectorEmoji }}</span>
-                <span v-else class="idvp-head__emoji-empty">选择<br>表情</span>
+                <span v-else>{{ form.selectorEmoji || '🙂' }}</span>
               </button>
               <div class="idvp-head__main">
                 <n-input
@@ -357,6 +365,7 @@ const panelHint = computed(() => {
                   <span>{{ isCreating ? '新差分 · 尚未保存' : '编辑差分' }}</span>
                   <n-button v-if="form.selectorEmoji" text size="tiny" @click="form.selectorEmoji = ''">清除表情</n-button>
                 </div>
+                <div class="idvp-hint">表情标识（选填）：用于快速区分差分，留空使用默认图标。</div>
               </div>
               <n-switch v-model:value="form.enabled" size="small">
                 <template #checked>启用</template>
@@ -391,12 +400,14 @@ const panelHint = computed(() => {
                   <n-select v-else v-model:value="draftMatch.config" :options="identityVariantRegexMatchOptions" />
                 </div>
                 <div class="idvp-field">
-                  <div class="idvp-field__label">匹配内容</div>
+                  <div class="idvp-field__label">匹配内容（必填）</div>
                   <n-input
                     v-model:value="draftMatch.content"
                     maxlength="255"
+                    :status="matchContentMissing ? 'error' : undefined"
                     :placeholder="contentPlaceholder(form.matchMode, draftMatch.config, 'variant')"
                   />
+                  <n-text v-if="matchContentMissing" type="error" role="alert">请输入匹配内容</n-text>
                 </div>
               </div>
               <div v-if="ruleExample(form.matchMode, draftMatch.config, draftMatch.content, '切换到此差分')" class="idvp-example">
@@ -504,7 +515,7 @@ const panelHint = computed(() => {
               <n-button size="small" :disabled="submitting || (!dirty && !isCreating)" @click="emit('revert')">
                 {{ isCreating ? '取消新增' : '撤销修改' }}
               </n-button>
-              <n-button size="small" type="primary" :loading="submitting" @click="emit('save')">
+              <n-button size="small" type="primary" :loading="submitting" @click="handleSave">
                 保存差分
               </n-button>
             </div>
@@ -927,12 +938,6 @@ const panelHint = computed(() => {
   width: 30px;
   height: 30px;
   object-fit: contain;
-}
-
-.idvp-head__emoji-empty {
-  font-size: 0.68rem;
-  line-height: 1.25;
-  color: var(--idws-muted);
 }
 
 .idvp-head__main {

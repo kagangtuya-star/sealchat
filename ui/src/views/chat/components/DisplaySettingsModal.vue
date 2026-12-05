@@ -128,6 +128,10 @@ const composerHintsPositionOptions: Array<{ label: string; value: DisplaySetting
   { label: '中', value: 'center' },
   { label: '右', value: 'right' },
 ]
+const typingPreviewPlacementOptions: Array<{ label: string; value: DisplaySettings['typingPreviewPlacement'] }> = [
+  { label: '独立区域', value: 'standalone' },
+  { label: '融入消息流', value: 'timeline' },
+]
 const editingSelfActionsPlacementOptions: Array<{ label: string; value: DisplaySettings['editingSelfActionsPlacement'] }> = [
   { label: '左置', value: 'left' },
   { label: '右置', value: 'right' },
@@ -923,6 +927,43 @@ const themeManagerMetaLabel = computed(() => `平台主题 ${display.platformThe
       <section v-if="activeSettingsCategory === 'input'" class="display-settings__section">
         <header>
           <div>
+            <p class="section-title">实时预览位置</p>
+            <p class="section-desc">独立区域显示在消息流下方；融入消息流时，自己和他人的输入预览按预计发送后的顺序与已发送消息交错显示。只影响本机显示，不改变广播与消息排序</p>
+          </div>
+        </header>
+        <div class="setting-mode-grid editing-actions-placement-grid">
+          <n-button
+            v-for="option in typingPreviewPlacementOptions"
+            :key="option.value"
+            size="small"
+            block
+            class="setting-mode-button"
+            :type="draft.typingPreviewPlacement === option.value ? 'primary' : 'default'"
+            :secondary="draft.typingPreviewPlacement !== option.value"
+            :aria-pressed="draft.typingPreviewPlacement === option.value"
+            @click="draft.typingPreviewPlacement = option.value"
+          >
+            <span class="setting-mode-button__label">{{ option.label }}</span>
+          </n-button>
+        </div>
+      </section>
+
+      <section v-if="activeSettingsCategory === 'input'" class="display-settings__section">
+        <header>
+          <div>
+            <p class="section-title">PDF 复制粘贴优化</p>
+            <p class="section-desc">粘贴普通文本时按中文模式去除空格与换行，并将全角字母、数字转为半角；英文单词间空格和段落换行也会被移除。命令、代码及消息标记保持原样</p>
+          </div>
+        </header>
+        <n-switch v-model:value="draft.pdfPasteOptimizationEnabled">
+          <template #checked>已开启</template>
+          <template #unchecked>已关闭</template>
+        </n-switch>
+      </section>
+
+      <section v-if="activeSettingsCategory === 'input'" class="display-settings__section">
+        <header>
+          <div>
             <p class="section-title">左滑引用消息</p>
             <p class="section-desc">移动端向左拉动消息，右侧圆环填满即引用，无需长按或松手，保留已有草稿</p>
           </div>
@@ -1248,6 +1289,13 @@ const themeManagerMetaLabel = computed(() => `平台主题 ${display.platformThe
           </n-button>
         </div>
         <p class="control-desc control-desc--hint">Shift + Enter 始终换行</p>
+        <div class="input-sub-setting">
+          <div class="input-sub-setting__copy">
+            <p class="input-sub-setting__title">移动端遵循发送快捷键设置</p>
+            <p class="control-desc control-desc--hint">仅在本机浏览器保存。关闭时移动端回车保持换行；开启后支持发送快捷键（含自定义），软键盘回车也可能触发发送。</p>
+          </div>
+          <n-switch v-model:value="draft.mobileSendShortcutEnabled" />
+        </div>
       </section>
 
       <section v-if="activeSettingsCategory === 'input'" class="display-settings__section">

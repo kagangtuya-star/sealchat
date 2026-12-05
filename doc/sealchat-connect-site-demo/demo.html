@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SealChat Connect · 跨站会话示例</title>
+  <style>
+    :root { font: 15px/1.6 system-ui, sans-serif; color: #17212b; background: #f8fafb; }
+    * { box-sizing: border-box; }
+    body { max-width: 720px; margin: 0 auto; padding: 32px 20px; }
+    header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; padding-bottom: 16px; border-bottom: 1px solid #dce2e8; }
+    h1 { margin: 0; font-size: 22px; letter-spacing: -.5px; }
+    header span, .hint { color: #647383; font-size: 13px; }
+    label { display: block; margin: 24px 0 6px; font-weight: 600; }
+    input { width: 100%; padding: 10px 12px; border: 1px solid #bdc9d4; border-radius: 5px; font: inherit; background: white; }
+    input:focus-visible, button:focus-visible { outline: 2px solid #2668c9; outline-offset: 3px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0; }
+    button { padding: 9px 16px; border: 1px solid #bdc9d4; border-radius: 5px; font: inherit; cursor: pointer; background: white; transition: background .15s; }
+    button[type=submit] { color: white; background: #205fba; border-color: #205fba; }
+    button:hover { filter: brightness(.96); }
+    button:disabled { opacity: .55; cursor: wait; }
+    #status { margin: 22px 0 8px; font-weight: 600; }
+    #status[data-error=true] { color: #b42318; }
+    pre { margin: 0; min-height: 120px; padding: 16px 0; border-top: 1px solid #dce2e8; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.7 ui-monospace, monospace; }
+    .hint { margin: 8px 0; }
+  </style>
+</head>
+<body>
+  <header><h1>SealChat Connect</h1><span>跨站认证与应用会话</span></header>
+  <form id="connect-form">
+    <label for="server">Demo 服务地址</label>
+    <input id="server" type="url" value="http://localhost:5173" required spellcheck="false">
+    <p class="hint">使用配套 Node 服务的地址。此页无需填写 client_secret。</p>
+    <div class="actions">
+      <button id="login" type="submit">使用 SealChat 认证</button>
+      <button id="session" type="button" disabled>读取受保护的会话 API</button>
+      <button id="clear" type="button">退出会话</button>
+    </div>
+  </form>
+  <p id="status" role="status" aria-live="polite">尚未认证</p>
+  <pre id="result">认证成功后，这里显示应用 API 返回的用户信息。</pre>
+  <p class="hint">允许标签页存储时，刷新可恢复尚未到期的应用会话。opaque 嵌入或存储被禁用时，刷新需重新认证。</p>
+  <script>
+    const form = document.querySelector('#connect-form')
+    const server = document.querySelector('#server')
+    const login = document.querySelector('#login')
+    const status = document.querySelector('#status')
+    const result = document.querySelector('#result')
+    const sessionButton = document.querySelector('#session')
+    let dispose = () => {}
+    let session = null
+    let revision = 0
+    const idleText = result.textContent
+
+    function serviceAddress(value) {
+      const url = new URL(value.trim())
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+        throw new Error('请输入不含凭据、查询参数或锚点的 HTTP(S) 服务地址。')
+      }
+      return url.href.replace(/\/+$/, '')
+    }
+    function storageSlot(base) {
+      // 请求目标由部署配置或用户选择决定，不能由缓存指定。
+      if (window.origin === 'null' || !['http:', 'https:'].includes(location.protocol)) return null
+      try {
+        return { store: window.sessionStorage, key: `sealchat-connect-demo:v1:${location.origin}:${base}` }
+      } catch { return null }
+    }
+    function removeSaved(active) {
+      const slot = storageSlot(active.base)
+      try {
+        if (slot && JSON.parse(slot.store.getItem(slot.key) || 'null')?.token === active.token) slot.store.removeItem(slot.key)
+      } catch { /* Storage may be disabled. */ }
+    }
+    function forget(active) {
+      removeSaved(active)
+      if (session !== active) return
+      session = null
+      sessionButton.disabled = true
+      result.textContent = idleText
+    }
+    function remember(active) {
+      const slot = storageSlot(active.base)
+      try { slot?.store.setItem(slot.key, JSON.stringify(active)) } catch { /* Memory-only session. */ }
+    }
+
+    const randomHex = bytes => Array.from(crypto.getRandomValues(new Uint8Array(bytes)), value => value.toString(16).padStart(2, '0')).join('')
+    async function api(base, path, { body, token, signal } = {}) {
+      const response = await fetch(base + path, {
+        method: body ? 'POST' : 'GET',
+        credentials: 'omit', // iframe 永远不依赖本站或 SealChat Cookie
+        redirect: 'error',
+        cache: 'no-store',
+        headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+        signal,
+      })
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}))
+        throw Object.assign(new Error(data.error || '请求失败'), { status: response.status })
+      }
+      return response.json()
+    }
+    async function readSession() {
+      const active = session
+      const attempt = revision
+      if (!active) throw new Error('请先认证')
+      try {
+        if (active.expiresAt !== undefined && active.expiresAt <= Date.now()) throw Object.assign(new Error('应用会话已过期，请重新认证'), { status: 401 })
+        const data = await api(active.base, '/api/embed/session', { token: active.token })
+        if (session !== active || attempt !== revision) return
+        const expiresAt = Date.parse(data.expiresAt)
+        if (!data.user || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw Object.assign(new Error('应用会话无效或已过期'), { status: 401 })
+        const newlyIssued = active.expiresAt === undefined
+        active.expiresAt = expiresAt
+        if (newlyIssued) remember(active)
+        sessionButton.disabled = false
+        result.textContent = JSON.stringify(data, null, 2)
+        show('认证成功，应用会话有效')
+      } catch (error) {
+        if (session !== active || attempt !== revision) return
+        if (error.status === 401) forget(active)
+        else sessionButton.disabled = false // Allow retry without treating the cached identity as verified.
+        throw error
+      }
+    }
+
+    function show(message, failed = false) {
+      status.textContent = message
+      status.dataset.error = String(failed)
+    }
+
+    form.addEventListener('submit', async event => {
+      event.preventDefault()
+      dispose()
+      const attempt = ++revision
+      try {
+        const service = serviceAddress(server.value)
+        const base = new URL(service)
+        const requestId = randomHex(16)
+        const verifier = randomHex(32) // 只留在发起页内存和 HTTPS 请求体中，不放进 URL / 消息 / 日志
+        // 在用户点击的同步调用栈中先打开窗口，异步准备后再导航，避免弹窗拦截。
+        const popup = window.open('about:blank', `sealchat-connect-${requestId}`, 'width=540,height=720')
+        if (!popup) throw new Error('弹窗被浏览器拦截，请允许弹窗后重试。')
+        const controller = new AbortController()
+        login.disabled = true
+        show('正在等待 SealChat 认证…')
+        result.textContent = ''
+        const stopListening = () => {
+          window.removeEventListener('message', onMessage)
+          clearInterval(poll)
+          clearTimeout(timeout)
+        }
+        const onMessage = async event => {
+          if (event.origin !== base.origin || event.source !== popup || event.data?.type !== 'sealchat-connect-demo.result' || event.data.requestId !== requestId) return
+          stopListening()
+          try {
+            if (!event.data.ok || typeof event.data.handoffCode !== 'string') throw new Error(event.data.message || '认证未完成')
+            const data = await api(service, '/api/embed/exchange', { body: { handoffCode: event.data.handoffCode, requestId, verifier }, signal: controller.signal })
+            if (attempt !== revision) return
+            if (typeof data.sessionToken !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(data.sessionToken)) throw new Error('服务返回了无效的应用令牌')
+            session = { base: service, token: data.sessionToken }
+            await readSession()
+          } catch (error) {
+            if (attempt === revision) show(error.message || '认证未完成', true)
+          } finally {
+            if (attempt === revision) dispose()
+          }
+        }
+        const poll = setInterval(() => {
+          if (popup.closed) { dispose(); show('认证窗口已关闭，请重试。', true) }
+        }, 500)
+        const timeout = setTimeout(() => { dispose(); show('认证等待超时，请重试。', true) }, 10 * 60_000)
+        dispose = () => {
+          if (attempt === revision) ++revision
+          stopListening()
+          controller.abort()
+          login.disabled = false
+          if (!popup.closed) popup.close()
+          dispose = () => {}
+        }
+        window.addEventListener('message', onMessage)
+        const prepared = await api(service, '/api/embed/prepare', { body: { requestId, verifier }, signal: controller.signal })
+        if (attempt !== revision) return
+        const start = new URL(prepared.startUrl)
+        if (start.origin !== base.origin) throw new Error('服务返回的认证地址与输入地址不同，请核对 PUBLIC_URL')
+        popup.location.replace(start.href)
+      } catch (error) {
+        if (attempt === revision) { dispose(); show(error.message || '无法发起认证', true) }
+      }
+    })
+
+    sessionButton.addEventListener('click', () => readSession().catch(error => show(error.message, true)))
+    document.querySelector('#clear').addEventListener('click', async () => {
+      ++revision
+      dispose()
+      const previous = session
+      if (previous) forget(previous)
+      login.disabled = false
+      show('尚未认证')
+      result.textContent = '认证成功后，这里显示应用 API 返回的用户信息。'
+      if (previous) {
+        const logoutRevision = revision
+        try { await api(previous.base, '/api/embed/logout', { body: {}, token: previous.token }) }
+        catch { if (revision === logoutRevision) show('本页会话已清除，服务端注销失败；令牌将在有效期结束后失效。', true) }
+      }
+    })
+    async function restore(service) {
+      dispose()
+      const attempt = ++revision
+      session = null
+      login.disabled = false
+      sessionButton.disabled = true
+      result.textContent = idleText
+      show('尚未认证')
+      try {
+        const base = serviceAddress(service)
+        const slot = storageSlot(base)
+        if (!slot) return
+        let raw
+        try { raw = slot.store.getItem(slot.key) } catch { return }
+        if (!raw) return
+        let saved
+        try { saved = JSON.parse(raw) } catch { /* discard malformed data below */ }
+        if (saved?.base !== base || typeof saved.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(saved.token) ||
+            !Number.isSafeInteger(saved.expiresAt) || saved.expiresAt <= Date.now()) {
+          try { slot.store.removeItem(slot.key) } catch { /* Storage may be disabled. */ }
+          return
+        }
+        session = { base, token: saved.token, expiresAt: saved.expiresAt }
+        login.disabled = true
+        show('正在验证已保存的应用会话…')
+        await readSession()
+      } catch (error) {
+        if (attempt === revision) show(error.message, true)
+      } finally {
+        if (attempt === revision) login.disabled = false
+      }
+    }
+    server.addEventListener('change', () => restore(server.value))
+    window.addEventListener('pagehide', () => { ++revision; dispose() })
+    window.addEventListener('pageshow', event => {
+      if (!event.persisted) return
+      login.disabled = false
+      if (session) readSession().catch(error => show(error.message, true))
+    })
+    server.value = server.defaultValue || server.value
+    void restore(server.value)
+  </script>
+</body>
+</html>

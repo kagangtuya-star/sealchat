@@ -513,6 +513,10 @@ type ConnInfo struct {
 	TypingIdentityID             string
 	TypingIdentityVariantID      string
 	TypingOrderKey               float64
+	TypingDraftID                string
+	TypingStartedAt              int64
+	TypingPlacementMode          string
+	TypingPlacementMessageID     string
 	Focused                      bool
 	MobileBrowser                bool
 	SuppressExternalNotification bool
@@ -1601,6 +1605,12 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int) {
 
 					// 频道相关的非自设API基本都是改为不再需要传入guild_id
 					switch apiMsg.Api {
+					case "world.presentation.control":
+						apiWrap(ctx, msg, apiWorldPresentationControl)
+						solved = true
+					case "world.presentation.play":
+						apiWrap(ctx, msg, apiWorldPresentationPlay)
+						solved = true
 					case "theater.subscribe":
 						apiTheaterSubscribeWs(ctx, msg)
 						solved = true
@@ -1766,6 +1776,18 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int) {
 						solved = true
 					case "message.reorder":
 						apiWrap(ctx, msg, apiMessageReorder)
+						solved = true
+					case "message.reorder.log":
+						apiWrap(ctx, msg, apiLogMessageReorder)
+						solved = true
+					case "message.reorder.restore":
+						apiWrap(ctx, msg, apiLogMessageReorderRestore)
+						solved = true
+					case "log.presence.update":
+						apiWrap(ctx, msg, apiLogPresenceUpdate)
+						solved = true
+					case "log.presence.leave":
+						apiWrap(ctx, msg, apiLogPresenceLeave)
 						solved = true
 					case "message.reorder.batch":
 						apiWrap(ctx, msg, apiMessageReorderBatch)
@@ -1980,6 +2002,7 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int) {
 						State:   protocol.TypingStateSilent,
 						Enabled: false,
 						Content: "",
+						DraftID: curConnInfo.TypingDraftID,
 					},
 				}
 				tone := curConnInfo.TypingIcMode
@@ -2003,12 +2026,18 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int) {
 			curConnInfo.TypingIdentityID = ""
 			curConnInfo.TypingIdentityVariantID = ""
 			curConnInfo.TypingOrderKey = 0
+			curConnInfo.TypingDraftID = ""
+			curConnInfo.TypingStartedAt = 0
+			curConnInfo.TypingPlacementMode = ""
+			curConnInfo.TypingPlacementMessageID = ""
 		}
 
 		// 连接断开时删除该 conn 在所有用户映射中的残留，避免历史脏数据泄漏。
 		if curConnInfo != nil {
+			worldPresentationControllers.set(curConnInfo.ChannelId, c, false)
 			curConnInfo.closeTheaterQueue()
 		}
+		dropLogPresence(c)
 		affectedUserIDs := map[string]struct{}{}
 		affectedChannelIDs := map[string]struct{}{}
 		if curConnInfo != nil && curConnInfo.ChannelId != "" {

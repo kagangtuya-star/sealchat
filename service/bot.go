@@ -159,11 +159,14 @@ func botEffectiveBindingRoleIDs(channel *model.ChannelModel) []string {
 	if channelID == "" {
 		return nil
 	}
-	roleIDs := []string{fmt.Sprintf("ch-%s-bot", channelID)}
-	if rootID := strings.TrimSpace(channel.RootId); rootID != "" && rootID != channelID {
-		roleIDs = append(roleIDs, fmt.Sprintf("ch-%s-bot", rootID))
+	if parentID := strings.TrimSpace(channel.DiscussionParentID); parentID != "" && parentID != channelID {
+		// 讨论区继承父频道的机器人绑定，但机器人看到的仍是讨论区自身的频道 ID，内部状态互不共享。
+		if parent, err := model.ChannelGet(parentID); err == nil && parent != nil && parent.ID != "" && parent.DiscussionParentID == "" {
+			return botEffectiveBindingRoleIDs(parent)
+		}
+		return nil
 	}
-	return roleIDs
+	return channel.BotBindingRoleIDs()
 }
 
 func botChannelBindingRoleSetTx(tx *gorm.DB, botID string) (map[string]struct{}, error) {
@@ -231,6 +234,7 @@ func botBoundChannelsInWorldTx(tx *gorm.DB, botID, worldID string) ([]model.Chan
 	}
 	var channels []model.ChannelModel
 	if err := tx.Where("world_id = ? AND (status IS NULL OR status <> ?)", worldID, model.ChannelStatusDeleted).
+		Where("COALESCE(discussion_parent_id, '') = ''").
 		Order("id ASC").Find(&channels).Error; err != nil {
 		return nil, err
 	}

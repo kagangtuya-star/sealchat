@@ -23,6 +23,8 @@ type Channel struct {
 	BotWhisperForwardConfig string      `json:"botWhisperForwardConfig"`
 	BackgroundAttachmentId  string      `json:"backgroundAttachmentId"`
 	BackgroundSettings      string      `json:"backgroundSettings"`
+	// DiscussionParentID 非空时表示该频道是讨论区，机器人应按独立会话处理其状态。
+	DiscussionParentID string `json:"discussionParentId,omitempty"`
 }
 
 type ChannelType int
@@ -585,6 +587,8 @@ type MessageReactionEvent struct {
 }
 
 type Event struct {
+	WorldPresentationController string                             `json:"worldPresentationController,omitempty"`
+	WorldPresentationPlayback   *WorldPresentationPlayback         `json:"worldPresentationPlayback,omitempty"`
 	WorldGlass                  *WorldGlassEventPayload             `json:"worldGlass,omitempty"`
 	ID                          int64                               `json:"id"`
 	Type                        EventName                           `json:"type"`
@@ -656,6 +660,19 @@ type TypingPreview struct {
 	ICMode       string      `json:"icMode,omitempty"`
 	Tone         string      `json:"tone,omitempty"`
 	OrderKey     float64     `json:"orderKey,omitempty"`
+	// DraftID 只关联同一份输入草稿的预览与停止事件，不入库、不替代消息 client_id。
+	DraftID string `json:"draftId,omitempty"`
+	// StartedAt 为服务端时间基准下的草稿输入起点（毫秒），仅在客户端声明草稿时长时提供。
+	StartedAt int64 `json:"startedAt,omitempty"`
+	// Placement 为草稿的明确落位，仅存连接内存、不入库。缺失表示旧客户端或接收者看不到锚点；
+	// mode=auto 表示新客户端明确恢复自动。
+	Placement *TypingPlacement `json:"placement,omitempty"`
+}
+
+// TypingPlacement 只以正式消息为锚点：mode 为 auto、before 或 after，后两者带 messageId。
+type TypingPlacement struct {
+	Mode      string `json:"mode"`
+	MessageID string `json:"messageId,omitempty"`
 }
 
 type GatewayPayloadStructure struct {

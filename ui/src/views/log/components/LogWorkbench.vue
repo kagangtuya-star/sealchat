@@ -5,10 +5,19 @@ import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted
 import { useDialog, useMessage, type DropdownOption } from 'naive-ui';
 import { useMediaQuery } from '@vueuse/core';
 import { useRouter } from 'vue-router';
+import UserAvatar from '@/components/avatar.vue';
+import { chatEvent, useChatStore } from '@/stores/chat';
+import { useUserStore } from '@/stores/user';
+import { useUtilsStore } from '@/stores/utils';
+import { generateMessageLink } from '@/utils/messageLink';
+import { resolvePublicLinkBase } from '@/utils/publicLinkBase';
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowBackUp,
+  ArrowForwardUp,
   Book2,
+  Bookmark,
   Components,
   Download,
   Eye,
@@ -22,7 +31,6 @@ import {
   Plus,
   Printer,
   Rocket,
-  Search,
   Stack2,
   Users,
   Writing,
@@ -32,15 +40,21 @@ import {
   checkLogSourceRange,
   describeLogError,
   fetchLogStylePackage,
+  resolveLogLayout,
   isLogError,
+  saveLogDraft,
   updateLogExclusions,
 } from '@/services/log/logApi';
 import {
   listWorldChannels,
+  newClientOpId,
   relocateMessagesBatch,
   removeMessage,
   removeMessagesBatch,
   reorderMessage,
+  reorderLogMessage,
+  restoreLogMessageOrder,
+  type LogMessageReorderDraft,
 } from '@/services/log/logMessageCommands';
 import {
   buildFrameDocument,
@@ -49,20 +63,26 @@ import {
   designStyleFromPackage,
   type DesignNodeCacheEntry,
 } from '@/services/log/logRenderer';
-import type { FrameDocument, FrameEvent, FrameLayoutResult, FramePrintRange, FrameProofNode, FrameProofView } from '@/services/log/pagination/logFrameHost';
+import type { FrameAnchor, FrameCollabMark, FrameDocument, FrameEvent, FrameLayoutResult, FramePrintRange, FrameProofNode, FrameProofView } from '@/services/log/pagination/logFrameHost';
 import { updateDraftImageWidth } from '@/services/log/logImageLayout';
 import { buildTemplateLibrary, messageTemplateIds } from '@/services/log/logTemplateCompiler';
-import type { LogAnchor, LogDesignMessage, LogElementType, LogProjectContext, LogProtocolMessage, LogSection, LogStylePackage } from '@/types/log';
+import type { LogAnchor, LogBookmark, LogBookmarkVisibility, LogDesignMessage, LogElement, LogElementPlacement, LogElementType, LogExclusionRestore, LogExclusionResult, LogPresence, LogProjectContext, LogProtocolMessage, LogReorderHistoryReceipt, LogSection, LogStylePackage } from '@/types/log';
 import { LOG_ELEMENT_TYPES } from '@/types/log';
-import { useLogDraft } from '../composables/useLogDraft';
+import { useLogDraft, type LogHistoryDirection } from '../composables/useLogDraft';
+import { logHistoryShortcut } from '@/services/log/pagination/logHistoryShortcut';
 import { useLogMessageWindow } from '../composables/useLogMessageWindow';
 import { useLogAssets } from '../composables/useLogAssets';
 import { useLogAssetLibrary } from '../composables/useLogAssetLibrary';
 import { useLogSelection } from '../composables/useLogSelection';
-import { createElement, downloadJson, elementAvailability, rebindStyle, setMessageTemplateOverrides } from '../logDraftOps';
+import { presenceColor, useLogCollab } from '../composables/useLogCollab';
+import { useLogBookmarks } from '../composables/useLogBookmarks';
+import { setLogContentOverride } from '@/services/log/logMessageEdits';
+import { readResumePosition, writeResumePosition } from '../logResumePosition';
+import { createElement, downloadJson, elementAvailability, insertElement, nextOrderAt, rebindStyle, sameAnchor, setMessageTemplateOverrides } from '../logDraftOps';
 import type { StyleStudioPreview, StyleStudioRequest } from '../logStyleWorkingCopy';
 import { useLogStyleLibrary } from '../composables/useLogStyleLibrary';
-import { planBatchRelocate, planBatchStep, type LogBatchMovePlan } from '../logBatchOps';
+import { planBatchStep } from '../logBatchOps';
+import { planElementDrop, planMessageDrop, type DraftPlacement, type FailedElementMove, type LogDropPlan } from '../logDropOps';
 import type { LogImageRef } from '../logAssetRefs';
 import { chapterTitle, chapterViews, sectionLabel } from '../logChapterOps';
 import LogPreviewFrame from './LogPreviewFrame.vue';
@@ -77,15 +97,19 @@ import LogStylePanel from './LogStylePanel.vue';
 import LogStyleStudio from './LogStyleStudio.vue';
 import LogPublishPanel from './LogPublishPanel.vue';
 import LogAssetsPanel from './LogAssetsPanel.vue';
+import LogBookmarksPanel from './LogBookmarksPanel.vue';
+import LogBookmarkDialog from './LogBookmarkDialog.vue';
 import LogInsertElementDialog from './LogInsertElementDialog.vue';
 import LogStandardExportDialog from './LogStandardExportDialog.vue';
 import LogPdfExportDialog from './LogPdfExportDialog.vue';
 import LogPrintDialog from './LogPrintDialog.vue';
+import LogFindReplace from './LogFindReplace.vue';
 // 批量校对与 zhlint 都按需加载，不进入排版器的首屏同步依赖。
 const LogProofreadPanel = defineAsyncComponent(() => import('./LogProofreadPanel.vue'));
 
 const props = defineProps<{ context: LogProjectContext; slug: string }>();
 const emit = defineEmits<{ (e: 'reload'): void }>();
+const failedMove = defineModel<FailedElementMove | null>('failedMove');
 
 const toast = useMessage();
 const dialog = useDialog();
@@ -94,7 +118,14 @@ const narrow = useMediaQuery('(max-width: 900px)');
 
 const projectId = computed(() => props.context.projectId);
 const caps = computed(() => props.context.capabilities);
-const draftCtl = useLogDraft(projectId, { draftVersion: props.context.draftVersion, draft: props.context.draft });
+const draftCtl = useLogDraft(projectId, { draftVersion: props.context.draftVersion, draft: props.context.draft }, {
+  fetchLatest: () => resolveLogLayout(props.slug),
+  // 冲突后合并时不知道对方改了什么（可能包括排除集），保守地重载消息窗口。
+  onRebased: () => {
+    commitQuerySection();
+    reloadMessagesThroughCurrentVersion();
+  },
+});
 const draft = draftCtl.draft;
 
 const checkSourceRange = (id: string) => {
@@ -113,6 +144,12 @@ const currentSection = computed(() => sections.value.find((s) => s.id === sectio
 const chapters = computed(() => chapterViews(draft.value));
 const currentChapterIndex = computed(() => chapters.value.findIndex((c) => c.sections.some((s) => s.id === sectionId.value)));
 const currentChapter = computed(() => chapters.value[currentChapterIndex.value] || null);
+const findChapterEpoch = ref(0);
+let findingInAnotherSection = false;
+watch(() => currentChapter.value?.key, () => {
+  // 工程级查找可以跨章跳转；手动换章才清除其结果。
+  if (!findingInAnotherSection) findChapterEpoch.value++;
+}, { flush: 'sync' });
 const currentIsFragment = computed(() => (currentChapter.value?.sections.length || 0) > 1);
 const visualTitle = computed(() => currentChapter.value?.title || '');
 // 只有出现多来源章节时才需要频道名来区分片段；读取失败时退回频道 id。
@@ -161,11 +198,69 @@ watch(sections, (list) => {
   if (!list.some((s) => s.id === sectionId.value)) sectionId.value = list[0]?.id || '';
 });
 
-const win = useLogMessageWindow(projectId, querySection);
+const win = useLogMessageWindow(projectId, querySection, {
+  checkRange: (pid, id) => checkLogSourceRange(pid, id, draftCtl.draftVersion.value),
+});
+// 采纳草稿版本不代表已刷新消息窗口：排除集通知可能比更新的纯草稿通知晚到。
+let messageReloadedThrough = draftCtl.draftVersion.value;
+let pendingMessageReloadVersion = 0;
+let receivingDraftChanges = true;
+const reloadMessagesThroughCurrentVersion = () => {
+  messageReloadedThrough = draftCtl.draftVersion.value;
+  if (pendingMessageReloadVersion <= messageReloadedThrough) pendingMessageReloadVersion = 0;
+  win.scheduleReload(0, true);
+};
+const onDraftChanged = async (event: { projectId: string; draftVersion: number; reason?: string }, known?: LogProjectContext) => {
+  if (!receivingDraftChanges || event.projectId !== projectId.value || !Number.isSafeInteger(event.draftVersion)) return;
+  if (event.reason !== 'draft' && event.draftVersion > messageReloadedThrough) {
+    pendingMessageReloadVersion = Math.max(pendingMessageReloadVersion, event.draftVersion);
+  }
+  const adopted = await draftCtl.invalidate(event.draftVersion, () => known ? Promise.resolve(known) : resolveLogLayout(props.slug), event.reason === 'exclusions');
+  if (!receivingDraftChanges || event.projectId !== projectId.value) return;
+  if (adopted) commitQuerySection();
+  if (pendingMessageReloadVersion && draftCtl.draftVersion.value >= pendingMessageReloadVersion) {
+    reloadMessagesThroughCurrentVersion();
+  }
+};
+const probeDraft = async () => {
+  try {
+    const latest = await resolveLogLayout(props.slug);
+    await onDraftChanged(latest, latest);
+  } catch {
+    // Reconnect is best effort; a missed notice cannot bypass the next write's CAS.
+  }
+};
+chatEvent.on('log-project-draft-changed', onDraftChanged);
+chatEvent.on('connected', probeDraft);
+onMounted(() => {
+  const chat = useChatStore();
+  if (chat.connectState === 'connected') void probeDraft();
+  else void chat.ensureConnectionReady({ timeoutMs: 10000 }).catch(() => toast.warning('实时连接不可用，重新连接后将核对工程版本'));
+});
+onBeforeUnmount(() => {
+  receivingDraftChanges = false;
+  chatEvent.off('connected', probeDraft);
+  chatEvent.off('log-project-draft-changed', onDraftChanged);
+});
 const onNearEnd = () => {
   if (!querySection.value || querySection.value.id !== currentSection.value?.id
     || !win.nextCursor.value || win.loading.value || win.error.value) return;
   void win.loadMore();
+};
+
+const canExtendSourceRange = computed(() => caps.value.manageSources && !draftCtl.paused.value
+  && draftCtl.status.value !== 'conflict' && !!querySection.value
+  && querySection.value.id === currentSection.value?.id
+  && JSON.stringify(querySection.value.source) === JSON.stringify(currentSection.value.source));
+const extendSourceRange = () => {
+  const sec = querySection.value;
+  const latest = win.outsideRange.value?.latestTime;
+  if (!canExtendSourceRange.value || !sec || !latest || !Number.isFinite(Date.parse(latest))
+    || Date.parse(latest) <= Date.parse(sec.source.toTime)) return;
+  draftCtl.update((next) => {
+    const target = next.sections.find((s) => s.id === sec.id);
+    if (target) target.source.toTime = latest;
+  });
 };
 
 // ---- 样式包 ----
@@ -313,11 +408,14 @@ const viewModes = [
 const zoom = ref(1);
 const frame = shallowRef<{ doc: FrameDocument; assetTokens: string[]; issues: string[]; revision: number } | null>(null);
 let frameRevision = 0;
+let frameComposition: typeof composition.value = null;
+let laidOutRevision = 0;
 let lastDocJson = '';
 let buildTimer: ReturnType<typeof setTimeout> | null = null;
 
 const rebuild = (force = false) => {
   const comp = composition.value;
+  frameComposition = comp;
   if (!comp) {
     frame.value = null;
     lastDocJson = '';
@@ -334,14 +432,19 @@ const rebuild = (force = false) => {
     toc: comp.toc,
     backgroundToken: designBackgroundToken(d.page),
     imageWidths: d.imageWidths,
+    messageImageLayout: d.messageImageLayout,
     templateSelection: d,
   });
+  result.doc.sectionComplete = win.complete.value;
   const json = JSON.stringify(result.doc);
-  if (!force && json === lastDocJson && frame.value) return;
+  if (!force && json === lastDocJson && frame.value) {
+    finishProofReveal();
+    return;
+  }
   lastDocJson = json;
   frame.value = { doc: result.doc, assetTokens: result.assetTokens, issues: result.issues, revision: ++frameRevision };
 };
-watch([composition, activePkg, () => draft.value.page, () => draft.value.themeTokens, () => draft.value.title, () => draft.value.imageWidths, () => draft.value.displayRules, () => draft.value.messageTemplateOverrides], () => {
+watch([composition, activePkg, () => draft.value.page, () => draft.value.themeTokens, () => draft.value.title, () => draft.value.imageWidths, () => draft.value.messageImageLayout, () => draft.value.displayRules, () => draft.value.messageTemplateOverrides], () => {
   if (buildTimer) clearTimeout(buildTimer);
   buildTimer = setTimeout(() => {
     buildTimer = null;
@@ -356,6 +459,7 @@ const previewRef = ref<InstanceType<typeof LogPreviewFrame> | null>(null);
 let printLayoutWaiter: { targetRevision: number; resolve: (r: FrameLayoutResult) => void; reject: (e: Error) => void } | null = null;
 const onLayout = (r: FrameLayoutResult, revision: number) => {
   if (revision < frameRevision) return;
+  laidOutRevision = revision;
   layoutInfo.value = r;
   layoutError.value = '';
   if (printLayoutWaiter && revision >= printLayoutWaiter.targetRevision) {
@@ -383,7 +487,6 @@ const selectedElement = computed(() => {
   const id = selection.elementId.value;
   return id ? draft.value.elements.find((e) => e.id === id) || null : null;
 });
-const selectedIndex = computed(() => (selectedMessages.value.length === 1 ? win.indexOf(selectedMessages.value[0].message.id) : -1));
 const applyMessageTemplate = (templateId: string) => {
   const ids = selectedMessages.value.map((m) => m.message.id);
   if (!caps.value.editDraft || selectedElement.value || !ids.length || ids.length > 200 || (templateId && !messageTemplates.value.includes(templateId))) return;
@@ -391,15 +494,16 @@ const applyMessageTemplate = (templateId: string) => {
 };
 
 // ---- 面板 ----
-type PanelTab = 'bulk' | 'elements' | 'page' | 'style' | 'assets' | 'publish' | 'proofread';
+type PanelTab = 'bulk' | 'elements' | 'page' | 'style' | 'assets' | 'bookmarks' | 'publish' | 'proofread';
 const panelItems: Array<{ key: PanelTab; label: string; hint: string; icon: Component }> = [
   { key: 'elements', label: '元素', hint: '插入与编辑 LOG 元素', icon: Components },
   { key: 'page', label: '页面', hint: '纸张、边距、字体与页眉页脚', icon: PageBreak },
   { key: 'style', label: '样式', hint: '样式包、设计变量与模板', icon: Palette },
   { key: 'bulk', label: '批量', hint: '批量修改历史消息外观', icon: Users },
   { key: 'assets', label: '素材', hint: '当前 LOG 的图片素材与样式资源', icon: Photo },
+  { key: 'bookmarks', label: '书签', hint: '书签与正在协作的设计者', icon: Bookmark },
   { key: 'publish', label: '发布', hint: '发布前检查与发布管理', icon: Rocket },
-  { key: 'proofread', label: '校对', hint: '批量标点与 AI 综合校对，仅修改当前 LOG 工程', icon: Writing },
+  { key: 'proofread', label: '校对', hint: '批量标点与 AI 综合校对，保存到聊天原消息', icon: Writing },
 ];
 const panelTab = ref<PanelTab>('elements');
 // 校对审阅中心按需挂载，首次打开后保持挂载；它驱动画布上的审阅层（批注与审阅状态经 iframe 协议传入）。
@@ -411,7 +515,14 @@ const proofreadPanelRef = ref<{
 } | null>(null);
 const proofMarks = shallowRef<FrameProofNode[] | null>(null);
 const proofView = shallowRef<FrameProofView | null>(null);
-const pendingProofReveal = shallowRef<{ key: string | null; messageId: string; sectionId: string } | null>(null);
+/**
+ * 跨片段定位请求。messageId 决定需要加载到哪条消息（空表示无需按消息加载）；nodeId 是最终滚动目标（缺省同 messageId）。
+ * select：定位后选中；resumeAnchor：静默恢复视口位置；untilComplete：目标只在片段完整加载后出现。
+ */
+const pendingProofReveal = shallowRef<{
+  key: string | null; messageId: string; sectionId: string; signal?: AbortSignal;
+  nodeId?: string; select?: boolean; resumeAnchor?: FrameAnchor; untilComplete?: boolean;
+} | null>(null);
 /** 专注审阅：收起设计面板，为页边批注留出空间；退出时恢复原来的面板状态。 */
 const proofFocus = ref(false);
 let proofFocusRestore: boolean | null = null;
@@ -512,15 +623,49 @@ const editorShow = ref(false);
 const editorTab = ref<'content' | 'identity' | 'appearance'>('content');
 const editorMessageId = ref('');
 const editorItem = computed(() => (editorMessageId.value ? win.byId(editorMessageId.value) : null));
-const openEditor = (messageId: string, tab: 'content' | 'identity' | 'appearance') => {
+const editorPosition = computed(() => {
+  const ids = windowOrder.value;
+  const index = ids.indexOf(editorMessageId.value);
+  return index < 0 ? '' : `${fragmentHint.value ? '当前片段 · ' : ''}第 ${index + 1} 条 / ${win.complete.value ? '共' : '当前已加载'} ${ids.length} 条`;
+});
+const openEditor = async (messageId: string, tab: 'content' | 'identity' | 'appearance') => {
+  if (editorShow.value && editorMessageId.value === messageId) {
+    editorTab.value = tab;
+    return;
+  }
+  // 编辑锁：同一条消息同时只允许一位设计者打开编辑器（服务端仲裁）。
+  if (collabSupported.value) {
+    try {
+      const lock = await collab.acquire(messageId);
+      if (!lock.granted) {
+        if (lock.cancelled) return;
+        toast.warning(`${lock.holderName} 正在编辑这条消息，请稍后再试`);
+        return;
+      }
+    } catch {
+      toast.error('无法取得编辑锁：实时连接不可用，请稍后重试');
+      return;
+    }
+    if (!win.byId(messageId)) {
+      collab.release(messageId);
+      return;
+    }
+  }
   editorMessageId.value = messageId;
   editorTab.value = tab;
   editorShow.value = true;
 };
-const onEditorSaved = (message: LogProtocolMessage, version: number) => {
+const onEditorSaved = (message: LogProtocolMessage, version: number, expectedOverride?: string) => {
+  draftCtl.clearHistory();
   win.applyServerMessage({ ...message, version });
+  if (expectedOverride !== undefined && caps.value.editDraft) {
+    let synchronized = false;
+    if (!draftCtl.update((next) => { synchronized = setLogContentOverride(next, message.id, expectedOverride); }) || !synchronized) {
+      toast.error('原消息已保存，但旧工程正文未清除，请检查草稿冲突或并发修改');
+    }
+  }
 };
-const editorContentOverridden = computed(() => !!editorMessageId.value && draft.value.messageContentOverrides?.[editorMessageId.value] !== undefined);
+const editorContentOverride = computed(() => draft.value.messageContentOverrides?.[editorMessageId.value]);
 const clearEditorOverride = () => {
   const id = editorMessageId.value;
   if (!id || !caps.value.editDraft) return;
@@ -538,20 +683,163 @@ watch(editorItem, (item) => {
   }
 });
 
+// ---- 协作：在线状态、编辑锁与画布标记 ----
+const userStore = useUserStore();
+const collabSupported = computed(() => caps.value.supportsCollaboration === true);
+const collab = useLogCollab({
+  projectId,
+  enabled: () => collabSupported.value,
+  cursor: () => {
+    const picked = selection.messageIds.value;
+    const messageId = editorShow.value ? editorMessageId.value : !selection.multi.value && picked.length === 1 ? picked[0] : '';
+    return { sectionId: querySection.value?.id || '', messageId };
+  },
+  onLockLost: (messageId, holderName) => {
+    if (!editorShow.value || editorMessageId.value !== messageId) return;
+    editorShow.value = false;
+    toast.warning(`编辑锁已超时，${holderName} 已开始编辑这条消息；编辑器已关闭`);
+  },
+});
+watch(editorShow, (open) => {
+  if (!open) collab.release();
+});
+const presenceName = (p: LogPresence) => (p.userId === userStore.info.id ? `你（其他窗口）` : p.name || '设计者');
+const collabMarks = computed<FrameCollabMark[]>(() => {
+  const sec = querySection.value?.id;
+  if (!sec || previewPublish.value) return [];
+  return collab.others.value
+    .filter((p) => p.sectionId === sec && (p.editingMessageId || p.messageId))
+    .map((p) => ({
+      nodeId: (p.editingMessageId || p.messageId)!,
+      label: p.editingMessageId ? `${presenceName(p)} 正在编辑` : presenceName(p),
+      color: presenceColor(p.userId),
+      editing: !!p.editingMessageId,
+    }));
+});
+/** 工具栏头像：每位用户只显示一次。 */
+const collabPeers = computed(() => {
+  const seen = new Map<string, LogPresence>();
+  for (const p of collab.others.value) if (!seen.has(p.userId)) seen.set(p.userId, p);
+  return [...seen.values()];
+});
+const editingPeers = computed(() => {
+  const seen = new Map<string, LogPresence>();
+  for (const p of collab.others.value) if (p.editingMessageId && !seen.has(p.userId)) seen.set(p.userId, p);
+  return [...seen.values()];
+});
+const sectionLocation = (id: string | undefined): string | null => {
+  if (!id) return null;
+  const index = chapters.value.findIndex((c) => c.sections.some((s) => s.id === id));
+  if (index < 0) return null;
+  const chapter = chapters.value[index];
+  const section = chapter.sections.find((s) => s.id === id)!;
+  return chapter.sections.length > 1 ? `${chapterTitle(chapter, index)} · ${sectionLabel(section, sourceChannelName)}` : chapterTitle(chapter, index);
+};
+const describePresence = (p: LogPresence) => {
+  const where = sectionLocation(p.sectionId) || '未选择章节';
+  const what = p.activity === 'editing' ? '正在编辑消息' : p.activity === 'selecting' ? '选中了消息' : '浏览中';
+  return `${where} · ${what}`;
+};
+const collabTitle = computed(() => collab.others.value.map((p) => `${presenceName(p)}：${describePresence(p)}`).join('\n'));
+
 // ---- 原消息命令 ----
 const busy = ref(false);
 const sourceChannelId = computed(() => querySection.value?.source.channelId || '');
+const sourceHeads = new Map<string, LogReorderHistoryReceipt>();
+watch(draftCtl.historyEpoch, () => sourceHeads.clear(), { flush: 'sync' });
+watch([win.sourceVersion, sourceChannelId, busy, draftCtl.historyBusy], ([version, channel, pending, replaying]) => {
+  const head = sourceHeads.get(channel);
+  // 失败的消息窗口刷新可能仍显示自己的旧版本，只有更新的来源版本才是外部修改。
+  if (head && version !== null && !pending && !replaying && version > head.source_version) draftCtl.clearHistory();
+});
+const commitReorderHistory = (
+  pid: string, sec: LogSection, placements: DraftPlacement[],
+  send: (payload: LogMessageReorderDraft) => Promise<{ draft_version?: number; history?: LogReorderHistoryReceipt }>,
+  afterCommit: () => void, visualStep = false,
+) => {
+  const channel = sec.source.channelId;
+  return draftCtl.placeElements(placements, async expectedVersion => {
+    const messagePlacements = placements.filter((placement): placement is LogElementPlacement => placement.anchor.kind === 'message');
+    if (messagePlacements.length !== placements.length) throw new Error('消息移动的元素落点无效');
+    const sourceVersion = win.sourceVersion.value;
+    const head = sourceHeads.get(channel);
+    if (!sourceVersion || (head && head.source_version !== sourceVersion)) {
+      throw new Error('来源消息版本已变化，请刷新后重试');
+    }
+    const result = await send({ projectId: pid, sectionId: sec.id, expectedVersion, placements: messagePlacements, visualStep,
+      history: { sourceVersion, sourceHead: head?.token } });
+    if (!result.history || (result.draft_version !== expectedVersion && result.draft_version !== expectedVersion + 1)) {
+      draftCtl.clearHistory();
+      throw new Error('服务端未返回有效的排序历史，请重新加载确认');
+    }
+    return { draftVersion: result.draft_version, history: result.history };
+  }, afterCommit, 'command', (result) => {
+    let token = result.history.token;
+    sourceHeads.set(channel, result.history);
+    if (!result.history.changed) return;
+    let attempt: { expectedVersion: number; sourceHead: string; clientOpId: string } | undefined;
+    return async () => {
+      const epoch = draftCtl.historyEpoch.value;
+      await draftCtl.placeElements([], async expectedVersion => {
+        const head = sourceHeads.get(channel);
+        if (projectId.value !== pid || !caps.value.editDraft || !head) throw new Error('工程、权限或来源已变化，无法恢复排序');
+        if (attempt?.expectedVersion !== expectedVersion || attempt.sourceHead !== head.token) {
+          attempt = { expectedVersion, sourceHead: head.token, clientOpId: newClientOpId('reorder-restore') };
+        }
+        try {
+          const restored = await restoreLogMessageOrder({ projectId: pid, sectionId: sec.id, channelId: channel, token, ...attempt });
+          return { draftVersion: restored.draft_version, placements: restored.placements, history: restored.history };
+        } catch (error) {
+          if (isLogError(error, 'SOURCE_CHANGED') && receivingDraftChanges
+            && projectId.value === pid && epoch === draftCtl.historyEpoch.value) {
+            draftCtl.clearHistory();
+            // Other sources are loaded afresh when selected.
+            if (sourceChannelId.value === channel) win.scheduleReload(0, true);
+          }
+          throw error;
+        }
+      }, undefined, 'replay').then(restored => {
+        if (projectId.value !== pid || epoch !== draftCtl.historyEpoch.value) return;
+        token = restored.history.token;
+        sourceHeads.set(channel, restored.history);
+        attempt = undefined;
+      });
+      await win.load({ preserveWindow: true });
+    };
+  });
+};
 const target = (item: LogDesignMessage) => ({ channelId: sourceChannelId.value, messageId: item.message.id, expectedVersion: item.version });
+const utils = useUtilsStore();
+const jumpToSource = (messageId: string) => {
+  if (busy.value) return;
+  const worldId = props.context.worldId;
+  const channelId = sourceChannelId.value;
+  if (!worldId || !channelId || !messageId || !win.byId(messageId)) {
+    toast.warning('无法生成源消息链接：消息或来源信息缺失');
+    return;
+  }
+  try {
+    const current = new URL(window.location.href);
+    const base = resolvePublicLinkBase(utils.config) || `${current.origin}${current.pathname}`;
+    const link = new URL(generateMessageLink({ worldId, channelId, messageId }, { base }), current.href);
+    window.open(link.href, '_blank', 'noopener,noreferrer');
+  } catch (error) {
+    toast.error(describeLogError(error, '跳转到源消息失败'));
+  }
+};
 
-const runCommand = async (label: string, fn: () => Promise<unknown>, after: () => void) => {
+const runCommand = async (label: string, fn: () => Promise<unknown>, after: () => void | Promise<void>) => {
+  if (busy.value || draftCtl.historyBusy?.value) return;
   busy.value = true;
   try {
     await fn();
-    after();
+    await after();
   } catch (error) {
-    if (isLogError(error, 'VERSION_CONFLICT')) {
+    if (isLogError(error, 'VERSION_CONFLICT') && draftCtl.status.value === 'conflict') {
+      toast.warning(draftCtl.lastError.value);
+    } else if (isLogError(error, 'VERSION_CONFLICT') || isLogError(error, 'SOURCE_CHANGED')) {
       toast.warning('消息已在别处被修改，已重新加载最新内容');
-      win.scheduleReload(0);
+      win.scheduleReload(0, true);
     } else {
       toast.error(`${label}失败：${describeLogError(error)}`);
     }
@@ -560,55 +848,119 @@ const runCommand = async (label: string, fn: () => Promise<unknown>, after: () =
   }
 };
 
-const placeAt = (item: LogDesignMessage, toIndex: number, onMoved?: () => void) => {
-  // toIndex：移动后在当前窗口中的目标下标（不含自身）。
-  const rest = win.items.value.filter((it) => it.message.id !== item.message.id);
-  const afterId = rest[toIndex - 1]?.message.id;
-  const beforeId = rest[toIndex]?.message.id;
-  if (!afterId && !beforeId) return;
-  return runCommand('移动', () => reorderMessage(target(item), { afterId, beforeId }), () => {
-    win.markOwnWrite(item.message.id, item.version + 1);
-    void win.load({ preserveWindow: true });
-    onMoved?.();
+const moveSelected = (dir: -1 | 1) => {
+  if (selectedMessages.value.length === 1) return moveMulti(dir);
+};
+
+type VisualTarget = { id: string; kind: 'message' | 'element'; side: 'before' | 'after' };
+const visualDestination = (ids: string[], target: VisualTarget) => {
+  const sec = querySection.value;
+  const nodes = composition.value?.nodes;
+  if (!sec || !nodes || draftCtl.paused.value) return;
+  if (!nodes.some(n => n.id === target.id && n.kind === target.kind)) return;
+  const plan = planMessageDrop(nodes, draft.value.elements, sec.id, ids, target.id, target.side);
+  if (!plan || (plan.placements.length && (!caps.value.editDraft || draftCtl.status.value === 'conflict'))) return;
+  // Visible neighbors may straddle filtered-out messages. Name the target side;
+  // the database resolves its real opposite neighbor.
+  const anchor = target.kind === 'element' ? draft.value.elements.find(e => `el-${e.id}` === target.id)?.anchor : null;
+  const after = anchor ? anchor.kind === 'sectionEnd' || (anchor.kind === 'message' && anchor.side === 'after') : target.side === 'after';
+  if (after && plan.afterId) delete plan.beforeId;
+  else if (plan.beforeId) delete plan.afterId;
+  return plan;
+};
+const executeVisualMove = (items: LogDesignMessage[], plan: LogDropPlan, destination: VisualTarget, done?: () => void) => {
+  const sec = querySection.value!;
+  const pid = projectId.value;
+  const single = items.length === 1;
+  const batch = { placement: plan.afterId ? 'after' as const : 'before' as const,
+    groups: [{ messageIds: items.map(it => it.message.id), targetMessageId: plan.afterId || plan.beforeId || '' }] };
+  const commandTarget = target(items[0]);
+  const batchInput = batchTarget(items);
+  const ids = items.map(it => it.message.id);
+  const source = JSON.stringify(sec.source);
+  const current = () => projectId.value === pid && querySection.value?.id === sec.id && JSON.stringify(currentSection.value?.source) === source;
+  if (caps.value.supportsReorderHistory) {
+    return runCommand('移动', () => commitReorderHistory(pid, sec, plan.placements, async payload => {
+      if (!current() || previewPublish.value || !caps.value.editDraft || items.some(it => !win.byId(it.message.id)?.capabilities.reorder)
+        || JSON.stringify(visualDestination(ids, destination)) !== JSON.stringify(plan)) throw new Error('来源、权限或落点已变化，请重新选择');
+      return single ? reorderLogMessage(commandTarget, plan, payload) : relocateMessagesBatch(batchInput, batch, payload);
+    }, () => {
+      if (current() && (plan.beforeId || plan.afterId)) win.placeLocal(ids, plan);
+    }), async () => {
+      if (!current()) return;
+      await afterBatchMove(items, !!(plan.beforeId || plan.afterId));
+      done?.();
+    });
+  }
+  const send = () => plan.placements.length ? draftCtl.placeElements(plan.placements, async expectedVersion => {
+    if (!current() || previewPublish.value || items.some(it => !win.byId(it.message.id)?.capabilities.reorder)
+      || JSON.stringify(visualDestination(ids, destination)) !== JSON.stringify(plan)) throw new Error('来源、权限或落点已变化，请重新选择');
+    const payload = { projectId: pid, sectionId: sec.id, expectedVersion, placements: plan.placements };
+    return single ? (await reorderLogMessage(commandTarget, plan, payload)).draft_version
+      : (await relocateMessagesBatch(batchInput, batch, payload)).draft_version!;
+  }, () => {
+    if (current() && (plan.beforeId || plan.afterId)) win.placeLocal(ids, plan);
+  }) : single ? reorderMessage(commandTarget, plan) : relocateMessagesBatch(batchInput, batch);
+  return runCommand('移动', send, () => {
+    if (projectId.value !== pid || querySection.value?.id !== sec.id) return;
+    afterBatchMove(items, !!(plan.beforeId || plan.afterId));
+    done?.();
   });
 };
 
-const moveSelected = (dir: -1 | 1) => {
-  const item = selectedMessages.value[0];
-  if (!item) return;
-  const idx = win.indexOf(item.message.id);
-  placeAt(item, idx + dir);
+const saveElementMove = async (plan: () => DraftPlacement[]) => {
+  const sec = querySection.value;
+  const pid = projectId.value;
+  const validate = () => {
+    if (!sec || querySection.value !== sec || currentSection.value?.id !== sec.id || projectId.value !== pid
+      || !caps.value.editDraft || draftCtl.paused.value || draftCtl.historyBusy.value || previewPublish.value) throw new Error('来源或权限已变化，请重新选择');
+    if (draftCtl.status.value === 'conflict') throw new Error(draftCtl.lastError.value || '草稿版本冲突，请重新加载');
+  };
+  validate();
+  const placements = plan();
+  if (!placements.length) return;
+  await draftCtl.placeElements(placements, async expected => {
+    validate();
+    if (JSON.stringify(plan()) !== JSON.stringify(placements)) throw new Error('落点已变化，请重新选择');
+    const byId = new Map(placements.map(p => [p.elementId, p]));
+    const elements = draft.value.elements.map(e => {
+      const p = byId.get(e.id);
+      return p ? { ...e, anchor: p.anchor, order: p.order } : e;
+    });
+    return (await saveLogDraft(pid, expected, { ...draft.value, elements })).draftVersion;
+  }, undefined, 'draft');
 };
-
+const relocateElement = (original: LogElement, anchor: LogAnchor) => saveElementMove(() => {
+  const e = draft.value.elements.find(el => el.id === original.id);
+  if (!e || !sameAnchor(original.anchor, e.anchor) || original.order !== e.order || anchor.sectionId !== querySection.value?.id
+    || (anchor.kind === 'message' && !win.byId(anchor.messageId))) throw new Error('锚点已变化，请重新选择');
+  return sameAnchor(e.anchor, anchor) ? [] : [{ elementId: e.id, anchor, order: nextOrderAt(draft.value, anchor) }];
+});
 const onDrop = (nodeId: string, targetId: string, side: 'before' | 'after') => {
-  const item = win.byId(nodeId);
-  if (!item || !item.capabilities.reorder) return;
-  let targetMessageId = targetId;
-  if (targetId.startsWith('el-')) {
-    // 拖到元素上：取元素所锚定的消息
-    const el = draft.value.elements.find((e) => `el-${e.id}` === targetId);
-    if (!el || el.anchor.kind !== 'message') return;
-    targetMessageId = el.anchor.messageId;
+  if (nodeId.startsWith('el-') && !busy.value) {
+    return runCommand('移动元素', () => saveElementMove(() => planElementDrop(composition.value?.nodes || [],
+      draft.value.elements, querySection.value!.id, nodeId, targetId, side, win.complete.value)), () => {});
   }
-  if (targetMessageId === nodeId) return;
-  const rest = win.items.value.filter((it) => it.message.id !== nodeId);
-  const t = rest.findIndex((it) => it.message.id === targetMessageId);
-  if (t < 0) return;
-  placeAt(item, side === 'before' ? t : t + 1);
+  const item = win.byId(nodeId);
+  if (!item || !item.capabilities.reorder || busy.value) return;
+  const node = composition.value?.nodes.find(n => n.id === targetId);
+  if (!node) return;
+  const destination = { id: targetId, kind: node.kind, side };
+  const plan = visualDestination([nodeId], destination);
+  if (plan) return executeVisualMove([item], plan, destination);
 };
 
 interface LogRelocateState {
   active: boolean;
   sourceMessageIds: string[];
-  targetMessageId: string | null;
-  placement: 'after';
+  target: VisualTarget | null;
 }
-const relocation = ref<LogRelocateState>({ active: false, sourceMessageIds: [], targetMessageId: null, placement: 'after' });
+const relocation = ref<LogRelocateState>({ active: false, sourceMessageIds: [], target: null });
 const frameRelocation = computed(() => relocation.value.active ? { sourceMessageIds: relocation.value.sourceMessageIds.slice() } : null);
 let relocateDialog: ReturnType<typeof dialog.warning> | null = null;
 let relocateScrollId: string | null = null;
 const cancelRelocate = () => {
-  relocation.value = { active: false, sourceMessageIds: [], targetMessageId: null, placement: 'after' };
+  relocation.value = { active: false, sourceMessageIds: [], target: null };
   relocateDialog?.destroy();
   relocateDialog = null;
 };
@@ -620,39 +972,24 @@ const startRelocate = (ids: string[]) => {
   cancelRelocate();
   if (!multi) selection.select(ids[0]);
   const picked = new Set(ids);
-  relocation.value = { active: true, sourceMessageIds: windowOrder.value.filter((id) => picked.has(id)), targetMessageId: null, placement: 'after' };
+  relocation.value = { active: true, sourceMessageIds: windowOrder.value.filter((id) => picked.has(id)), target: null };
 };
-type RelocateDestination =
-  | { items: [LogDesignMessage]; toIndex: number; plan?: undefined }
-  | { items: LogDesignMessage[]; plan: LogBatchMovePlan; toIndex?: undefined };
-const relocateDestination = (targetId: string): RelocateDestination | null => {
+const relocateDestination = (target: VisualTarget) => {
   const state = relocation.value;
-  if (!state.active || !state.sourceMessageIds.length || state.sourceMessageIds.includes(targetId)) return null;
-  const items = state.sourceMessageIds.map((id) => win.byId(id));
-  if (items.some((it) => !it?.capabilities.reorder) || !win.byId(targetId)) return null;
-  const sources = items as LogDesignMessage[];
-  if (sources.length > 1) {
-    // 批量：由 message.relocate.batch 按原有顺序放到目标之后；位置不变时不提交。
-    const plan = planBatchRelocate(windowOrder.value, new Set(state.sourceMessageIds), targetId);
-    if (!plan) {
-      toast.info('所选消息已按原顺序位于此消息之后，请选择其他消息');
-      return null;
-    }
-    return { items: sources, plan };
-  }
-  const item = sources[0];
-  const rest = win.items.value.filter((it) => it.message.id !== item.message.id);
-  const toIndex = rest.findIndex((it) => it.message.id === targetId) + 1;
-  if (toIndex === win.indexOf(item.message.id)) {
-    toast.info('消息已在此位置之后，请选择其他消息');
-    return null;
-  }
-  return { items: [item], toIndex };
+  if (!state.active || previewPublish.value) return null;
+  const picked = new Set(state.sourceMessageIds);
+  const items = win.items.value.filter(it => picked.has(it.message.id));
+  if (items.length !== picked.size || items.some(it => !it.capabilities.reorder)) return null;
+  const plan = visualDestination(state.sourceMessageIds, target);
+  return plan && { items, plan };
 };
-const confirmRelocate = () => {
-  if (busy.value || !relocation.value.targetMessageId) return false;
-  const destination = relocateDestination(relocation.value.targetMessageId);
-  if (!destination) return;
+const confirmRelocate = (expectedPlan: string) => {
+  if (busy.value || !relocation.value.target) return false;
+  const destination = relocateDestination(relocation.value.target);
+  if (!destination || JSON.stringify(destination.plan) !== expectedPlan) {
+    toast.info('落点已变化，请重新选择');
+    return cancelRelocate();
+  }
   const state = relocation.value;
   const finish = () => {
     if (relocation.value !== state) return;
@@ -662,14 +999,7 @@ const confirmRelocate = () => {
     relocateScrollId = id;
     cancelRelocate();
   };
-  if (destination.plan) {
-    const { items, plan } = destination;
-    return runCommand('重定位', () => relocateMessagesBatch(batchTarget(items), plan), () => {
-      afterBatchMove(items);
-      finish();
-    });
-  }
-  return placeAt(destination.items[0], destination.toIndex, finish);
+  return executeVisualMove(destination.items, destination.plan, relocation.value.target, finish);
 };
 const relocateSummary = (id: string) => {
   const node = nodeCache.get(id)?.node;
@@ -677,23 +1007,31 @@ const relocateSummary = (id: string) => {
   const text = node.plainText.replace(/\s+/g, ' ').trim();
   return `${node.speakerName.slice(0, 24) || '未命名角色'}：${text.slice(0, 40) || '（无文字内容）'}${text.length > 40 ? '…' : ''}`;
 };
-const pickRelocateTarget = (targetId: string | null) => {
-  if (!targetId || busy.value || relocateDialog || !relocateDestination(targetId)) return;
-  relocation.value.targetMessageId = targetId;
+const pickRelocateTarget = (targetId: string | null, side: 'before' | 'after' = 'after') => {
+  if (!targetId || busy.value || relocateDialog || relocation.value.sourceMessageIds.includes(targetId)) return;
+  const node = composition.value?.nodes.find(n => n.id === targetId);
+  if (!node) return;
+  const target: VisualTarget = { id: targetId, kind: node.kind, side: node.kind === 'message' ? 'after' : side };
+  const destination = relocateDestination(target);
+  if (!destination) { toast.info('无法移到此位置，请选择其他落点'); return; }
+  const expectedPlan = JSON.stringify(destination.plan);
+  relocation.value.target = target;
   const sources = relocation.value.sourceMessageIds;
+  const label = node.kind === 'element' ? `元素「${node.fields.text?.slice(0, 40) || node.type}」${side === 'before' ? '上方' : '下方'}`
+    : `消息「${relocateSummary(targetId)}」之后`;
   const confirmation = dialog.warning({
     title: sources.length > 1 ? '确认批量重定位' : '确认重定位',
     content: sources.length > 1
-      ? `将选中的 ${sources.length} 条消息按原有顺序移动到「${relocateSummary(targetId)}」之后？`
-      : `将「${relocateSummary(sources[0])}」移动到「${relocateSummary(targetId)}」之后？`,
+      ? `将选中的 ${sources.length} 条消息按原有顺序移动到${label}？`
+      : `将「${relocateSummary(sources[0])}」移动到${label}？`,
     positiveText: '确认重定位',
     negativeText: '取消',
-    onPositiveClick: confirmRelocate,
+    onPositiveClick: () => confirmRelocate(expectedPlan),
     onEsc: cancelRelocate,
     onAfterLeave: () => {
       if (relocateDialog !== confirmation) return;
       relocateDialog = null;
-      relocation.value.targetMessageId = null;
+      relocation.value.target = null;
     },
   });
   relocateDialog = confirmation;
@@ -705,21 +1043,27 @@ watch([sectionId, projectId, () => JSON.stringify(currentSection.value?.source),
   closeBatchDialog();
   selection.exitMulti();
 }, { flush: 'sync' });
-watch(win.items, () => {
+watch([win.items, orderedIds, () => caps.value.editDraft], () => {
   if (!relocation.value.active) return;
   if (relocation.value.sourceMessageIds.some((id) => !win.byId(id)?.capabilities.reorder)) cancelRelocate();
-  else if (relocation.value.targetMessageId && !win.byId(relocation.value.targetMessageId)) {
-    relocateDialog?.destroy();
-    relocateDialog = null;
-    relocation.value.targetMessageId = null;
-  }
+  else if (relocation.value.target && !relocateDestination(relocation.value.target) && !busy.value) cancelRelocate();
 });
 
 // ---- 多选模式：工作台局部瞬时状态；批量命令按整个选中集合一次提交，不做部分执行 ----
 const multiMode = computed(() => selection.multi.value);
 const selectedSet = computed(() => new Set(selection.messageIds.value));
-const multiAtTop = computed(() => !planBatchStep(windowOrder.value, selectedSet.value, -1));
-const multiAtBottom = computed(() => !planBatchStep(windowOrder.value, selectedSet.value, 1));
+const multiAtTop = computed(() => {
+  const plan = planBatchStep(windowOrder.value, selectedSet.value, -1, {
+    nodes: composition.value?.nodes || [], elements: draft.value.elements, sectionId: querySection.value?.id || '',
+  });
+  return !plan || (!!plan.placements?.length && (!caps.value.editDraft || draftCtl.paused.value || draftCtl.status.value === 'conflict'));
+});
+const multiAtBottom = computed(() => {
+  const plan = planBatchStep(windowOrder.value, selectedSet.value, 1, {
+    nodes: composition.value?.nodes || [], elements: draft.value.elements, sectionId: querySection.value?.id || '',
+  });
+  return !plan || (!!plan.placements?.length && (!caps.value.editDraft || draftCtl.paused.value || draftCtl.status.value === 'conflict'));
+});
 let batchDialog: ReturnType<typeof dialog.warning> | null = null;
 const closeBatchDialog = () => {
   batchDialog?.destroy();
@@ -750,19 +1094,55 @@ const batchTarget = (items: LogDesignMessage[]) => ({
   channelId: sourceChannelId.value,
   items: items.map((it) => ({ messageId: it.message.id, expectedVersion: it.version })),
 });
-const afterBatchMove = (items: LogDesignMessage[]) => {
-  items.forEach((it) => win.markOwnWrite(it.message.id, it.version + 1));
-  void win.load();
+const afterBatchMove = (items: LogDesignMessage[], messageOrderChanged = true) => {
+  // 纯元素落点以重载结果为准，不从客户端猜测消息版本。
+  if (messageOrderChanged) items.forEach((it) => win.markOwnWrite(it.message.id, it.version + 1));
+  return win.load({ preserveWindow: true });
 };
 const canBatch = (items: LogDesignMessage[], key: 'reorder' | 'remove') => items.length > 0 && items.length <= 200 && items.every((it) => it.capabilities[key]);
 
-/** 整体上移/下移一位：每个连续段与相邻的未选消息交换，直接执行。 */
+/** 整体上移/下移一个可见节点；消息排名与必要的元素改锚在同一事务中提交。 */
 const moveMulti = (dir: -1 | 1) => {
-  const items = selectedMessages.value;
-  if (busy.value || !canBatch(items, 'reorder')) return;
-  const plan = planBatchStep(windowOrder.value, selectedSet.value, dir);
-  if (!plan) return;
-  return runCommand('移动', () => relocateMessagesBatch(batchTarget(items), plan), () => afterBatchMove(items));
+  const items = selectedMessages.value.slice();
+  const sec = querySection.value;
+  if (busy.value || previewPublish.value || !sec || !canBatch(items, 'reorder')) return;
+  const selected = new Set(items.map(it => it.message.id));
+  const replan = () => planBatchStep(windowOrder.value, selected, dir, {
+    nodes: composition.value?.nodes || [], elements: draft.value.elements, sectionId: sec.id,
+  });
+  const plan = replan();
+  if (!plan || (plan.placements?.length && (!caps.value.editDraft || draftCtl.paused.value || draftCtl.status.value === 'conflict'))) return;
+  const pid = projectId.value;
+  const source = JSON.stringify(sec.source);
+  const current = () => projectId.value === pid && querySection.value?.id === sec.id && JSON.stringify(currentSection.value?.source) === source;
+  const input = batchTarget(items);
+  const placements = plan.placements;
+  const applyLocal = () => {
+    if (!current()) return;
+    for (const group of plan.groups) {
+      if (group.targetMessageId) win.placeLocal(group.messageIds, plan.placement === 'before'
+        ? { beforeId: group.targetMessageId } : { afterId: group.targetMessageId });
+    }
+  };
+  if (caps.value.supportsReorderHistory) {
+    return runCommand('移动', () => commitReorderHistory(pid, sec, placements || [], async payload => {
+      if (!current() || previewPublish.value || !caps.value.editDraft || draftCtl.paused.value
+        || items.some(it => !win.byId(it.message.id)?.capabilities.reorder)
+        || JSON.stringify(replan()) !== JSON.stringify(plan)) throw new Error('来源、权限或落点已变化，请重新选择');
+      return relocateMessagesBatch(input, plan, payload);
+    }, applyLocal, true), () => {
+      if (current()) return afterBatchMove(items, plan.groups.some(group => !!group.targetMessageId));
+    });
+  }
+  const send = () => placements?.length ? draftCtl.placeElements(placements, async expectedVersion => {
+    if (!current() || previewPublish.value || !caps.value.editDraft || draftCtl.paused.value
+      || items.some(it => !win.byId(it.message.id)?.capabilities.reorder)
+      || JSON.stringify(replan()) !== JSON.stringify(plan)) throw new Error('来源、权限或落点已变化，请重新选择');
+    return (await relocateMessagesBatch(input, plan, { projectId: pid, sectionId: sec.id, expectedVersion, placements, visualStep: true })).draft_version!;
+  }, applyLocal) : relocateMessagesBatch(input, plan);
+  return runCommand('移动', send, () => {
+    if (current()) return afterBatchMove(items, plan.groups.some(group => !!group.targetMessageId));
+  });
 };
 
 const excludeMulti = () => {
@@ -788,7 +1168,7 @@ const removeMulti = () => {
     onPositiveClick: () => runCommand('删除', () => removeMessagesBatch(batchTarget(items)), () => {
       items.forEach((it) => win.removeLocal(it.message.id));
       selection.clear();
-      win.scheduleReload(300);
+      win.scheduleReload(300, true);
       toast.success(`已删除 ${items.length} 条原消息`);
     }),
   });
@@ -816,6 +1196,7 @@ const ctxOptions = computed<DropdownOption[]>(() => {
     { type: 'divider', key: 'd1' },
     { key: 'edit', label: '编辑正文', disabled: !item.capabilities.edit },
     { key: 'relocate', label: '重定位…', disabled: busy.value || !item.capabilities.reorder },
+    ...(collabSupported.value ? [{ key: 'bookmark', label: '添加书签', disabled: bookmarks.busy.value }] : []),
   ];
 });
 const openContextMenu = (nodeId: string, x: number, y: number) => {
@@ -833,6 +1214,7 @@ const onContextSelect = (key: string) => {
     selection.select(id);
     openEditor(id, 'content');
   } else if (key === 'relocate') startRelocate([id]);
+  else if (key === 'bookmark') void addBookmark(id);
 };
 
 const removeSelected = () => {
@@ -846,24 +1228,53 @@ const removeSelected = () => {
     onPositiveClick: () => runCommand('删除', () => removeMessage(target(item)), () => {
       win.removeLocal(item.message.id);
       selection.clear();
-      win.scheduleReload(300);
+      win.scheduleReload(300, true);
     }),
   });
 };
 
 /** 本会话内的排除记录（服务端不提供排除列表读取接口，仅能撤销本会话内的操作）。 */
-const sessionExclusions = ref<Array<{ sectionId: string; ids: string[]; label: string }>>([]);
-const setExcluded = async (sectionIdValue: string, ids: string[], excluded: boolean) => {
+const sessionExclusions = ref<Array<{ sectionId: string; ids: string[]; label: string; undo?: LogExclusionRestore[] }>>([]);
+watch(projectId, () => { sessionExclusions.value = []; }, { flush: 'sync' });
+const setExcluded = async (sectionIdValue: string, ids: string[], excluded: boolean, restore?: LogExclusionRestore[]) => {
+  if (busy.value || draftCtl.historyBusy.value || !caps.value.manageSources) return;
+  const pid = projectId.value;
   busy.value = true;
   try {
-    await draftCtl.runVersioned(async (expected) => {
-      const r = await updateLogExclusions(projectId.value, sectionIdValue, expected, ids, excluded);
-      return { value: r, draftVersion: r.draftVersion };
+    const write = (writeIds: string[], exclude: boolean, anchors?: LogExclusionRestore[], replaying = false) => draftCtl.placeElements([], async expected => {
+      if (projectId.value !== pid || !caps.value.manageSources) throw new Error('工程或权限已变化，请重试');
+      return updateLogExclusions(pid, sectionIdValue, expected, writeIds, exclude, anchors, replaying || undefined);
+    }, undefined, replaying ? 'replay' : 'command', (committed: LogExclusionResult) => {
+      let nextExcluded = !excluded;
+      let nextRestore = committed.undo;
+      const changed = committed.changedMessageIds ?? ids;
+      if (!changed.length) {
+        if (committed.placements?.length) draftCtl.clearHistory();
+        return;
+      }
+      return async () => {
+        const epoch = draftCtl.historyEpoch.value;
+        const existing = sessionExclusions.value.find(entry => entry.sectionId === sectionIdValue && changed.every(id => entry.ids.includes(id)));
+        const result = await write(changed, nextExcluded, !nextExcluded || caps.value.supportsReorderHistory ? nextRestore : undefined, true);
+        if (projectId.value !== pid || epoch !== draftCtl.historyEpoch.value) return;
+        nextRestore = result.undo;
+        sessionExclusions.value = sessionExclusions.value.flatMap(entry => {
+          if (entry.sectionId !== sectionIdValue || !entry.ids.some(id => changed.includes(id))) return [entry];
+          const remaining = entry.ids.filter(id => !changed.includes(id));
+          // Anchor repairs for a partially restored group no longer form a valid pair.
+          return remaining.length ? [{ ...entry, ids: remaining, undo: undefined, label: `${remaining.length} 条` }] : [];
+        });
+        if (nextExcluded) sessionExclusions.value = [...sessionExclusions.value, {
+          sectionId: sectionIdValue, ids: changed, undo: result.undo, label: existing?.label || `${changed.length} 条`,
+        }];
+        nextExcluded = !nextExcluded;
+        await win.load({ preserveWindow: true });
+      };
     });
-    return true;
+    const result = await write(ids, excluded, restore);
+    return projectId.value === pid ? result : undefined;
   } catch (error) {
     toast.error(describeLogError(error, excluded ? '排除失败' : '恢复失败'));
-    return false;
   } finally {
     busy.value = false;
   }
@@ -872,20 +1283,23 @@ const excludeSelected = async (items: LogDesignMessage[] = selectedMessages.valu
   const sec = querySection.value;
   if (!items.length || !sec) return;
   const ids = items.map((it) => it.message.id);
-  if (await setExcluded(sec.id, ids, true)) {
+  const result = await setExcluded(sec.id, ids, true);
+  if (result) {
+    const changed = result.changedMessageIds ?? ids;
+    if (!changed.length) return;
     const first = nodeCache.get(ids[0])?.node;
-    sessionExclusions.value = [...sessionExclusions.value, { sectionId: sec.id, ids, label: `${ids.length} 条（${first?.speakerName || ''}：${(first?.plainText || '').slice(0, 16)}…）` }];
+    sessionExclusions.value = [...sessionExclusions.value, { sectionId: sec.id, ids: changed, undo: result.undo, label: `${changed.length} 条（${first?.speakerName || ''}：${(first?.plainText || '').slice(0, 16)}…）` }];
     selection.clear();
-    void win.load();
+    void win.load({ preserveWindow: true });
     toast.success('已从本 LOG 排除，聊天原消息不受影响');
   }
 };
 const undoExclusion = async (index: number) => {
   const entry = sessionExclusions.value[index];
   if (!entry) return;
-  if (await setExcluded(entry.sectionId, entry.ids, false)) {
-    sessionExclusions.value = sessionExclusions.value.filter((_, i) => i !== index);
-    void win.load();
+  if (await setExcluded(entry.sectionId, entry.ids, false, entry.undo)) {
+    sessionExclusions.value = sessionExclusions.value.filter(e => e !== entry);
+    void win.load({ preserveWindow: true });
   }
 };
 
@@ -919,7 +1333,7 @@ const doInsert = (type: LogElementType, image: LogImageRef | null) => {
   draftCtl.update((d) => {
     const el = createElement(d, type, anchor, activePkg.value, image);
     if (el) {
-      d.elements.push(el);
+      insertElement(d, el);
       createdId = el.id;
     }
   });
@@ -943,6 +1357,9 @@ const onFrameEvent = (event: FrameEvent) => {
   if (ctxMenu.value.show && event.type !== 'progress' && event.type !== 'context') ctxMenu.value.show = false;
   if ((relocation.value.active || selection.multi.value) && ['imageResize', 'open', 'drop', 'action'].includes(event.type)) return;
   switch (event.type) {
+    case 'historyAction':
+      void runHistory(event.action);
+      break;
     case 'proofPick':
     case 'proofDecide':
     case 'proofNav':
@@ -959,7 +1376,7 @@ const onFrameEvent = (event: FrameEvent) => {
       break;
     case 'select':
       if (relocation.value.active) {
-        pickRelocateTarget(event.nodeId);
+        pickRelocateTarget(event.nodeId, event.side);
         break;
       }
       selection.select(event.nodeId, { shift: event.shift, additive: event.additive });
@@ -981,6 +1398,10 @@ const onFrameEvent = (event: FrameEvent) => {
       win.cancelLoadMore();
       break;
     case 'drop':
+      if (frameComposition !== composition.value || laidOutRevision !== frameRevision || previewPublish.value) {
+        toast.info('预览落点已变化，请重新拖动');
+        break;
+      }
       onDrop(event.nodeId, event.targetId, event.side);
       break;
     case 'action': {
@@ -993,6 +1414,8 @@ const onFrameEvent = (event: FrameEvent) => {
         if (caps.value.editDraft) insertAtMessage(event.nodeId, 'before');
       } else if (event.action === 'insert-after') {
         if (caps.value.editDraft) insertAtMessage(event.nodeId, 'after');
+      } else if (event.action === 'jump-source') {
+        jumpToSource(event.nodeId);
       }
       break;
     }
@@ -1002,6 +1425,9 @@ const onFrameEvent = (event: FrameEvent) => {
       break;
     case 'scrollMiss':
       if (win.nextCursor.value) toast.info('目标位置尚未加载，请先加载更多消息');
+      break;
+    case 'anchor':
+      if (frameComposition === composition.value && laidOutRevision === frameRevision) onViewportAnchor(event.anchor);
       break;
     default:
       break;
@@ -1017,7 +1443,15 @@ const onEscape = () => {
   else selection.clear();
 };
 const onGlobalKey = (e: KeyboardEvent) => {
-  if (e.key === 'Escape') onEscape();
+  if (e.key === 'Escape') {
+    onEscape();
+    return;
+  }
+  const action = logHistoryShortcut(e, historyAvailability.value);
+  if (action && !batchDialog && !relocateDialog && !hasHistoryOverlay()) {
+    e.preventDefault();
+    void runHistory(action);
+  }
 };
 window.addEventListener('keydown', onGlobalKey);
 
@@ -1029,35 +1463,39 @@ const locate = (nodeId: string) => {
 /** 预览和批注都已准备好时才定位，避免切片段后把请求发送给旧文档。 */
 const finishProofReveal = () => {
   const target = pendingProofReveal.value;
-  if (!target || querySection.value?.id !== target.sectionId || !win.byId(target.messageId)) return;
-  if (!layoutInfo.value?.map[target.messageId]?.length) return;
+  if (!target || target.signal?.aborted || querySection.value?.id !== target.sectionId || (target.messageId && !win.byId(target.messageId))) return;
+  if ((target.signal || target.nodeId) && (frameComposition !== composition.value || laidOutRevision !== frameRevision)) return;
+  const nodeId = target.nodeId || target.messageId;
+  if (!layoutInfo.value?.map[nodeId]?.length) return;
   if (target.key) {
     if (!proofMarks.value?.some((n) => n.nodeId === target.messageId && n.items.some((i) => i.key === target.key))) return;
     previewRef.value?.proofReveal(target.key);
-  } else previewRef.value?.scrollTo(target.messageId, true);
+  } else if (target.signal || target.select) locate(nodeId);
+  else if (target.resumeAnchor) previewRef.value?.restoreViewport(target.resumeAnchor);
+  else previewRef.value?.scrollTo(nodeId, true);
   pendingProofReveal.value = null;
 };
 /** 导航目标未加载时，沿用现有分页接口，且每次只追加一页。 */
 const continueProofReveal = () => {
   const target = pendingProofReveal.value;
   if (!target) return;
-  if (sectionId.value !== target.sectionId) { pendingProofReveal.value = null; return; }
+  if (target.signal?.aborted || sectionId.value !== target.sectionId) { pendingProofReveal.value = null; return; }
   if (querySection.value?.id !== target.sectionId) {
     if (draftCtl.status.value === 'error' || draftCtl.status.value === 'conflict') {
-      toast.error('切换校对来源失败，请先解决草稿保存错误');
+      if (!target.resumeAnchor) toast.error('切换来源片段失败，请先解决草稿保存错误');
       pendingProofReveal.value = null;
     }
     return;
   }
   if (win.error.value) {
-    toast.error(`加载校对目标失败：${win.error.value}`);
+    if (!target.resumeAnchor) toast.error(`加载定位目标失败：${win.error.value}`);
     pendingProofReveal.value = null;
     return;
   }
   if (win.loadedSectionId.value !== target.sectionId || win.loading.value) return;
-  if (win.byId(target.messageId)) { finishProofReveal(); return; }
+  if (target.messageId ? win.byId(target.messageId) : !target.untilComplete || win.complete.value) { finishProofReveal(); return; }
   if (win.nextCursor.value) { void win.loadMore(); return; }
-  toast.warning('来源片段中没有找到该校对消息（可能已删除或排除）');
+  if (!target.resumeAnchor) toast.warning(target.messageId ? '来源片段中没有找到该消息（可能已删除或排除）' : '没有找到目标位置');
   pendingProofReveal.value = null;
 };
 watch([sectionId, () => querySection.value?.id, win.items, win.loading, win.nextCursor, win.error, win.loadedSectionId, () => draftCtl.status.value, proofMarks], continueProofReveal, { flush: 'post' });
@@ -1072,41 +1510,145 @@ const revealProof = (key: string, messageId: string, targetSectionId: string) =>
   continueProofReveal();
 };
 /** 列表标题定位同样按需加载，不要求用户手动加载到目标页。 */
-const locateProofMessage = (messageId: string, targetSectionId: string) => {
-  if (querySection.value?.id === targetSectionId && win.byId(messageId)) {
+const locateProofMessage = (messageId: string, targetSectionId: string, signal?: AbortSignal) => {
+  if (!signal && querySection.value?.id === targetSectionId && win.byId(messageId)) {
     locate(messageId);
     return;
   }
   if (!sections.value.some((s) => s.id === targetSectionId)) {
-    toast.warning('校对来源片段已不可用，请重新扫描');
+    toast.warning('来源片段已不可用，请重新查找');
     return;
   }
-  pendingProofReveal.value = { key: null, messageId, sectionId: targetSectionId };
+  pendingProofReveal.value = { key: null, messageId, sectionId: targetSectionId, signal };
   if (sectionId.value !== targetSectionId) sectionId.value = targetSectionId;
   continueProofReveal();
 };
 
-// ---- 定位搜索（只在已加载窗口内） ----
-const searchText = ref('');
-let searchCursor = -1;
-const runSearch = () => {
-  const q = searchText.value.trim().toLowerCase();
-  if (!q) return;
-  const nodes = composition.value?.nodes || [];
-  for (let step = 1; step <= nodes.length; step += 1) {
-    const i = (searchCursor + step) % nodes.length;
-    const n = nodes[i];
-    const text = n.kind === 'message' ? `${n.speakerName} ${n.plainText}` : Object.values(n.fields).join(' ');
-    if (text.toLowerCase().includes(q)) {
-      searchCursor = i;
-      locate(n.id);
+/**
+ * 定位到任意节点（消息或 `el-<元素 id>`），按需切换来源片段并逐页加载。
+ * 书签与协作者跳转使用 select；恢复上次位置保留分页片段和视口偏移。
+ */
+const revealNode = (targetSectionId: string, nodeId: string, mode: { select?: boolean; resumeAnchor?: FrameAnchor } = {}) => {
+  if (!sections.value.some((s) => s.id === targetSectionId)) {
+    if (!mode.resumeAnchor) toast.warning('目标来源片段已不可用');
+    return;
+  }
+  let messageId = nodeId;
+  let untilComplete = false;
+  if (nodeId.startsWith('el-')) {
+    const element = draft.value.elements.find((e) => `el-${e.id}` === nodeId);
+    if (!element || element.anchor.sectionId !== targetSectionId) {
+      if (!mode.resumeAnchor) toast.warning('目标元素已不存在，已切换到所在章节');
+      sectionId.value = targetSectionId;
       return;
     }
+    messageId = element.anchor.kind === 'message' ? element.anchor.messageId : '';
+    untilComplete = element.anchor.kind === 'sectionEnd';
   }
-  toast.info(win.nextCursor.value ? '已加载部分未找到，可加载更多后再搜索' : '未找到');
+  pendingProofReveal.value = { key: null, messageId, nodeId, sectionId: targetSectionId, untilComplete, ...mode };
+  if (sectionId.value !== targetSectionId) sectionId.value = targetSectionId;
+  continueProofReveal();
 };
-watch(searchText, () => {
-  searchCursor = -1;
+
+const locateFindMessage = (messageId: string, targetSectionId: string, signal: AbortSignal) => {
+  findingInAnotherSection = true;
+  try {
+    locateProofMessage(messageId, targetSectionId, signal);
+  } finally {
+    findingInAnotherSection = false;
+  }
+};
+
+// ---- 书签与上次位置 ----
+const bookmarks = useLogBookmarks(projectId, () => collabSupported.value);
+/** 预览视口顶部的锚点（iframe 排版及滚动时上报）。 */
+const viewportAnchor = shallowRef<(FrameAnchor & { sectionId: string }) | null>(null);
+const nodeSummary = (nodeId: string) => {
+  const node = nodeCache.get(nodeId)?.node;
+  if (node?.kind === 'message') {
+    const text = node.plainText.replace(/\s+/g, ' ').trim();
+    return `${node.speakerName.slice(0, 16) || '未命名角色'}：${text.slice(0, 18) || '（无文字内容）'}${text.length > 18 ? '…' : ''}`;
+  }
+  const element = nodeId.startsWith('el-') ? draft.value.elements.find((e) => `el-${e.id}` === nodeId) : null;
+  if (element) {
+    const text = typeof element.content.text === 'string' ? element.content.text.trim() : '';
+    return `元素：${text.slice(0, 24) || element.type}`;
+  }
+  return '';
+};
+/** 添加书签的目标：单选的节点优先，否则取视口顶部。 */
+const bookmarkTarget = computed(() => {
+  const sec = querySection.value;
+  if (!sec || previewPublish.value) return null;
+  const picked = selection.selected.value;
+  const ids = new Set(orderedIds.value);
+  const anchor = viewportAnchor.value;
+  const viewportNodeId = anchor?.sectionId === sec.id && ids.has(anchor.nodeId) ? anchor.nodeId : '';
+  const nodeId = !selection.multi.value && picked.length === 1 && ids.has(picked[0]) ? picked[0] : viewportNodeId;
+  if (!nodeId) return null;
+  return { sectionId: sec.id, nodeId, selected: nodeId === picked[0], summary: nodeSummary(nodeId) };
+});
+const bookmarkTargetText = computed(() => {
+  const t = bookmarkTarget.value;
+  return t ? `${t.selected ? '选中的' : '视口顶部的'}${t.nodeId.startsWith('el-') ? '元素' : '消息'}「${t.summary || '…'}」` : '';
+});
+const bookmarkCreateTarget = ref<{ projectId: string; sectionId: string; nodeId: string; label: string; location: string } | null>(null);
+watch(projectId, () => { bookmarkCreateTarget.value = null; });
+const addBookmark = (nodeId?: string) => {
+  const sec = querySection.value;
+  const target = nodeId && sec ? { sectionId: sec.id, nodeId, summary: nodeSummary(nodeId) } : bookmarkTarget.value;
+  if (!target || bookmarks.busy.value) return;
+  bookmarkCreateTarget.value = {
+    projectId: projectId.value,
+    sectionId: target.sectionId,
+    nodeId: target.nodeId,
+    label: Array.from(target.summary || sectionLocation(target.sectionId) || '书签').slice(0, 60).join(''),
+    location: sectionLocation(target.sectionId) || '',
+  };
+};
+const createBookmark = async (label: string, visibility: LogBookmarkVisibility) => {
+  const target = bookmarkCreateTarget.value;
+  if (!target || target.projectId !== projectId.value) return;
+  if (await bookmarks.add({ sectionId: target.sectionId, nodeId: target.nodeId, label, visibility })) {
+    if (bookmarkCreateTarget.value === target) bookmarkCreateTarget.value = null;
+    toast.success('已添加书签');
+  } else if (bookmarks.error.value) toast.error(bookmarks.error.value);
+};
+const bookmarkLocation = (b: LogBookmark) => sectionLocation(b.sectionId);
+const jumpToBookmark = (b: LogBookmark) => revealNode(b.sectionId, b.nodeId, { select: true });
+const followPresence = (p: LogPresence) => {
+  if (!p.sectionId) return;
+  const nodeId = p.editingMessageId || p.messageId;
+  if (nodeId) revealNode(p.sectionId, nodeId, { select: true });
+  else if (sections.value.some((s) => s.id === p.sectionId)) sectionId.value = p.sectionId;
+};
+
+// 上次位置：滚动停止后记录视口锚点；进行中的定位（含恢复本身）期间不记录。
+let resumeTimer: ReturnType<typeof setTimeout> | null = null;
+const saveResume = () => {
+  if (resumeTimer) clearTimeout(resumeTimer);
+  resumeTimer = null;
+  const anchor = viewportAnchor.value;
+  if (!anchor || querySection.value?.id !== anchor.sectionId || pendingProofReveal.value || previewPublish.value
+    || !orderedIds.value.includes(anchor.nodeId)) return;
+  writeResumePosition(userStore.info.id, projectId.value, anchor);
+};
+const onViewportAnchor = (anchor: FrameAnchor | null) => {
+  const sectionId = querySection.value?.id;
+  viewportAnchor.value = anchor && sectionId ? { ...anchor, sectionId } : null;
+  if (!viewportAnchor.value || pendingProofReveal.value || previewPublish.value) return;
+  if (resumeTimer) clearTimeout(resumeTimer);
+  resumeTimer = setTimeout(saveResume, 800);
+};
+onBeforeUnmount(() => {
+  if (resumeTimer) saveResume();
+});
+onMounted(() => {
+  const resume = readResumePosition(userStore.info.id, projectId.value);
+  if (resume) {
+    const { sectionId, nodeId, fragmentIndex = 0, offsetWithinViewport = 0 } = resume;
+    revealNode(sectionId, nodeId, { resumeAnchor: { nodeId, fragmentIndex, offsetWithinViewport } });
+  }
 });
 
 // ---- 草稿字段 ----
@@ -1114,7 +1656,7 @@ const titleModel = computed({
   get: () => draft.value.title,
   set: (v: string) => draftCtl.update((d) => {
     d.title = v.slice(0, 200);
-  }),
+  }, { mergeKey: 'title' }),
 });
 // 单来源章节直接以章节出现；多来源章节分组列出其片段，选择的仍是来源片段。
 const sectionOptions = computed(() => chapters.value.map((c, i) => (c.sections.length === 1
@@ -1217,6 +1759,42 @@ const saveStatusText = computed(() => ({
   conflict: '冲突',
 }[draftCtl.status.value]));
 
+const historyOverlay = ref(false);
+const hasHistoryOverlay = () => Array.from(document.querySelectorAll<HTMLElement>('.n-modal, .n-drawer, .n-dialog, .n-popconfirm, .n-base-select-menu, .log-find__options, [aria-modal="true"]'))
+  .some(el => el.getClientRects().length > 0);
+let historyOverlayObserver: MutationObserver | undefined;
+onMounted(() => {
+  const refresh = () => { historyOverlay.value = hasHistoryOverlay(); };
+  historyOverlayObserver = new MutationObserver(refresh);
+  historyOverlayObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'hidden', 'aria-hidden'] });
+  refresh();
+});
+const historyAllowed = computed(() => caps.value.editDraft && !busy.value && !previewPublish.value
+  && !editorShow.value && !insertShow.value && !sectionsShow.value && !studioOpen.value && !proofView.value?.active
+  && !exportShow.value && !pdfShow.value && !printShow.value && !bookmarkCreateTarget.value && !historyOverlay.value);
+const historyAvailability = computed(() => ({
+  undo: historyAllowed.value && draftCtl.canUndo.value,
+  redo: historyAllowed.value && draftCtl.canRedo.value,
+}));
+const historyControls = computed(() => [
+  { action: 'undo' as const, icon: ArrowBackUp, label: `撤销（${draftCtl.undoCount.value} 步，Ctrl/Cmd+Z）`, count: draftCtl.undoCount.value },
+  { action: 'redo' as const, icon: ArrowForwardUp, label: `重做（${draftCtl.redoCount.value} 步，Ctrl+Y 或 Ctrl/Cmd+Shift+Z）`, count: draftCtl.redoCount.value },
+]);
+const runHistory = async (action: LogHistoryDirection) => {
+  if (!historyAvailability.value[action] || batchDialog || relocateDialog || hasHistoryOverlay()) return;
+  try {
+    if (!await draftCtl[action]()) return;
+    const ids = new Set(draft.value.elements.map(e => e.id));
+    if (focusElementId.value && !ids.has(focusElementId.value)) focusElementId.value = null;
+    if (failedMove.value && !ids.has(failedMove.value.elementId)) failedMove.value = null;
+    selection.prune(new Set(orderedIds.value));
+    const moving = relocation.value;
+    if (moving.active && (moving.sourceMessageIds.some(id => !win.byId(id)?.capabilities.reorder)
+      || (moving.target && !relocateDestination(moving.target)))) cancelRelocate();
+  } catch (error) {
+    toast.error(describeLogError(error, action === 'undo' ? '撤销失败' : '重做失败'));
+  }
+};
 const downloadLocalDraft = () => downloadJson(`log-draft-${projectId.value}-v${draftCtl.draftVersion.value}.json`, draftCtl.localSnapshotJson());
 
 const zoomSteps = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -1262,6 +1840,7 @@ onBeforeUnmount(() => {
   closeBatchDialog();
   if (buildTimer) clearTimeout(buildTimer);
   themeObserver?.disconnect();
+  historyOverlayObserver?.disconnect();
   window.removeEventListener('keydown', onGlobalKey);
   onResizeEnd();
 });
@@ -1278,6 +1857,7 @@ onBeforeUnmount(() => {
         <n-input
           v-model:value="titleModel"
           class="log-wb__title"
+          :title="draft.title"
           size="small"
           :bordered="false"
           :disabled="!caps.editDraft"
@@ -1296,9 +1876,9 @@ onBeforeUnmount(() => {
           placeholder="无章节"
           aria-label="章节"
         />
-        <button type="button" class="log-wb__text-btn" @click="sectionsShow = true">
+        <button type="button" class="log-wb__text-btn log-wb__sources" :title="caps.manageSources ? '章节与来源' : '章节结构'" :aria-label="caps.manageSources ? '章节与来源' : '章节结构'" @click="sectionsShow = true">
           <n-icon :component="Stack2" size="16" />
-          <span>{{ caps.manageSources ? '章节与来源' : '章节结构' }}</span>
+          <span class="log-wb__optional-label">{{ caps.manageSources ? '章节与来源' : '章节结构' }}</span>
         </button>
       </div>
 
@@ -1317,18 +1897,19 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <div class="log-wb__seg" role="radiogroup" aria-label="预览发布效果">
-          <button type="button" role="radio" :aria-checked="!previewPublish" :class="{ 'is-on': !previewPublish }" title="设计视图：显示选择与快捷操作" @click="previewPublish = false">
-            <n-icon :component="Pencil" size="14" /><span>设计</span>
+          <button type="button" role="radio" aria-label="设计视图" :aria-checked="!previewPublish" :class="{ 'is-on': !previewPublish }" title="设计视图：显示选择与快捷操作" @click="previewPublish = false">
+            <n-icon :component="Pencil" size="14" /><span class="log-wb__optional-label">设计</span>
           </button>
           <button
             type="button"
             role="radio"
             :aria-checked="previewPublish"
+            aria-label="发布效果"
             :class="{ 'is-on': previewPublish }"
             :title="currentIsFragment ? '当前片段的发布版式；公开章节会按编排串联全部片段' : '发布效果：公开读者看到的版式'"
             @click="previewPublish = true"
           >
-            <n-icon :component="Eye" size="14" /><span>{{ currentIsFragment ? '片段发布效果' : '发布效果' }}</span>
+            <n-icon :component="Eye" size="14" /><span class="log-wb__optional-label">{{ currentIsFragment ? '片段发布效果' : '发布效果' }}</span>
           </button>
         </div>
         <button
@@ -1336,43 +1917,75 @@ onBeforeUnmount(() => {
           class="log-wb__text-btn log-wb__multi-btn"
           :class="{ 'is-on': multiMode }"
           :aria-pressed="multiMode"
+          aria-label="多选消息"
           :disabled="previewPublish || !sections.length"
           :title="previewPublish ? '在设计视图中使用多选' : multiMode ? '退出多选 (Esc)' : '多选消息：批量移动、重定位、排除与删除（也可右键消息进入）'"
           @click="multiMode ? exitMulti() : enterMulti()"
         >
-          <n-icon :component="ListCheck" size="16" /><span>多选</span>
+          <n-icon :component="ListCheck" size="16" /><span class="log-wb__optional-label">多选</span>
         </button>
       </div>
 
       <div class="log-wb__group log-wb__group--actions">
-        <n-input
-          v-model:value="searchText"
-          class="log-wb__search"
-          size="small"
-          clearable
-          placeholder="定位（已加载范围）"
-          aria-label="定位搜索"
-          @keydown.enter="runSearch"
+        <LogFindReplace
+          class="log-wb__find"
+          :project-id="projectId"
+          :draft="draft"
+          :chapter-sections="currentChapter?.sections || []"
+          :chapter-epoch="findChapterEpoch"
+          :sections="sections"
+          :window-items="win.items.value"
+          :can-replace="caps.editOwnMessages || caps.editOthersMessages"
+          :can-edit-draft="caps.editDraft"
+          :update="draftCtl.update"
+          :flush="draftCtl.flush"
+          :save-error="draftCtl.lastError.value"
+          @locate="locateFindMessage"
+          @saved="onEditorSaved"
+        />
+        <button
+          v-if="collabPeers.length"
+          type="button"
+          class="log-wb__peers"
+          :title="collabTitle"
+          :aria-label="`${collabPeers.length} 位设计者正在协作，查看协作者与书签`"
+          @click="openPanel('bookmarks')"
         >
-          <template #prefix><n-icon :component="Search" size="15" /></template>
-        </n-input>
-        <span class="log-wb__save" :class="`is-${draftCtl.status.value}`" :title="draftCtl.lastError.value || `草稿 v${draftCtl.draftVersion.value}`">
-          <i class="log-wb__save-dot" aria-hidden="true" />{{ saveStatusText }}
+          <span
+            v-for="p in collabPeers.slice(0, 3)"
+            :key="p.userId"
+            class="log-wb__peer"
+            :title="presenceName(p)"
+            :class="{ 'is-editing': collab.others.value.some((o) => o.userId === p.userId && o.editingMessageId) }"
+            :style="{ background: presenceColor(p.userId) }"
+          >
+            <UserAvatar :src="p.avatar" :size="24" :border="false" :fallback-text="presenceName(p)" use-text-fallback :text-fallback-accent-color="presenceColor(p.userId)" />
+          </span>
+          <span v-if="collabPeers.length > 3" class="log-wb__peer is-more">+{{ collabPeers.length - 3 }}</span>
+        </button>
+        <div v-if="caps.editDraft" class="log-wb__history" role="group" aria-label="排版历史">
+          <n-button v-for="control in historyControls" :key="control.action" size="small" quaternary
+            :title="control.label" :aria-label="control.label" :disabled="!historyAvailability[control.action]" @click="runHistory(control.action)">
+            <n-icon :component="control.icon" size="16" /><span aria-hidden="true">{{ control.count }}</span>
+          </n-button>
+        </div>
+        <span class="log-wb__save" :class="`is-${draftCtl.status.value}`" :aria-label="saveStatusText" :title="draftCtl.lastError.value || `${saveStatusText} · 草稿 v${draftCtl.draftVersion.value}`">
+          <i class="log-wb__save-dot" aria-hidden="true" /><span class="log-wb__optional-label">{{ saveStatusText }}</span>
         </span>
         <n-tooltip trigger="hover">
           <template #trigger>
-            <n-button size="small" quaternary :circle="narrow" aria-label="导出" @click="exportShow = true">
+            <n-button class="log-wb__export" size="small" quaternary :circle="narrow" aria-label="导出" @click="exportShow = true">
               <template #icon><n-icon :component="Download" /></template>
-              <span v-if="!narrow">导出</span>
+              <span v-if="!narrow" class="log-wb__optional-label">导出</span>
             </n-button>
           </template>
           按当前 LOG 编排顺序导出传统格式
         </n-tooltip>
         <n-tooltip trigger="hover">
           <template #trigger>
-            <n-button size="small" quaternary :circle="narrow" aria-label="导出 PDF" :disabled="!sections.length" @click="pdfShow = true">
+            <n-button class="log-wb__export" size="small" quaternary :circle="narrow" aria-label="导出 PDF" :disabled="!sections.length" @click="pdfShow = true">
               <template #icon><n-icon :component="Printer" /></template>
-              <span v-if="!narrow">PDF</span>
+              <span v-if="!narrow" class="log-wb__optional-label">PDF</span>
             </n-button>
           </template>
           后台生成整份 LOG 的 PDF，或使用浏览器打印当前片段
@@ -1381,12 +1994,13 @@ onBeforeUnmount(() => {
           size="small"
           type="primary"
           class="log-wb__publish"
+          aria-label="发布"
           :disabled="!caps.publish"
           :title="caps.publish ? '发布前检查与发布' : '仅世界管理者可以发布'"
           @click="openPanel('publish')"
         >
           <template #icon><n-icon :component="Rocket" /></template>
-          发布
+          <span class="log-wb__optional-label">发布</span>
         </n-button>
         <button
           type="button"
@@ -1422,10 +2036,16 @@ onBeforeUnmount(() => {
       </n-alert>
       <n-alert v-if="win.error.value" type="error" :show-icon="false">
         {{ win.error.value }}
-        <n-button size="tiny" style="margin-left: 8px" @click="win.load()">重试</n-button>
+        <n-button size="tiny" style="margin-left: 8px" @click="win.load({ preserveWindow: true })">重试</n-button>
       </n-alert>
       <n-alert v-if="styleError" type="error" :show-icon="false">{{ styleError }}</n-alert>
-      <n-alert v-if="win.staleHint.value && !win.loading.value" type="info" :show-icon="false">来源消息已在别处变化，已重新加载。</n-alert>
+      <n-alert v-if="win.staleHint.value && !win.error.value" type="info" :show-icon="false">来源消息已在别处变化，正在同步…</n-alert>
+      <n-alert v-if="win.outsideRange.value && win.outsideRange.value.count > 0" type="info" :show-icon="false">
+        当前片段截止时间后还有 {{ win.outsideRange.value.count }} 条符合筛选的消息。插在旧消息前的新消息也可能在此范围外。
+        <n-button v-if="caps.manageSources" size="tiny" :disabled="!canExtendSourceRange" @click="extendSourceRange">延长至最新消息</n-button>
+        <span v-else>请联系管理者延长来源范围。</span>
+        <span>延长后会纳入截止时间之后所有符合筛选的消息。</span>
+      </n-alert>
     </div>
 
     <div class="log-wb__main">
@@ -1446,9 +2066,12 @@ onBeforeUnmount(() => {
           :spread="viewMode === 'spread'"
           :design="!previewPublish"
           :can-resize-images="caps.editDraft && !previewPublish"
+          :can-move-elements="caps.editDraft && !previewPublish && !draftCtl.paused.value && draftCtl.status.value !== 'conflict'"
           :relocation="frameRelocation"
+          :collab-marks="collabMarks"
           :multi="multiMode"
           :selection="selection.selected.value"
+          :history="historyAvailability"
           :proof-marks="previewPublish ? null : proofMarks"
           :proof-view="previewPublish ? null : proofView"
           :zoom="zoom"
@@ -1469,6 +2092,7 @@ onBeforeUnmount(() => {
               key="multi"
               :messages="selectedMessages"
               :total="win.items.value.length"
+              :has-element-target="composition?.nodes.some(n => n.kind === 'element')"
               :complete="win.complete.value"
               :at-top="multiAtTop"
               :at-bottom="multiAtBottom"
@@ -1498,13 +2122,14 @@ onBeforeUnmount(() => {
               :can-edit-draft="caps.editDraft"
               :can-manage-sources="caps.manageSources"
               :busy="busy"
-              :is-first="selectedIndex <= 0"
-              :is-last="selectedIndex < 0 || selectedIndex >= win.items.value.length - 1"
+              :is-first="multiAtTop"
+              :is-last="multiAtBottom"
               :relocating-count="relocation.active ? relocation.sourceMessageIds.length : 0"
               :template-ids="messageTemplates"
               :template-overrides="draft.messageTemplateOverrides || {}"
               @template="applyMessageTemplate"
               @edit="(tab) => selectedMessages[0] && openEditor(selectedMessages[0].message.id, tab)"
+              @jump-source="jumpToSource"
               @move="moveSelected"
               @relocate="startRelocate(selection.messageIds.value)"
               @cancel-relocate="cancelRelocate"
@@ -1534,6 +2159,14 @@ onBeforeUnmount(() => {
         <div v-if="studioPreview || (studioOpen && narrow && studioPeek)" class="log-wb__float log-wb__float--studio">
           <span v-if="studioPreview" class="log-wb__studio-badge">预览：样式设计器中的工作副本（未保存，不改变当前 LOG）</span>
           <n-button v-if="studioOpen && narrow && studioPeek" size="small" type="primary" @click="studioPeek = false">返回样式设计器</n-button>
+        </div>
+
+        <div v-if="!previewPublish && editingPeers.length" class="log-wb__float log-wb__editing" role="status" aria-live="polite">
+          <button v-for="p in editingPeers.slice(0, 3)" :key="p.userId" type="button" class="log-wb__editing-person" :title="`${describePresence(p)}，点击定位`" @click="followPresence(p)">
+            <i :style="{ background: presenceColor(p.userId) }" aria-hidden="true" />
+            <span>{{ presenceName(p) }} 正在编辑<span class="log-wb__editing-location">{{ sectionLocation(p.sectionId) || '未选择章节' }}</span></span>
+          </button>
+          <button v-if="editingPeers.length > 3" type="button" class="log-wb__editing-person" @click="openPanel('bookmarks')">另有 {{ editingPeers.length - 3 }} 位设计者正在编辑</button>
         </div>
 
         <div v-if="sections.length" class="log-wb__float log-wb__float--zoom" role="group" aria-label="缩放">
@@ -1599,12 +2232,14 @@ onBeforeUnmount(() => {
               :update="draftCtl.update"
               :can-edit-draft="caps.editDraft"
               :template-ids="messageTemplates"
-              @applied="win.load()"
+              @applied="win.load({ preserveWindow: true })"
             />
             <LogElementsPanel
               v-else-if="panelTab === 'elements'"
               :draft="draft"
               :update="draftCtl.update"
+              :move="relocateElement"
+              v-model:failed-move="failedMove"
               :style-package="activePkg"
               :anchor-states="composition?.anchorStates || null"
               :section-id="querySection?.id || ''"
@@ -1635,6 +2270,25 @@ onBeforeUnmount(() => {
               @locate-element="openElementFromPublish"
               @open-page="openPanel('page')"
             />
+            <LogBookmarksPanel
+              v-else-if="panelTab === 'bookmarks'"
+              :supported="collabSupported"
+              :items="bookmarks.items.value"
+              :loading="bookmarks.loading.value"
+              :error="bookmarks.error.value"
+              :busy="bookmarks.busy.value"
+              :add-target="bookmarkTargetText"
+              :location-of="bookmarkLocation"
+              :collaborators="collab.others.value"
+              :name-of="presenceName"
+              :describe-presence="describePresence"
+              @add="addBookmark()"
+              @jump="jumpToBookmark"
+              @rename="(b: LogBookmark, label: string) => bookmarks.rename(b, label)"
+              @remove="(b: LogBookmark) => bookmarks.remove(b)"
+              @retry="bookmarks.reload()"
+              @follow="followPresence"
+            />
             <LogPublishPanel
               v-else-if="panelTab === 'publish'"
               :context="context"
@@ -1664,7 +2318,7 @@ onBeforeUnmount(() => {
               :flush="draftCtl.flush"
               :save-error="draftCtl.lastError.value"
               :can-edit-draft="caps.editDraft"
-              :supports-content-overrides="caps.supportsContentOverrides === true"
+              :can-edit-messages="caps.editOwnMessages || caps.editOthersMessages"
               :sections="sections"
               :chapter-section-ids="currentChapter?.sections.map((s) => s.id) || (querySection ? [querySection.id] : [])"
               :window-section-id="querySection?.id || ''"
@@ -1681,6 +2335,7 @@ onBeforeUnmount(() => {
               @view="(v: FrameProofView | null) => (proofView = v)"
               @reveal="revealProof"
               @focus="setProofFocus"
+              @saved="onEditorSaved"
             />
           </div>
         </div>
@@ -1727,14 +2382,25 @@ onBeforeUnmount(() => {
       <span class="log-wb__stat">草稿 v{{ draftCtl.draftVersion.value }}</span>
     </footer>
 
+    <LogBookmarkDialog
+      :show="!!bookmarkCreateTarget"
+      :label="bookmarkCreateTarget?.label || ''"
+      :location="bookmarkCreateTarget?.location || ''"
+      :busy="bookmarks.busy.value"
+      @update:show="(show: boolean) => { if (!show) bookmarkCreateTarget = null; }"
+      @create="createBookmark"
+    />
+
     <LogMessageEditor
       v-model:show="editorShow"
       v-model:tab="editorTab"
       :item="editorItem"
+      :position="editorPosition"
       :project-id="projectId"
       :section-id="querySection?.id || ''"
       :channel-id="sourceChannelId"
-      :content-overridden="editorContentOverridden"
+      :can-edit-draft="caps.editDraft"
+      :content-override="editorContentOverride"
       @saved="onEditorSaved"
       @clear-override="clearEditorOverride"
     />
@@ -1792,7 +2458,9 @@ onBeforeUnmount(() => {
   --log-wb-hover: var(--sc-chip-bg, rgba(15, 23, 42, 0.05));
   --log-wb-muted: var(--sc-text-secondary, #475569);
   --log-wb-canvas: color-mix(in srgb, var(--sc-bg-page, #f5f5f7) 84%, #8a8a8f);
+  container: log-workbench / inline-size;
   flex: 1;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -1806,8 +2474,9 @@ onBeforeUnmount(() => {
   position: relative;
   z-index: 3;
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   min-height: 48px;
   padding: 6px 10px;
   border-bottom: 1px solid var(--log-wb-line);
@@ -1823,16 +2492,43 @@ onBeforeUnmount(() => {
 
 .log-wb__group--doc {
   flex: 1 1 0;
+  min-width: min-content;
 }
 
 .log-wb__group--view {
   flex: none;
-  gap: 8px;
+  gap: 6px;
 }
 
 .log-wb__group--actions {
-  flex: 1 1 0;
+  flex: 0 1 auto;
+  min-width: min-content;
   justify-content: flex-end;
+}
+
+.log-wb__history {
+  display: inline-flex;
+  flex: none;
+}
+
+.log-wb__history .n-button {
+  width: 35px;
+  padding-inline: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.log-wb__history :deep(.n-button__content) {
+  gap: 2px;
+}
+
+.log-wb__group--actions > .log-wb__find {
+  flex: 1 1 200px;
+  min-width: 144px;
+  max-width: 224px;
+}
+
+.log-wb__find :deep(.log-find__input) {
+  min-width: 64px;
 }
 
 .log-wb__badge {
@@ -1858,8 +2554,9 @@ onBeforeUnmount(() => {
 }
 
 .log-wb__title {
-  flex: 0 1 220px;
-  min-width: 96px;
+  flex: 1 1 180px;
+  min-width: 80px;
+  max-width: 220px;
   font-weight: 600;
   border-radius: 6px;
   transition: background-color 0.12s ease;
@@ -1882,8 +2579,9 @@ onBeforeUnmount(() => {
 }
 
 .log-wb__section {
-  flex: 0 1 170px;
-  min-width: 90px;
+  flex: 1 1 150px;
+  min-width: 96px;
+  max-width: 170px;
   border-radius: 6px;
 }
 
@@ -1899,11 +2597,6 @@ onBeforeUnmount(() => {
 .log-wb__section:hover :deep(.n-base-selection),
 .log-wb__section:focus-within :deep(.n-base-selection) {
   box-shadow: inset 0 0 0 1px var(--log-wb-line);
-}
-
-.log-wb__search {
-  flex: 0 1 200px;
-  min-width: 110px;
 }
 
 /* 无边框按钮：工具栏、面板与浮动控件共用 */
@@ -2007,6 +2700,54 @@ onBeforeUnmount(() => {
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12), 0 0 0 1px var(--log-wb-line-soft);
 }
 
+.log-wb__peers {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.log-wb__peers:hover {
+  background: var(--log-wb-hover);
+}
+
+.log-wb__peers:focus-visible {
+  outline: 2px solid var(--log-wb-accent);
+  outline-offset: 1px;
+}
+
+.log-wb__peer {
+  flex: 0 0 24px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--log-wb-chrome);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.log-wb__peer :deep(.avatar-shell) {
+  border-radius: 50%;
+}
+
+.log-wb__peer.is-editing {
+  box-shadow: 0 0 0 2px var(--log-wb-chrome), 0 0 0 3.5px var(--log-wb-accent);
+}
+
+.log-wb__peer.is-more {
+  background: var(--log-wb-hover);
+  color: var(--log-wb-muted);
+}
+
 .log-wb__save {
   flex: none;
   display: inline-flex;
@@ -2052,6 +2793,61 @@ onBeforeUnmount(() => {
 
 .log-wb__publish {
   flex: none;
+}
+
+/* 按工作台实际宽度收起按钮文字，给查找与头像保留空间。 */
+@container log-workbench (max-width: 1560px) {
+  .log-wb__bar .log-wb__optional-label,
+  .log-wb__bar .log-wb__badge,
+  .log-wb__bar .log-wb__crumb {
+    display: none;
+  }
+
+  .log-wb__bar .log-wb__group--doc {
+    min-width: 216px;
+  }
+
+  .log-wb__bar .log-wb__title {
+    min-width: 56px;
+  }
+
+  .log-wb__bar .log-wb__section {
+    min-width: 72px;
+  }
+
+  .log-wb__bar .log-wb__seg > button {
+    padding: 0 8px;
+  }
+
+  .log-wb__bar .log-wb__export,
+  .log-wb__bar .log-wb__publish {
+    width: 30px;
+    padding: 0;
+  }
+
+  .log-wb__export :deep(.n-button__icon),
+  .log-wb__publish :deep(.n-button__icon) {
+    margin: 0;
+  }
+}
+
+@container log-workbench (max-width: 1100px) {
+  .log-wb__bar {
+    gap: 6px;
+    padding-inline: 8px;
+  }
+
+  .log-wb__bar .log-wb__group {
+    gap: 4px;
+  }
+
+  .log-wb__bar .log-wb__text-btn {
+    padding-inline: 7px;
+  }
+
+  .log-wb__bar .log-wb__seg > button {
+    padding-inline: 6px;
+  }
 }
 
 /* ---- 提示条 ---- */
@@ -2213,6 +3009,54 @@ onBeforeUnmount(() => {
   border-radius: 10px;
   background: var(--log-wb-chrome);
   box-shadow: 0 2px 10px rgba(15, 23, 42, 0.16), 0 0 0 1px var(--log-wb-line-soft);
+}
+
+.log-wb__editing {
+  right: 14px;
+  bottom: 62px;
+  max-width: min(320px, calc(100% - 28px));
+  padding: 6px;
+  border: 1px solid var(--log-wb-line-soft);
+  border-radius: 12px;
+  background: var(--log-wb-chrome);
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.16);
+}
+
+.log-wb__editing-person {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--sc-text-primary, #222);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.log-wb__editing-person > i {
+  flex: 0 0 7px;
+  height: 7px;
+  margin-top: 6px;
+  border-radius: 50%;
+}
+
+.log-wb__editing-person:hover,
+.log-wb__editing-person:focus-visible {
+  background: var(--log-wb-hover);
+  outline: 2px solid var(--log-wb-accent);
+  outline-offset: -2px;
+}
+
+.log-wb__editing-location {
+  display: block;
+  color: var(--log-wb-muted);
+  font-size: 12px;
 }
 
 .log-wb__zoom-select {
@@ -2454,11 +3298,13 @@ onBeforeUnmount(() => {
 
 .is-narrow .log-wb__group--doc {
   flex: 1 1 100%;
+  min-width: 0;
   order: 1;
 }
 
 .is-narrow .log-wb__group--actions {
   flex: 1 1 auto;
+  min-width: 0;
   order: 2;
 }
 
@@ -2475,8 +3321,15 @@ onBeforeUnmount(() => {
   display: none;
 }
 
-.is-narrow .log-wb__search {
-  flex: 1 1 120px;
+@media (max-width: 520px) {
+  .is-narrow .log-wb__group--actions {
+    flex-wrap: wrap;
+  }
+
+  .log-wb__group--actions > .log-wb__find {
+    flex-basis: 100%;
+    max-width: none;
+  }
 }
 
 .is-narrow .log-wb__inspector {

@@ -19,7 +19,7 @@
 | GM 展示状态 | `channel_workbenches.presentation_json` | `presentationRevision` | 同上 |
 | 本地显示状态 | 浏览器 localStorage | — | 每个用户自己 |
 
-本地状态：`sealchat:workbench-view:v1:<userId>:<channelId>`（折叠、展开、移动端标签、已退出的聚焦）、`sealchat:workbench-draft:v1:<userId>:<channelId>`（未保存的设计草稿）、`sealchat:workbench-floating-windows:v2:<userId>:<worldId>:<channelId>`（固定弹出的个人浮窗，由 Floating Host 持久化；临时弹出不持久化）。固定浮窗属于用户本地状态，账号之间隔离；无用户 ID 时不恢复或保存，不迁移缺少 owner 信息的旧 v1 浮窗。
+本地状态：`sealchat:workbench-view:v1:<userId>:<channelId>`（折叠、展开、移动端标签、已退出的聚焦）、`sealchat:workbench-draft:v1:<userId>:<channelId>`（未保存的设计草稿）、`sealchat:workbench-device:v1:<userId>`（浏览布局手动选择 `desktop` / `mobile`；缺省为自动，对该用户在本浏览器的所有布局频道生效）、`sealchat:workbench-floating-windows:v2:<userId>:<worldId>:<channelId>`（固定弹出的个人浮窗，由 Floating Host 持久化；临时弹出不持久化）。固定浮窗属于用户本地状态，账号之间隔离；无用户 ID 时不恢复或保存，不迁移缺少 owner 信息的旧 v1 浮窗。
 
 ## 2. 布局 schema（version 1）
 
@@ -35,7 +35,9 @@
       "rect": { "x": 0, "y": 0, "w": 6, "h": 8 },            // 必须完全落在网格内
       "source": { "type": "surface", "surface": "character", "resourceId": "snapshot:<channelId>:<identityId>" },
       "hiddenByDefault": false,
-      "chrome": "minimal"                                    // 省略为标准外观
+      "chrome": "minimal",                                   // 省略为标准外观
+      "devices": "desktop",                                  // 省略 = 两端；desktop / mobile = 仅该端编排
+      "mobileSize": "compact"                                // 手机纵向堆叠高度：省略 = 中，compact / tall / fill
     }
   ]
 }
@@ -44,6 +46,35 @@
 新添加的 Panel 与当前内置预设中的 Panel 都明确使用 `chrome: 'minimal'`。复制继承原外观；旧布局或导入模板省略 `chrome` 时仍为标准外观，不做迁移。
 
 极简 Panel 无边框、背景、阴影或占高的标题栏，内容铺满 Panel；标题和状态保留无障碍语义。右上悬浮操作区在 hover / 键盘焦点时显示，触屏常驻可操作。布局级 `settings.minimalActionsPlacement` 缺失、空值或 `inside` 表示内部覆盖；`outside` 表示右上角轻微外展，不改变 Grid rect。移动端退化为内部覆盖。服务端可将 `inside` 规范化为空值；该可选字段保持 layout version 1。布局面板风格和全局玻璃主题不为极简 Panel 添加卡片材质。
+
+### 2.1 两端编排（桌面 / 手机）
+
+同一份布局同时描述两端，面板内容只维护一份：
+
+| 内容 | 归属 |
+| --- | --- |
+| 标题、`source` 资源绑定、`chrome`、`hiddenByDefault`、`devices`、布局级 `panelStyle` / `accent` / `minimalActionsPlacement` | 两端共享 |
+| `grid`、`rect` | 桌面编排 |
+| `panels` 数组顺序、`mobileSize`、`settings.mobileMode`（`tabs` 底部标签页 / `stack` 纵向堆叠） | 手机编排 |
+
+- 数组顺序在旧版本里就是移动端标签 / 堆叠顺序，桌面编排只看 `rect`，因此旧布局无需迁移：未设置过的手机编排即“两端都显示、按添加顺序、默认高度、标签页”。
+- `devices: "mobile"` 的面板不占用桌面网格：`rect` 仍须落在网格内（便于切回两端时复用），但不参与重叠校验；改回两端 / 仅桌面时原位置冲突会自动找空位，放不下则拒绝。`devices` 是可选字段，layout 仍为 version 1；更旧的 SealChat 导入时会忽略它并按两端处理。
+- 新增面板时先选择内容类型，再选择“两端显示 / 仅桌面 / 仅手机”。包含桌面时自动找网格空位；仅手机面板不占用桌面网格，桌面网格满载时仍可添加；新面板追加到数组末尾。删除、复制同时作用于两端；手机“前移 / 后移”只改数组顺序，不改桌面 `rect`。“按桌面阅读顺序排列”只在管理者点击时执行（可撤销），不会自动覆盖已调整的顺序。
+- 设备编排只是展示，不是权限：服务端对玩家的过滤只看玩家显隐，`devices` 不影响下发内容；玩家切换浏览布局即可看到另一端的面板。
+
+**浏览时选择哪一端**（`ui/src/features/channel-workbench/device.ts`）：
+
+1. 用户在“更多 → 浏览布局”中手动固定桌面 / 手机时直接采用；工具栏显示“X 布局 · 手动”，点击恢复自动。
+2. 手机设备（移动 UA 或粗指针，且屏幕短边 < 500px）始终用手机编排，横屏也一样；屏幕尺寸不随软键盘、分屏变化。
+3. 其余按工作台容器实际宽度：< 600px 手机，≥ 640px 桌面，中间保持上一次结果（滞后防抖）。平板竖屏（≈768px）、桌面分屏、侧栏挤压都由此处理。
+
+当前端没有任何面板时显示“改用另一端布局”。GM 聚焦越过设备编排，在两端都以整屏展示被聚焦面板；个人展开只对当前端可见的面板生效。
+
+切换编排时所有面板仍是同一组 DOM 元素且顺序不变，只改样式与显示；面板首次显示后保持挂载，切回时 iframe 不重载，聊天输入等运行状态保留。
+
+**设计模式**顶部的桌面 / 手机图标切换编辑目标。桌面目标编辑网格画布（仅手机面板列在画布上方）；手机目标在真实像素宽度的机身框（360 / 390 / 430 / 横屏 844）里渲染真实面板 iframe，嵌入内容按该宽度响应式布局，右侧编辑顺序、显示设备、堆叠高度与展示方式。草稿是整份布局：切换目标不会丢失未保存修改；保存、取消、恢复暂存草稿、导入模板都同时作用于两端；撤销 / 重做共用一条历史，撤销另一端的修改时自动切到那一端。
+
+选中面板后，可通过属性面板顶部的“布局设置”取消选择并返回当前端的整体设置，无需切换编辑目标；此操作不修改草稿。
 
 `source` 是资源描述，不是 URL：
 
@@ -87,16 +118,17 @@ WS 事件 `channel-workbench-updated`（`channelWorkbench: { channelId, layoutRe
 - 检测到重叠时尝试在最多 60 行内保持面板尺寸自动排列，并提示警告；仍放不下时保留问题布局及全部有效面板，由前端保存校验与服务端校验阻止保存，需手动调整。
 - 未绑定或引用了不可见频道 / 资源的面板在设计画布中标记“待绑定”，检查器提供资源目录与手动输入以重新绑定。
 - 预设“角色卡墙”“地图 + 聊天”“空白工作台”就是内置的 template 文档，走同一条导入路径。
+- 模板与完整设计都包含两端编排（数组顺序、`devices`、`mobileSize`、`mobileMode`）；应用导入会替换整份草稿（两端）。
 - 导出不包含生成的内部链接、令牌或任何凭据。
 
 ## 5. 外部网页安全边界
 
-外部网页面板使用 `sandbox="allow-same-origin allow-scripts allow-forms allow-pointer-lock allow-popups"`、`referrerpolicy="no-referrer"`，并拒绝与 SealChat 同源的地址，因此网页不会获得 SealChat 登录态、API 或内部权限，也不会接入 Channel Embed Bridge（需要 Bridge 的内容请使用 IForm 面板，沿用 IForm 的授权模型）。拒绝被嵌入（X-Frame-Options / CSP）的网站不做任何绕过：长时间未加载时提示“新窗口打开”，也可以把面板设为链接卡片。
+外部网页面板使用 `sandbox="allow-same-origin allow-scripts allow-forms allow-pointer-lock allow-popups allow-popups-to-escape-sandbox"`、`referrerpolicy="no-referrer"`，并拒绝与 SealChat 同源的地址，因此网页不会获得 SealChat 登录态、API 或内部权限，也不会接入 Channel Embed Bridge（需要 Bridge 的内容请使用 IForm 面板，沿用 IForm 的授权模型）。用户操作打开的登录弹窗可脱离 sandbox，原 iframe 保持隔离；跨站应用会话接入见 [Connect 示例](sealchat-connect-site-demo/README.md)。拒绝被嵌入（X-Frame-Options / CSP）的网站不做任何绕过：长时间未加载时提示“新窗口打开”，也可以把面板设为链接卡片。
 
 ## 6. 界面自定义
 
 布局频道沿用 `chat` Surface。正式的 CSS 与脚本接口说明见 `doc/ui-customization-package/ui-customization-package-development-guide.md` 的“布局频道（Workbench）”小节。
 
-稳定接口包括 `data-sc-ui="workbench"`、`workbench-toolbar`、`workbench-spotlight`、`workbench-design-canvas`、`workbench-inspector` 和 `workbench-panel`。工作台根元素还提供 `data-sc-workbench-mode`、`data-sc-workbench-layout`、`data-sc-panel-style`、`data-sc-minimal-actions-placement` 和 `data-sc-immersive`；Panel 提供 `data-sc-panel-id`、`data-sc-panel-type`、`data-sc-panel-state` 和 `data-sc-actions-placement`。视觉变量统一使用 `--sc-workbench-*`。
+稳定接口包括 `data-sc-ui="workbench"`、`workbench-toolbar`、`workbench-spotlight`、`workbench-design-canvas`、`workbench-inspector` 和 `workbench-panel`。工作台根元素还提供 `data-sc-workbench-mode`、`data-sc-workbench-device`（`desktop` / `mobile`，设计时为编辑目标）、`data-sc-workbench-layout`、`data-sc-panel-style`、`data-sc-minimal-actions-placement` 和 `data-sc-immersive`；浏览中的 Panel 提供 `data-sc-panel-id`、`data-sc-panel-type`、`data-sc-panel-state`、`data-sc-actions-placement` 和 `data-sc-mobile-size`。视觉变量统一使用 `--sc-workbench-*`。
 
 JavaScript 包可通过 `sc.context().workbench` 读取当前工作台状态，并监听 `workbench-change`。聊天、小剧场和 Internal Surface Panel 的样式边界以各自 Surface 为准，父级工作台 CSS 不穿透 iframe。

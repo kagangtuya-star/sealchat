@@ -102,7 +102,7 @@ const STAGE_STORAGE_PREFIX = 'sealchat:theater-floating-windows:v1:'
 const VIEWPORT_STORAGE_PREFIX = 'sealchat:internal-floating-windows:v1:'
 const WORKBENCH_STORAGE_PREFIX = 'sealchat:workbench-floating-windows:v2:'
 // 与 IForm 外链 iframe 相同；只在布局频道浮窗中启用，不改变小剧场既有网页窗口。
-const WORKBENCH_WEB_SANDBOX = 'allow-same-origin allow-scripts allow-forms allow-pointer-lock allow-popups'
+const WORKBENCH_WEB_SANDBOX = 'allow-same-origin allow-scripts allow-forms allow-pointer-lock allow-popups allow-popups-to-escape-sandbox'
 const MAX_PERSISTED_WINDOWS = 32
 const PERSIST_DELAY = 150
 

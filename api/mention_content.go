@@ -22,6 +22,7 @@ type worldMessageNoticeSource struct {
 	WorldID      string
 	ChannelID    string
 	ChannelName  string
+	IsDiscussion bool
 	MessageID    string
 	SenderUserID string
 	SpeakerName  string
@@ -52,6 +53,7 @@ func worldMessageNoticeSourceFromProtocol(
 	if channel != nil {
 		source.ChannelID = strings.TrimSpace(channel.ID)
 		source.ChannelName = strings.TrimSpace(channel.Name)
+		source.IsDiscussion = channel.DiscussionParentID != ""
 	}
 	if message == nil {
 		return source
@@ -59,6 +61,7 @@ func worldMessageNoticeSourceFromProtocol(
 	if source.ChannelID == "" && message.Channel != nil {
 		source.ChannelID = strings.TrimSpace(message.Channel.ID)
 		source.ChannelName = strings.TrimSpace(message.Channel.Name)
+		source.IsDiscussion = message.Channel.DiscussionParentID != ""
 	}
 	source.MessageID = strings.TrimSpace(message.ID)
 	source.Content = message.Content
@@ -219,7 +222,7 @@ func broadcastWorldMessageCreatedNotice(
 	if len(readStateUserIDs) > 0 {
 		_ = worldNoticeChannelReadInitInBatches(source.ChannelID, readStateUserIDs)
 	}
-	if len(sourceChannelOnlineUserIDs) > 0 {
+	if !source.IsDiscussion && len(sourceChannelOnlineUserIDs) > 0 {
 		_ = worldNoticeChannelReadSetInBatch([]string{source.ChannelID}, sourceChannelOnlineUserIDs)
 	}
 

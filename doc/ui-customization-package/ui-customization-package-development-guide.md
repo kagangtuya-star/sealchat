@@ -220,6 +220,7 @@ SealChat 仍保留 `data-display-palette`、`data-display-layout` 和 `data-cust
 | `channel-list` | 频道列表。 |
 | `message-list` | 消息列表。 |
 | `message` | 单条消息行，包括置顶消息行。 |
+| `typing-preview` | 单条实时输入预览行（草稿，不是正式消息，不带 `data-message-id`）。`data-sc-typing-preview-placement` 为 `standalone`（消息流下方的独立区域）或 `timeline`（融入消息流）；融合行另带 `data-sc-typing-preview-self`（`true`/`false`）、`data-sc-typing-preview-state`（`content`/`indicator`）和 `data-sc-tone`。行内部件用 `data-sc-typing-preview-part`：`name`、`status`（“正在输入…”）、`content`、`body`、`truncated`，自己的可拖动草稿另有 `handle`（拖动手柄）。融合行的 `data-sc-typing-preview-position` 为 `manual`（按明确锚点落位）或 `auto`（自动落位）；被拖动的草稿行带 `data-sc-typing-preview-drag="source"`。消息列表 `message-list` 也带 `data-sc-typing-preview-placement` 表示当前模式，草稿拖动期间另带 `data-sc-typing-preview-drag="active"`。 |
 | `composer` | 聊天输入区域。 |
 | `world-console` | 新版世界控制台。 |
 | `admin-settings` | 平台管理浮层。 |
@@ -256,6 +257,16 @@ SealChat 仍保留 `data-display-palette`、`data-display-layout` 和 `data-cust
 [data-sc-ui='header'],
 [data-sc-ui='sidebar'] {
   background: var(--sc-bg-surface);
+}
+~~~
+
+实时预览融入消息流后，预览行与正式消息行交错出现，不再都位于 `.typing-preview-viewport` 末尾容器中。依赖“全部预览在末尾容器内”的结构选择器（如 `.typing-preview-viewport > .typing-preview-item`、`[data-sc-ui='message']:last-child + ...`）在融合模式下不再匹配。迁移时改用 `[data-sc-ui='typing-preview']`，需要区分两种模式时再加 `[data-sc-typing-preview-placement='timeline']` 或 `'standalone'`；草稿状态样式改用 `[data-sc-typing-preview-part='status']`。融合行沿用正式消息的 `.chat-item` 布局与 `--chat-*` 排版变量，并复用 `--chat-preview-dot` 作为草稿描边色。
+
+融合模式下可以从手柄拖动自己的草稿，调整它发送后的位置（只以正式消息为锚点）。拖动期间草稿不移动、正式消息也不重排：浮动副本挂在 `body` 上，带 `.message-row__ghost-float` 与 `data-sc-typing-preview-drag="ghost"`；落点所在的正式消息行带 `data-sc-typing-preview-drop`（`before` 或 `after`），默认插入线复用正式消息拖动的伪元素，颜色取 `--primary-color`，不受“显示拖动指示线”设置限制。拖动落位不显示输入区提示条，位置在发送或清空草稿后自动解除。右键菜单“新消息插到其上”的持续指定仍显示位置提示条，带 `data-sc-message-insert-source="menu"`。减少动态效果时浮动副本不做淡入与缩放。
+
+~~~css
+[data-sc-ui='typing-preview'][data-sc-typing-preview-position='manual'] [data-sc-typing-preview-part='status'] {
+  font-style: italic;
 }
 ~~~
 
@@ -466,6 +477,7 @@ UI Package 可以覆盖更多语义变量。完整示例包已经演示这些变
 | 属性 | 取值与用途 |
 | --- | --- |
 | `data-sc-workbench-mode` | `view`、`design` 或 `preview`。 |
+| `data-sc-workbench-device` | `desktop` 或 `mobile`。浏览时为实际采用的编排，设计模式中为编辑目标。 |
 | `data-sc-workbench-layout` | `grid`、`tabs` 或 `stack`。 |
 | `data-sc-panel-style` | `default`、`flat`、`outlined` 或 `glass`。 |
 | `data-sc-minimal-actions-placement` | `inside` 或 `outside`。控制极简面板操作区放在内容内侧还是右上外展。 |
@@ -479,6 +491,7 @@ UI Package 可以覆盖更多语义变量。完整示例包已经演示这些变
 | `data-sc-panel-type` | `character`、`iform`、`note`、`clue`、`clue-board`、`chat`、`theater` 或 `web`。 |
 | `data-sc-panel-state` | `ready`、`collapsed`、`focused`、`popped`、`unbound` 或 `error`。 |
 | `data-sc-actions-placement` | `inside` 或 `outside`。表示当前面板操作区位置。 |
+| `data-sc-mobile-size` | `compact`、`medium`、`tall` 或 `fill`。手机纵向堆叠时的面板高度。 |
 
 工作台提供以下 CSS 变量：
 
@@ -520,7 +533,7 @@ html[data-sc-surface='chat'][data-sc-workbench]
 
 普通 Embed（包括直接访问和外部网站嵌入）继续使用 `embed` Surface，已有 `data-sc-surface='embed'` 和 `sc.context().surface === 'embed'` 逻辑保持兼容。Split 宿主页仍为 `split`，小剧场 Panel 及宿主页仍为 `theater`，其中内置的聊天 iframe 则按 `chat` 运行。人物卡、IForm、便签、线索和线索画板属于 `internal` Surface；它们继续只从同源宿主继承白名单语义主题值，包括背景、文字、边框、主色和字体变量，并跟随宿主主题变化，不加载任意 UI Package CSS 或 JavaScript。独立窗口和跨源父页面继续使用自身主题。外部网页完全隔离，不受 SealChat UI Package 影响。
 
-JavaScript 包可以通过 `sc.context().workbench` 读取当前工作台状态。非布局频道时该字段为 `null`；布局频道中返回 `channelId`、`mode`、`immersive`、`focusedPanelId` 和 `spotlightPanelId`。`sc.on('workbench-change', handler)` 会在进入或退出布局频道、切换设计模式、沉浸模式、个人 Focus 或 GM 聚焦时触发，payload 为 `{ workbench, previous }`。
+JavaScript 包可以通过 `sc.context().workbench` 读取当前工作台状态。非布局频道时该字段为 `null`；布局频道中返回 `channelId`、`mode`、`device`（`desktop` / `mobile`）、`immersive`、`focusedPanelId` 和 `spotlightPanelId`。`sc.on('workbench-change', handler)` 会在进入或退出布局频道、切换设计模式、浏览布局或编辑目标、沉浸模式、个人 Focus 或 GM 聚焦时触发，payload 为 `{ workbench, previous }`。
 
 ## 12. Naive UI 组件
 

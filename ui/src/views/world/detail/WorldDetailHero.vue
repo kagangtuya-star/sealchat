@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { ArrowLeft, DoorEnter, History, Settings, UserPlus, Users } from '@vicons/tabler';
+import { ArrowLeft, ChartBar, DoorEnter, History, Settings, UserPlus, Users } from '@vicons/tabler';
 import WorldCoverMedia from '../WorldCoverMedia.vue';
 
 const props = defineProps<{
@@ -14,6 +14,7 @@ const props = defineProps<{
   canManage: boolean;
   entering: boolean;
   joining: boolean;
+  statsLoading?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -23,6 +24,7 @@ const emit = defineEmits<{
   (e: 'open-settings'): void;
   (e: 'open-members'): void;
   (e: 'open-invites'): void;
+  (e: 'open-stats'): void;
   (e: 'switch-variant'): void;
 }>();
 
@@ -103,6 +105,12 @@ const roleTagType = computed(() => {
                 <n-icon><UserPlus /></n-icon>
               </template>
               邀请
+            </n-button>
+            <n-button secondary :loading="statsLoading" @click="emit('open-stats')">
+              <template #icon>
+                <n-icon><ChartBar /></n-icon>
+              </template>
+              世界统计
             </n-button>
           </template>
         </div>

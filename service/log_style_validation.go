@@ -260,6 +260,14 @@ func logValidateHTML(src string, customFields map[string]bool) ([]string, error)
 						return logTemplateError()
 					}
 					parts = append(parts, a.Val)
+				case "data-log-pagination":
+					if a.Val != "flow" && a.Val != "keep" {
+						return logTemplateError()
+					}
+				case "data-log-split":
+					if a.Val != "body" || (n.Data != "div" && n.Data != "section" && n.Data != "p") {
+						return logTemplateError()
+					}
 				default:
 					return logTemplateError()
 				}

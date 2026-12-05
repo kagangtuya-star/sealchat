@@ -41,6 +41,8 @@ export interface SystemThemeBinding {
 }
 export type BotBadgeStyle = 'solidBlue' | 'solidTone' | 'outline' | 'dice'
 export type EditingSelfActionsPlacement = 'left' | 'right'
+/** 实时预览位置：standalone 为消息流下方的独立区域，timeline 为按预计发送顺序融入消息流。 */
+export type TypingPreviewPlacement = 'standalone' | 'timeline'
 export type InterjectSwitchRule = 'invert' | 'preserve' | 'forceOoc' | 'forceIc'
 export type ComposerHintsPosition = 'left' | 'center' | 'right'
 export type {
@@ -102,6 +104,8 @@ export interface DisplaySettings {
   avatarSize: number            // 头像大小 (px)
   avatarBorderRadius: number    // 头像圆角 (0-50, 50为圆形)
   showInputPreview: boolean
+  typingPreviewPlacement: TypingPreviewPlacement
+  pdfPasteOptimizationEnabled: boolean
   editingSelfActionsPlacement: EditingSelfActionsPlacement
   autoScrollTypingPreview: boolean
   mergeNeighbors: boolean
@@ -128,6 +132,7 @@ export interface DisplaySettings {
   messagePaddingX: number
   messagePaddingY: number
   sendShortcut: 'enter' | 'ctrlEnter'
+  mobileSendShortcutEnabled: boolean
   autoCorrectPunctuation: boolean
   autoOocOnParenStart: boolean
   autoOocRoleOnParenStart: boolean
@@ -389,6 +394,7 @@ const normalizeSystemThemeBinding = (value: unknown): SystemThemeBinding => {
   return { source: 'base', themeId: null }
 }
 const coerceEditingSelfActionsPlacement = (value: unknown): EditingSelfActionsPlacement => (value === 'left' ? 'left' : 'right')
+const coerceTypingPreviewPlacement = (value: unknown): TypingPreviewPlacement => (value === 'timeline' ? 'timeline' : 'standalone')
 const BOT_BADGE_STYLE_VALUES: BotBadgeStyle[] = ['solidBlue', 'solidTone', 'outline', 'dice']
 const BOT_BADGE_STYLE_DEFAULT: BotBadgeStyle = 'solidBlue'
 const coerceBotBadgeStyle = (value: unknown): BotBadgeStyle => (
@@ -600,6 +606,8 @@ export const createDefaultDisplaySettings = (): DisplaySettings => ({
   avatarSize: AVATAR_SIZE_DEFAULT,
   avatarBorderRadius: AVATAR_BORDER_RADIUS_DEFAULT,
   showInputPreview: true,
+  typingPreviewPlacement: 'standalone',
+  pdfPasteOptimizationEnabled: false,
   editingSelfActionsPlacement: 'right',
   autoScrollTypingPreview: false,
   mergeNeighbors: true,
@@ -626,6 +634,7 @@ export const createDefaultDisplaySettings = (): DisplaySettings => ({
   messagePaddingX: MESSAGE_PADDING_X_DEFAULT,
   messagePaddingY: MESSAGE_PADDING_Y_DEFAULT,
   sendShortcut: SEND_SHORTCUT_DEFAULT,
+  mobileSendShortcutEnabled: false,
   autoCorrectPunctuation: true,
   autoOocOnParenStart: true,
   autoOocRoleOnParenStart: false,
@@ -886,6 +895,8 @@ const parseStoredSettingsInternal = (
         AVATAR_BORDER_RADIUS_MAX,
       ),
       showInputPreview: coerceBoolean(parsed.showInputPreview),
+      typingPreviewPlacement: coerceTypingPreviewPlacement((parsed as any)?.typingPreviewPlacement),
+      pdfPasteOptimizationEnabled: (parsed as any)?.pdfPasteOptimizationEnabled === true,
       editingSelfActionsPlacement: coerceEditingSelfActionsPlacement((parsed as any)?.editingSelfActionsPlacement),
       autoScrollTypingPreview: coerceBoolean((parsed as any)?.autoScrollTypingPreview ?? false),
       mergeNeighbors: coerceBoolean(parsed.mergeNeighbors),
@@ -967,6 +978,7 @@ const parseStoredSettingsInternal = (
         MESSAGE_PADDING_Y_MAX,
       ),
       sendShortcut: coerceSendShortcut((parsed as any)?.sendShortcut),
+      mobileSendShortcutEnabled: parsed.mobileSendShortcutEnabled === true,
       autoCorrectPunctuation: coerceBoolean((parsed as any)?.autoCorrectPunctuation ?? true),
       autoOocOnParenStart: coerceBoolean((parsed as any)?.autoOocOnParenStart ?? true),
       autoOocRoleOnParenStart: coerceBoolean((parsed as any)?.autoOocRoleOnParenStart ?? false),
@@ -1212,6 +1224,14 @@ const normalizeWith = (base: DisplaySettings, patch?: Partial<DisplaySettings>):
     patch && Object.prototype.hasOwnProperty.call(patch, 'showInputPreview')
       ? coerceBoolean(patch.showInputPreview)
       : base.showInputPreview,
+  typingPreviewPlacement:
+    patch && Object.prototype.hasOwnProperty.call(patch, 'typingPreviewPlacement')
+      ? coerceTypingPreviewPlacement((patch as any).typingPreviewPlacement)
+      : base.typingPreviewPlacement,
+  pdfPasteOptimizationEnabled:
+    patch && Object.prototype.hasOwnProperty.call(patch, 'pdfPasteOptimizationEnabled')
+      ? patch.pdfPasteOptimizationEnabled === true
+      : base.pdfPasteOptimizationEnabled,
   editingSelfActionsPlacement:
     patch && Object.prototype.hasOwnProperty.call(patch, 'editingSelfActionsPlacement')
       ? coerceEditingSelfActionsPlacement((patch as any).editingSelfActionsPlacement)
@@ -1361,6 +1381,10 @@ const normalizeWith = (base: DisplaySettings, patch?: Partial<DisplaySettings>):
     patch && Object.prototype.hasOwnProperty.call(patch, 'sendShortcut')
       ? coerceSendShortcut((patch as any).sendShortcut)
       : base.sendShortcut,
+  mobileSendShortcutEnabled:
+    patch && Object.prototype.hasOwnProperty.call(patch, 'mobileSendShortcutEnabled')
+      ? patch.mobileSendShortcutEnabled === true
+      : base.mobileSendShortcutEnabled,
   autoCorrectPunctuation:
     patch && Object.prototype.hasOwnProperty.call(patch, 'autoCorrectPunctuation')
       ? coerceBoolean((patch as any).autoCorrectPunctuation)
