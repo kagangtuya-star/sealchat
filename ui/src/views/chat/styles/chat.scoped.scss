@@ -2400,6 +2400,13 @@
   min-width: 0;
 }
 
+.chat-input-measure-host {
+  position: fixed;
+  inset: 0 auto auto -100000px;
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .chat-input-minimal-side,
 .chat-input-minimal-actions {
   flex: 0 0 auto;

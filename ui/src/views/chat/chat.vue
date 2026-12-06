@@ -51,6 +51,7 @@ import {
   type RichTextBeforeCursor,
 } from '@/features/shortcut-command/quickSuggest'
 import { useComposerSuggest, type ComposerSuggestOption } from './composables/useComposerSuggest'
+import { useMinimalInputMeasurement } from './composables/useMinimalInputMeasurement';
 import { executeChatMessageAction } from '@/utils/chatMessageActionExecutor'
 import { buildBackgroundImageStyle, buildBackgroundOverlayStyle } from '@/utils/backgroundPresentation'
 import InlineChatSplitWindow from './components/InlineChatSplitWindow.vue'
@@ -2604,9 +2605,9 @@ const bottomSentinelRef = ref<HTMLElement | null>(null);
 const textInputRef = ref<any>(null);
 const minimalInputActionsHostRef = ref<HTMLElement | null>(null);
 const minimalInputMeasureRef = ref<HTMLElement | null>(null);
+const minimalInputMeasureHostRef = ref<HTMLElement | null>(null);
 const minimalInputToolbarVisible = ref(false);
-const minimalInputMeasuredHeight = ref(0);
-let minimalInputMeasureObserver: ResizeObserver | null = null;
+const minimalInputMeasuredHeight = useMinimalInputMeasurement(minimalInputMeasureRef, minimalInputMeasureHostRef);
 const inputMode = ref<'plain' | 'rich'>('plain');
 const richContentCache = ref<string | null>(null);
 const plainTextFromRichCache = ref<string>('');
@@ -2696,11 +2697,6 @@ const updateWideInputViewportHeight = () => {
   document.documentElement.style.setProperty('--wide-input-height', `${Math.round(height)}px`);
 };
 
-const measureMinimalInputHeight = () => {
-  const el = minimalInputMeasureRef.value;
-  minimalInputMeasuredHeight.value = el ? Math.round(el.getBoundingClientRect().height) : 0;
-};
-
 if (typeof window !== 'undefined') {
   useEventListener(window, 'resize', updateWideInputViewportHeight);
   useEventListener(window, 'orientationchange', updateWideInputViewportHeight);
@@ -2713,34 +2709,9 @@ watch(isMobileWideInput, () => {
   updateWideInputViewportHeight();
 }, { immediate: true });
 
-watch(minimalInputMeasureRef, (el, prevEl) => {
-  if (minimalInputMeasureObserver && prevEl) {
-    minimalInputMeasureObserver.unobserve(prevEl);
-  }
-  if (!el || typeof ResizeObserver === 'undefined') {
-    if (!el) {
-      minimalInputMeasuredHeight.value = 0;
-    }
-    return;
-  }
-  if (!minimalInputMeasureObserver) {
-    minimalInputMeasureObserver = new ResizeObserver(() => {
-      measureMinimalInputHeight();
-    });
-  }
-  minimalInputMeasureObserver.observe(el);
-  nextTick(() => {
-    measureMinimalInputHeight();
-  });
-}, { flush: 'post' });
-
 onBeforeUnmount(() => {
   if (typeof document !== 'undefined') {
     document.documentElement.style.removeProperty('--wide-input-height');
-  }
-  if (minimalInputMeasureObserver) {
-    minimalInputMeasureObserver.disconnect();
-    minimalInputMeasureObserver = null;
   }
 });
 
@@ -19100,6 +19071,13 @@ onBeforeUnmount(() => {
                 </div>
               </div>
             </div>
+            <div
+              v-if="isMinimalInputActive"
+              ref="minimalInputMeasureHostRef"
+              class="chat-input-measure-host"
+              aria-hidden="true"
+              inert
+            />
             <div
               v-if="isMinimalInputActive"
               class="chat-input-editor-row chat-input-editor-row--minimal"
