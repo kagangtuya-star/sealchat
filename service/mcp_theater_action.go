@@ -373,6 +373,9 @@ func (e *TheaterMCPExecution) Execute(ctx context.Context, a *MCPActor, s Theate
 			var p theaterEffectPlayPayload
 			_ = json.Unmarshal(leaf.action.Payload, &p)
 			fx, err := theaterMCPEffect(a.User.ID, s, p.EffectID, command.ActionRequestID)
+			if err == nil && fx != nil {
+				RecordTheaterReplayFX(s.WorldID, s.ChannelID, fx)
+			}
 			return &TheaterActionResult{Kind: "effect", Effect: fx}, err
 		default:
 			return nil, theaterPayloadError("未支持的直接动作")

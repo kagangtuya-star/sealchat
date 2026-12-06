@@ -22,6 +22,7 @@ const props = defineProps<{
   worldId?: string
   channelId?: string
   scopeType?: 'world' | 'channel'
+  replayMode?: boolean
 }>()
 const emit = defineEmits<{ embedEventPublished: [event: StageEmbedEventPublished] }>()
 
@@ -147,6 +148,7 @@ onBeforeUnmount(() => {
       :channel-id="props.channelId"
       :scope-type="props.scopeType"
       :character-snapshot="props.characterSnapshot"
+      :replay-mode="props.replayMode"
       @embed-event-published="emit('embedEventPublished', $event)"
     />
     <StageTextVisualObject
@@ -162,6 +164,7 @@ onBeforeUnmount(() => {
       :visual-transforms="props.visualTransforms"
       :viewport="props.viewport"
       :character-snapshot="props.characterSnapshot"
+      :replay-mode="props.replayMode"
       @embed-event-published="emit('embedEventPublished', $event)"
     />
   </div>

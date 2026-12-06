@@ -35,6 +35,11 @@ const router = createRouter({
       component: () => import('@/views/theater/host/TheaterView.vue'),
     },
     {
+      path: '/theater/replay/:worldId',
+      name: 'theater-replay',
+      component: () => import('@/views/theater/replay/ReplayApp.vue'),
+    },
+    {
       path: '/user/signin',
       name: 'user-signin',
       component: UserSigninVue

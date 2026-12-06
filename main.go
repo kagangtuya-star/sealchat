@@ -376,6 +376,7 @@ func main() {
 	service.SetTheaterEventPublisher(api.LocalTheaterEventPublisher{})
 	service.SetTheaterChatSender(api.LocalTheaterChatSender{})
 	service.StartTheaterOutboxWorker(ctx)
+	service.InitTheaterReplayRecorder()
 
 	service.SyncUpdateCurrentVersion(utils.BuildVersion)
 	api.SetAgentCrawlGuide(embeddedAgentCrawlGuide)

@@ -44,6 +44,7 @@ const rootRef = ref<HTMLElement | null>(null)
 const bodyRef = ref<HTMLElement | null>(null)
 const bodyContentRef = ref<HTMLElement | null>(null)
 const richTextRef = ref<InstanceType<typeof RichTextContent> | null>(null)
+const portraitRef = ref<HTMLElement | null>(null)
 const visibleInViewport = ref(true)
 const snapshot = ref<TheaterDialogueRuntimeSnapshot>(props.runtime.getSnapshot())
 const livePresentation = ref<ReturnType<typeof resolveTheaterDialoguePresentation> | null>(null)
@@ -160,12 +161,24 @@ let trackedPortraitMessageId = ''
 let portraitGateMessageId = ''
 let pendingPortraitKey = ''
 let settledPortraitKey = ''
+let portraitGateTimer: ReturnType<typeof setTimeout> | null = null
+const enteringPortraits = new WeakSet<Element>()
 
 const releasePortraitPlaybackGate = (settledKey?: string, settledMessageId?: string) => {
+  if (portraitGateTimer !== null) clearTimeout(portraitGateTimer)
+  portraitGateTimer = null
   portraitPlaybackGate.value = false
   portraitGateMessageId = ''
   pendingPortraitKey = ''
   props.runtime.setPlaybackPaused(false, settledKey, settledMessageId)
+}
+
+const reconcilePortraitPlaybackGate = () => {
+  const element = portraitRef.value
+  if (!portraitPlaybackGate.value || !element || enteringPortraits.has(element)) return
+  if (element.dataset.portraitKey !== pendingPortraitKey || element.dataset.messageId !== portraitGateMessageId) return
+  settledPortraitKey = pendingPortraitKey
+  releasePortraitPlaybackGate(settledPortraitKey, portraitGateMessageId)
 }
 
 watch(
@@ -177,8 +190,9 @@ watch(
   ([messageId, nextPortraitKey, canGate]) => {
     if (!messageId) {
       trackedPortraitMessageId = ''
-      settledPortraitKey = ''
       releasePortraitPlaybackGate()
+      // A reset and replacement can share one render and retain the portrait DOM.
+      void nextTick(() => { if (!current.value) settledPortraitKey = '' })
       return
     }
 
@@ -189,6 +203,13 @@ watch(
         portraitGateMessageId = messageId
         pendingPortraitKey = nextPortraitKey
         props.runtime.setPlaybackPaused(true)
+        if (portraitGateTimer !== null) clearTimeout(portraitGateTimer)
+        portraitGateTimer = setTimeout(() => {
+          if (current.value?.message.messageId !== portraitGateMessageId) return
+          settledPortraitKey = portraitKey.value
+          releasePortraitPlaybackGate(settledPortraitKey, portraitGateMessageId)
+        }, portraitFadeDurationMs.value + 100)
+        void nextTick(reconcilePortraitPlaybackGate)
         return
       }
       if (!canGate) {
@@ -229,6 +250,7 @@ const resolveEnteredPortraitState = (element: Element) => {
 }
 
 const handlePortraitAfterEnter = (element: Element) => {
+  enteringPortraits.delete(element)
   const { portraitKey: enteredPortraitKey, messageId: enteredMessageId } = resolveEnteredPortraitState(element)
   if (!enteredPortraitKey || !enteredMessageId) return
   if (portraitPlaybackGate.value) {
@@ -237,20 +259,14 @@ const handlePortraitAfterEnter = (element: Element) => {
     releasePortraitPlaybackGate(enteredPortraitKey, enteredMessageId)
     return
   }
+  if (enteredMessageId !== message.value?.messageId || enteredPortraitKey !== portraitKey.value) return
   settledPortraitKey = enteredPortraitKey
   props.runtime.setPlaybackPaused(false, enteredPortraitKey, enteredMessageId)
 }
 
-const handlePortraitEnterCancelled = () => {
-  const messageId = current.value?.message.messageId || ''
-  if (
-    canGatePlaybackForPortrait.value
-    && portraitPlaybackGate.value
-    && messageId === portraitGateMessageId
-    && portraitKey.value
-  ) return
-  settledPortraitKey = portraitKey.value
-  releasePortraitPlaybackGate(portraitKey.value, messageId)
+const handlePortraitEnterCancelled = (element: Element) => {
+  enteringPortraits.delete(element)
+  void nextTick(reconcilePortraitPlaybackGate)
 }
 const narrationStyle = computed<CSSProperties>(() => ({
   backgroundColor: resolveTheaterBackdropColor(
@@ -276,21 +292,8 @@ type TheaterRichRevealNode = {
   [key: string]: unknown
 }
 
-const hasRubyContent = computed(() => {
-  if (!richContent.value) return false
-  try {
-    const visit = (node: TheaterRichRevealNode): boolean => (
-      Boolean(node.marks?.some((mark) => mark?.type === 'ruby'))
-      || Boolean(node.content?.some(visit))
-    )
-    return visit(JSON.parse(richContent.value) as TheaterRichRevealNode)
-  } catch {
-    return false
-  }
-})
-
 const revealedRichContent = computed(() => {
-  if (!richContent.value || !typing.value || useRichPlayback.value || !hasRubyContent.value) return richContent.value
+  if (!richContent.value || !typing.value || useRichPlayback.value) return richContent.value
   try {
     let remaining = current.value?.revealedCharacters || 0
     const revealNode = (node: TheaterRichRevealNode): TheaterRichRevealNode | null => {
@@ -306,7 +309,13 @@ const revealedRichContent = computed(() => {
         remaining -= 1
         return { ...node }
       }
-      if (!node.content?.length) return null
+      if (!node.content?.length) {
+        if (remaining <= 0) return null
+        if (node.type === 'mention' || node.type === 'satoriMention') {
+          remaining -= Array.from(`@${node.attrs?.name || node.attrs?.id || '用户'}`).length
+        }
+        return { ...node }
+      }
       const content: TheaterRichRevealNode[] = []
       for (const child of node.content) {
         const revealed = revealNode(child)
@@ -314,6 +323,7 @@ const revealedRichContent = computed(() => {
         if (remaining <= 0) break
       }
       if (node.type !== 'doc' && content.length === 0) return null
+      if (node.type === 'paragraph' || node.type === 'heading' || node.type === 'listItem') remaining -= 1
       return { ...node, content }
     }
     const revealed = revealNode(JSON.parse(richContent.value) as TheaterRichRevealNode)
@@ -326,9 +336,7 @@ const useRichPlayback = computed(() => {
   if (!richContent.value) return false
   return hasTheaterDialoguePerformanceContent(message.value)
 })
-const showRichContent = computed(() => Boolean(
-  richContent.value && (!typing.value || useRichPlayback.value || hasRubyContent.value),
-))
+const showRichContent = computed(() => Boolean(richContent.value))
 const mediaActive = computed(() => Boolean(current.value && typing.value && visibleInViewport.value))
 const speakerColor = computed(() => {
   if (props.controller?.enabled) return presentation.value.dialogue.contentColor
@@ -434,8 +442,14 @@ const frameStyle = computed<CSSProperties | undefined>(() => frame.value
   ? { ...layerStyle(frame.value), zIndex: '1' }
   : undefined)
 
-const completeCurrent = () => {
+const completeCurrent = (event?: MouseEvent) => {
+  const target = event?.target
+  if (target instanceof Element && target.closest('a, button, .tiptap-spoiler, .tiptap-ruby[data-ruby-spoiler="true"]')) {
+    event?.stopPropagation()
+    return
+  }
   if (!typing.value) return
+  event?.stopPropagation()
   const messageId = message.value?.messageId
   if (!messageId) return
   richTextRef.value?.skip()
@@ -586,10 +600,11 @@ onBeforeUnmount(() => {
       <Transition
         name="theater-portrait-fade"
         appear
+        @before-enter="(element: Element) => enteringPortraits.add(element)"
         @after-enter="handlePortraitAfterEnter"
         @enter-cancelled="handlePortraitEnterCancelled"
       >
-        <div v-if="current && !textOnly && portrait && !narration.enabled" :key="portraitKey" :data-portrait-key="portraitKey" :data-message-id="message?.messageId || ''" class="theater-dialogue-portrait" :style="portraitStyle">
+        <div v-if="current && !textOnly && portrait && !narration.enabled" ref="portraitRef" :key="portraitKey" :data-portrait-key="portraitKey" :data-message-id="message?.messageId || ''" class="theater-dialogue-portrait" :style="portraitStyle">
           <!-- Media FX lives on an inner wrapper: the layer element keeps its layout transform
                and the portrait fade, and motion never pauses or replays dialogue playback. -->
           <TheaterMediaFxVisual

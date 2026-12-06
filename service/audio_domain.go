@@ -57,6 +57,7 @@ type AudioAssetUpdateInput struct {
 type AudioAssetUsageSummary struct {
 	SceneRefCount         int      `json:"sceneRefCount"`
 	PlaybackStateRefCount int      `json:"playbackStateRefCount"`
+	ReplayRefCount        int      `json:"replayRefCount,omitempty"`
 	SceneNames            []string `json:"sceneNames,omitempty"`
 	PlaybackScopeLabels   []string `json:"playbackScopeLabels,omitempty"`
 	Referenced            bool     `json:"referenced"`
@@ -1690,6 +1691,7 @@ func AudioUpsertPlaybackState(input AudioPlaybackUpdateInput) (*AudioPlaybackSta
 	runtime.WorldPlaybackEnabled = input.WorldPlaybackEnabled
 	runtime.ScopeType = scopeType
 	runtime.ScopeID = scopeID
+	var worldStoppedSnapshot *AudioPlaybackStateSnapshot
 	if !input.WorldPlaybackEnabled && worldScopeIDForDisable != "" {
 		targetRevision := runtime.Revision + 1
 		worldKey := playbackScopeKey(AudioPlaybackScopeWorld, worldScopeIDForDisable)
@@ -1715,6 +1717,7 @@ func AudioUpsertPlaybackState(input AudioPlaybackUpdateInput) (*AudioPlaybackSta
 		}
 		worldRuntime.UpdatedBy = input.ActorID
 		worldRuntime.UpdatedAt = now
+		worldStoppedSnapshot = runtimeToSnapshot(worldRuntime, now)
 	}
 	if runtime.Revision < 0 {
 		runtime.Revision = 0
@@ -1734,6 +1737,10 @@ func AudioUpsertPlaybackState(input AudioPlaybackUpdateInput) (*AudioPlaybackSta
 			}
 		}
 	}
+	if worldStoppedSnapshot != nil {
+		RecordTheaterReplayAudio(worldStoppedSnapshot)
+	}
+	RecordTheaterReplayAudio(snapshot)
 	return snapshot, nil
 }
 
@@ -1988,7 +1995,14 @@ func AudioGetAssetUsageSummary(assetID string) (AudioAssetUsageSummary, error) {
 		}
 	}
 
-	summary.Referenced = summary.SceneRefCount > 0 || summary.PlaybackStateRefCount > 0
+	var replayRefCount int64
+	if err := model.GetDB().Model(&model.TheaterReplayResourceRefModel{}).
+		Where("kind = ? AND resource_id = ?", model.TheaterReplayResourceKindAudio, trimmed).
+		Count(&replayRefCount).Error; err != nil {
+		return summary, err
+	}
+	summary.ReplayRefCount = int(replayRefCount)
+	summary.Referenced = summary.SceneRefCount > 0 || summary.PlaybackStateRefCount > 0 || summary.ReplayRefCount > 0
 	return summary, nil
 }
 
@@ -1997,7 +2011,8 @@ func AudioSafeDeleteAsset(id string, hard bool) error {
 	if err != nil {
 		return err
 	}
-	if summary.Referenced {
+	// Replay-only references skip default batch cleanup via SafeToDelete, not explicit single delete.
+	if summary.SceneRefCount > 0 || summary.PlaybackStateRefCount > 0 {
 		return &AudioAssetReferencedError{Summary: summary}
 	}
 	return AudioDeleteAsset(id, hard)
@@ -2812,6 +2827,9 @@ func AdminAudioCleanupUnusedAssets(days int, filters AdminAudioAssetFilters, har
 	}
 	ids := make([]string, 0, len(list.Items))
 	for _, item := range list.Items {
+		if !item.SafeToDelete {
+			continue
+		}
 		ids = append(ids, item.ID)
 	}
 	return AdminAudioDeleteAssets(ids, hard)

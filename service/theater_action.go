@@ -169,9 +169,11 @@ func TriggerTheaterAction(ctx context.Context, actorID string, command TheaterAc
 		if !target.Visible {
 			return nil, newTheaterError(TheaterErrorNotFound, "特效未启用", 404, nil)
 		}
-		return &TheaterActionResult{Kind: "effect", Effect: &TheaterEffectActionResult{
+		fx := &TheaterEffectActionResult{
 			TriggerID: mutationID, EffectID: target.ID, SceneID: target.SceneID, RoomID: room.ID, Revision: room.Revision,
-		}}, nil
+		}
+		RecordTheaterReplayFX(command.WorldID, command.ChannelID, fx)
+		return &TheaterActionResult{Kind: "effect", Effect: fx}, nil
 	case TheaterMutationObjectToggle:
 		var payload theaterObjectTogglePayload
 		if len(selected.Payload) > 0 {

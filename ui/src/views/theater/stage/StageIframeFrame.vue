@@ -21,6 +21,7 @@ const props = defineProps<{
   channelId?: string
   scopeType?: 'world' | 'channel'
   characterSnapshot: ChatCharactersSnapshotPayload
+  replayMode?: boolean
   // Only plain iframe objects pass a sink; surface embeds keep no event linkage.
   embedEventSink?: ChannelEmbedTheaterEventSink
 }>()
@@ -28,7 +29,9 @@ const props = defineProps<{
 const chat = useChatStore()
 const iformStore = useIFormStore()
 const utilsStore = useUtilsStore()
-iformStore.bootstrap()
+if (!props.replayMode) {
+  iformStore.bootstrap()
+}
 const iframeContent = computed(() => normalizeStageIframeContent(props.iframe))
 const configuredUrl = computed(() => iframeContent.value.url)
 const iframeSrc = computed(() => resolveSafeStageIframeUrl(configuredUrl.value))
@@ -81,6 +84,7 @@ const internalIFormTarget = computed(() => {
   }
 })
 const internalIFormContextMatches = computed(() => {
+  if (props.replayMode) return false
   const target = internalIFormTarget.value
   if (!target) return false
   return (
@@ -127,7 +131,7 @@ watch(
   async ([formId, , channelId, contextMatches]) => {
     const epoch = ++loadEpoch
     directIFormState.value = 'idle'
-    if (!formId || !channelId || !contextMatches) return
+    if (props.replayMode || !formId || !channelId || !contextMatches) return
     directIFormState.value = 'loading'
     try {
       const hadCachedForms = iformStore.hasLoadedForms(channelId)
@@ -180,7 +184,7 @@ onBeforeUnmount(() => {
 })
 
 const frameRoot = ref<HTMLElement | null>(null)
-const inputDisabled = computed(() => !props.interactive || props.blockFocus === true)
+const inputDisabled = computed(() => props.replayMode === true || !props.interactive || props.blockFocus === true)
 watch(inputDisabled, disabled => {
   if (!disabled || typeof document === 'undefined') return
   const activeElement = document.activeElement
@@ -203,7 +207,7 @@ const frameStyle = computed<CSSProperties>(() => ({
 // replaces frameStyle's content scale and nothing reaches into the embedded document.
 const showsFrame = computed(() => (
   internalIFormTarget.value
-    ? Boolean(internalIFormContextMatches.value && directIForm.value)
+    ? Boolean(!props.replayMode && internalIFormContextMatches.value && directIForm.value)
     : Boolean(iframeSrc.value)
 ))
 </script>
@@ -219,7 +223,7 @@ const showsFrame = computed(() => (
   >
     <div v-if="showsFrame" v-media-fx="mediaFx" class="theater-iframe-visual-object__media-fx">
       <IFormEmbedFrame
-        v-if="internalIFormTarget && directIForm"
+        v-if="!props.replayMode && internalIFormTarget && directIForm"
         class="theater-iframe-visual-object__iform"
         :form="directIForm"
         :channel-id="internalIFormTarget.channelId"
@@ -247,13 +251,15 @@ const showsFrame = computed(() => (
       class="theater-iframe-visual-object__placeholder"
     >
       {{
-        !internalIFormContextMatches
-          ? 'IForm 链接与当前频道不匹配'
-          : directIFormState === 'loading'
-            ? '正在加载 IForm'
-            : directIFormState === 'error'
-              ? 'IForm 加载失败'
-              : 'IForm 不存在或当前用户不可见'
+        props.replayMode
+          ? '回访模式不加载实时交互表单'
+          : !internalIFormContextMatches
+            ? 'IForm 链接与当前频道不匹配'
+            : directIFormState === 'loading'
+              ? '正在加载 IForm'
+              : directIFormState === 'error'
+                ? 'IForm 加载失败'
+                : 'IForm 不存在或当前用户不可见'
       }}
     </span>
     <span v-else class="theater-iframe-visual-object__placeholder">

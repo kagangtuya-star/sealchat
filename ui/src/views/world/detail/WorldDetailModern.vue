@@ -25,7 +25,7 @@ const message = useMessage();
 const dialog = useDialog();
 
 type SectionKey = 'overview' | 'access' | 'notify' | 'manage' | 'ui' | 'ribbon' | 'more';
-type AccessDrawerKind = 'observer' | 'agent' | 'log';
+type AccessDrawerKind = 'observer' | 'agent' | 'log' | 'replay';
 
 const detail = ref<any>(null);
 const loading = ref(false);
@@ -224,7 +224,7 @@ const openAccessDrawer = (kind: AccessDrawerKind) => {
 const applyRouteManagementTarget = () => {
   if (!canManageWorld.value) return;
   const target = typeof route.query.open === 'string' ? route.query.open : '';
-  if (target === 'log' || target === 'observer') {
+  if (target === 'log' || target === 'observer' || target === 'replay') {
     openAccessDrawer(target);
   } else if (target === 'ui' || target === 'ribbon') {
     selectSection(target);
@@ -245,6 +245,11 @@ watch(memberManagerVisible, (visible, wasVisible) => {
     void loadDetail();
   }
 });
+
+const openTheaterReplay = () => {
+  if (!props.worldId) return;
+  void router.push({ name: 'theater-replay', params: { worldId: props.worldId } });
+};
 
 const goWorldLobby = () => {
   router.push({ name: 'world-lobby' });
@@ -420,6 +425,18 @@ const handleLeaveWorld = () => {
             <p class="world-console-section-desc">创建免登录旁观入口，供观众查看世界内容与频道消息。</p>
             <footer class="world-console-card__foot">
               <n-button size="small" secondary @click="openAccessDrawer('observer')">配置旁观链接</n-button>
+            </footer>
+          </section>
+
+          <section v-if="isMember" class="world-console-panel world-console-card">
+            <header class="world-console-card__head">
+              <n-icon size="18"><History /></n-icon>
+              <h2 class="world-console-section-title">小剧场回访</h2>
+            </header>
+            <p class="world-console-section-desc">重播本世界各频道录制的小剧场舞台变化与对白演出。</p>
+            <footer class="world-console-card__foot">
+              <n-button size="small" type="primary" secondary @click="openTheaterReplay">进入回访</n-button>
+              <n-button v-if="canManageWorld" size="small" secondary @click="openAccessDrawer('replay')">管理档案</n-button>
             </footer>
           </section>
 

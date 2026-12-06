@@ -3783,7 +3783,14 @@ export const useAudioStudioStore = defineStore('audioStudio', {
         track.pendingSeek = 0;
         if (track.howl?.state() === 'loaded') track.howl.seek(0);
         if (autoPlay) this.startTrackPlayback(track);
-        if (this.canManage) this.queuePlaybackSync();
+        if (this.canManage) {
+          if (options?.autoAdvance) {
+            track.endSyncPending = true;
+            this.syncNaturalEnds();
+          } else {
+            this.queuePlaybackSync();
+          }
+        }
         return;
       }
       const count = track.playlistAssetIds.length;
@@ -3797,7 +3804,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       const requestId = track.loadRequestId;
       await loading;
       if (this.canManage && this.tracks[type] === track && track.assetId === assetId && track.loadRequestId === requestId) {
-        if (options?.force) {
+        if (options?.autoAdvance || options?.force) {
           track.endSyncPending = true;
           this.syncNaturalEnds();
         } else {

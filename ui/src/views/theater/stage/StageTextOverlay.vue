@@ -23,6 +23,7 @@ const props = defineProps<{
   worldId?: string
   channelId?: string
   scopeType?: 'world' | 'channel'
+  replayMode?: boolean
 }>()
 const emit = defineEmits<{ embedEventPublished: [event: StageEmbedEventPublished] }>()
 
@@ -80,6 +81,7 @@ const rootStyle = (object: StageObject) => ({
           :visual-transforms="props.visualTransforms"
           :viewport="viewport"
           :character-snapshot="props.characterSnapshot"
+          :replay-mode="props.replayMode"
           @embed-event-published="emit('embedEventPublished', $event)"
         />
       </div>

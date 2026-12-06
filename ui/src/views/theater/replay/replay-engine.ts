@@ -1,0 +1,1131 @@
+export const REPLAY_TIMING = {
+  TTS_TAIL_MS: 400,
+  TEXT_BASE_MS: 1200,
+  TEXT_PER_CHAR_MS: 60,
+  TEXT_MAX_MS: 8000,
+  STAGE_BEAT_TAIL_MS: 800,
+  MIN_AUTOPLAY_MS: 300,
+  FAST_FORWARD_MS: 140,
+} as const
+
+export type ReplayEntityMap = Record<string, unknown>
+
+export interface ReplayTakeSummary {
+  id: string
+  channelId?: string
+  channelName: string
+  status: string
+  startedAt: string
+  stoppedAt: string | null
+}
+
+export interface ReplayChannelTakes {
+  channelId: string
+  channelName: string
+  isRecording: boolean
+  takes: ReplayTakeSummary[]
+}
+
+export interface ReplayArchiveOverview {
+  exists: boolean
+  worldId: string
+  worldName: string
+  isAdmin: boolean
+  shareEnabled: boolean
+  shareSlug?: string
+  recordingChannelIds: string[]
+  channels: ReplayChannelTakes[]
+  takes: ReplayTakeSummary[]
+}
+
+export interface ReplayBeatEvent {
+  id: number
+  kind: 'keyframe' | 'stage_diff' | 'audio' | 'fx' | string
+  offsetMs: number
+  payload: Record<string, unknown>
+}
+
+export interface ReplayMessageTTS {
+  status?: string
+  audioUrl?: string
+  audio_url?: string
+  durationMs?: number
+  duration_ms?: number
+  durationSec?: number
+  duration_sec?: number
+  duration?: number
+  messageRevision?: number
+  segments?: Array<{
+    audioUrl?: string
+    audio_url?: string
+    durationMs?: number
+    duration_ms?: number
+    duration?: number
+    text?: string
+  }>
+  [key: string]: unknown
+}
+
+export interface ReplayMessageData {
+  id: string
+  content: string
+  createdAt?: number
+  created_at?: number
+  updatedAt?: number
+  displayOrder?: number
+  display_order?: number
+  icMode?: string
+  ic_mode?: string
+  isWhisper?: boolean
+  isArchived?: boolean
+  isDeleted?: boolean
+  widgetData?: string
+  widget_data?: string
+  tts?: ReplayMessageTTS | null
+  channel?: { id: string; name?: string }
+  user?: {
+    id: string
+    name?: string
+    nick?: string
+    avatar?: string
+    is_bot?: boolean
+  }
+  member?: {
+    id?: string
+    nick?: string
+    avatar?: string
+  }
+  identity?: {
+    id?: string
+    sharedIdentityId?: string
+    variantId?: string
+    displayName?: string
+    color?: string
+    avatarAttachment?: string
+    theaterPresentation?: Record<string, unknown> | null
+    [key: string]: unknown
+  }
+  quote?: ReplayMessageData | null
+  [key: string]: unknown
+}
+
+export interface ReplayBeat {
+  kind: 'message' | 'stage'
+  index: number
+  prelude?: ReplayBeatEvent[]
+  events?: ReplayBeatEvent[]
+  message?: ReplayMessageData | null
+  audio?: unknown
+}
+
+export interface ReplayPageResponse {
+  take: ReplayTakeSummary
+  version: string
+  cursor: string
+  next: string
+  totalBeats: number
+  pageStartIndex: number
+  pageStartState: ReplayEntityMap
+  pageStartAudio: unknown
+  beats: ReplayBeat[]
+}
+
+export interface ReplayLocateResponse {
+  takeId: string
+  messageId: string
+  version: string
+  cursor: string
+  beatIndex: number
+  pageStartIndex: number
+  totalBeats: number
+}
+
+export interface ReplayTheaterSnapshot {
+  dialogueController?: Record<string, unknown> | null
+  dialogueControllerTemplate?: Record<string, unknown> | null
+  activeSceneId: string | null
+  liveState: Record<string, unknown>
+  sceneFolders: Array<{ id: string; name: string }>
+  scenes: Record<string, Record<string, unknown> & { objects: Record<string, Record<string, unknown>> }>
+  persistentObjects: Record<string, Record<string, unknown>>
+  characters: Record<string, Record<string, unknown>>
+  resources: Record<string, Record<string, unknown>>
+}
+
+export interface ReplayDataSource {
+  fetchPage(takeId: string, cursor?: string, limit?: number): Promise<ReplayPageResponse>
+  locateMessage(takeId: string, messageId: string): Promise<ReplayLocateResponse>
+}
+
+export interface ReplayScheduler {
+  setTimeout(fn: () => void, delayMs: number): unknown
+  clearTimeout(handle: unknown): void
+}
+
+export class ReplayStaleError extends Error {
+  readonly code = 'theater_replay_stale'
+  constructor(message = 'theater_replay_stale') {
+    super(message)
+    this.name = 'ReplayStaleError'
+  }
+}
+
+export interface ReplayEngineState {
+  takeId: string
+  take: ReplayTakeSummary | null
+  version: string
+  totalBeats: number
+  currentBeatIndex: number
+  currentBeat: ReplayBeat | null
+  currentMessage: ReplayMessageData | null
+  currentEntities: ReplayEntityMap
+  currentSnapshot: ReplayTheaterSnapshot
+  animateTransition: boolean
+  preludePending: boolean
+  autoplay: boolean
+  fastForward: boolean
+  speed: number
+  loading: boolean
+  error: string | null
+  finished: boolean
+  loadedBeats: ReplayBeat[]
+}
+
+const defaultScheduler: ReplayScheduler = {
+  setTimeout: (fn, delayMs) => globalThis.setTimeout(fn, delayMs),
+  clearTimeout: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>),
+}
+
+const isRecord = (val: unknown): val is Record<string, unknown> => (
+  Boolean(val) && typeof val === 'object' && !Array.isArray(val)
+)
+
+const cloneEntityMap = (src: ReplayEntityMap | null | undefined): ReplayEntityMap => {
+  if (!src) return {}
+  return { ...src }
+}
+
+export function applyReplayEventToEntities(
+  entities: ReplayEntityMap,
+  event: ReplayBeatEvent,
+): ReplayEntityMap {
+  const payload = isRecord(event.payload) ? event.payload : null
+  if (!payload) return entities
+  if (event.kind === 'keyframe') {
+    return cloneEntityMap(isRecord(payload.entities) ? payload.entities : {})
+  }
+  if (event.kind === 'stage_diff') {
+    const next = cloneEntityMap(entities)
+    if (isRecord(payload.upsert)) {
+      for (const [path, value] of Object.entries(payload.upsert)) {
+        next[path] = value
+      }
+    }
+    if (Array.isArray(payload.delete)) {
+      for (const path of payload.delete) {
+        if (typeof path === 'string') {
+          delete next[path]
+        }
+      }
+    }
+    return next
+  }
+  return entities
+}
+
+export function foldReplayEvents(
+  baseEntities: ReplayEntityMap,
+  events: readonly ReplayBeatEvent[] | undefined,
+): ReplayEntityMap {
+  let state = cloneEntityMap(baseEntities)
+  if (!events || events.length === 0) return state
+  for (const ev of events) {
+    state = applyReplayEventToEntities(state, ev)
+  }
+  return state
+}
+
+export function unflattenEntitiesToSnapshot(entities: ReplayEntityMap): ReplayTheaterSnapshot {
+  const snapshot: ReplayTheaterSnapshot = {
+    activeSceneId: null,
+    liveState: {},
+    sceneFolders: [],
+    scenes: {},
+    persistentObjects: {},
+    characters: {},
+    resources: {},
+  }
+
+  const pendingSceneObjects: Array<{ sceneId: string; objectId: string; obj: Record<string, unknown> }> = []
+
+  for (const [path, value] of Object.entries(entities || {})) {
+    if (path === 'root/activeSceneId') {
+      snapshot.activeSceneId = typeof value === 'string' && value.trim() ? value : null
+    } else if (path === 'root/liveState') {
+      snapshot.liveState = isRecord(value) ? { ...value } : {}
+    } else if (path === 'root/dialogueController') {
+      snapshot.dialogueController = isRecord(value) ? { ...value } : null
+    } else if (path === 'root/dialogueControllerTemplate') {
+      snapshot.dialogueControllerTemplate = isRecord(value) ? { ...value } : null
+    } else if (path === 'root/sceneFolders') {
+      if (Array.isArray(value)) {
+        snapshot.sceneFolders = value
+          .filter((item): item is { id: string; name: string } => (
+            isRecord(item) && typeof item.id === 'string' && typeof item.name === 'string'
+          ))
+          .map((item) => ({ id: item.id, name: item.name }))
+      }
+    } else if (path.startsWith('scene/')) {
+      const sceneId = path.slice('scene/'.length)
+      if (sceneId && isRecord(value)) {
+        const existingObjects = snapshot.scenes[sceneId]?.objects || {}
+        snapshot.scenes[sceneId] = {
+          ...value,
+          id: typeof value.id === 'string' && value.id ? value.id : sceneId,
+          objects: existingObjects,
+        }
+      }
+    } else if (path.startsWith('object/')) {
+      const rest = path.slice('object/'.length)
+      const slash = rest.indexOf('/')
+      if (slash > 0 && slash < rest.length - 1 && isRecord(value)) {
+        const sceneId = rest.slice(0, slash)
+        const objectId = rest.slice(slash + 1)
+        pendingSceneObjects.push({ sceneId, objectId, obj: { ...value } })
+      }
+    } else if (path.startsWith('persistent/')) {
+      const objectId = path.slice('persistent/'.length)
+      if (objectId && isRecord(value)) {
+        snapshot.persistentObjects[objectId] = { ...value }
+      }
+    } else if (path.startsWith('character/')) {
+      const charId = path.slice('character/'.length)
+      if (charId && isRecord(value)) {
+        snapshot.characters[charId] = { ...value }
+      }
+    } else if (path.startsWith('resource/')) {
+      const resId = path.slice('resource/'.length)
+      if (resId && isRecord(value)) {
+        snapshot.resources[resId] = { ...value }
+      }
+    }
+  }
+
+  for (const item of pendingSceneObjects) {
+    const scene = snapshot.scenes[item.sceneId]
+    if (scene) {
+      scene.objects[item.objectId] = item.obj
+    }
+  }
+
+  return snapshot
+}
+
+export function extractVisibleText(rawContent: string | null | undefined): string {
+  if (!rawContent) return ''
+  const trimmed = rawContent.trim()
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown
+      if (!isRecord(parsed) || parsed.type !== 'doc') return trimmed
+      const parts: string[] = []
+      const walk = (node: unknown) => {
+        if (!node || typeof node !== 'object') return
+        if (Array.isArray(node)) {
+          node.forEach(walk)
+          return
+        }
+        const rec = node as Record<string, unknown>
+        if (typeof rec.text === 'string') parts.push(rec.text)
+        if (rec.type === 'hardBreak') parts.push('\n')
+        if (rec.type === 'mention' || rec.type === 'satoriMention') {
+          const attrs = isRecord(rec.attrs) ? rec.attrs : {}
+          parts.push(`@${attrs.name || attrs.id || '用户'}`)
+        }
+        if (Array.isArray(rec.content)) rec.content.forEach(walk)
+        if (rec.type === 'paragraph' || rec.type === 'heading' || rec.type === 'listItem') parts.push('\n')
+      }
+      walk(parsed)
+      return parts.join('').trim()
+    } catch {
+      // fall through to plain text stripping
+    }
+  }
+  return trimmed
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|li|blockquote|h[1-6]|pre)>/gi, '\n')
+    .replace(/<[^>]*>/g, '')
+    .trim()
+}
+
+export function countVisibleCharacters(rawContent: string | null | undefined): number {
+  const text = extractVisibleText(rawContent)
+  return Array.from(text).length
+}
+
+export function resolveTTSDurationMs(tts: ReplayMessageTTS | null | undefined): number {
+  if (!tts) return 0
+  if (tts.status && tts.status !== 'ready' && tts.status !== 'done' && tts.status !== 'completed') {
+    // Allow explicit duration even if status omitted; skip pending/failed.
+    if (tts.status === 'pending' || tts.status === 'running' || tts.status === 'failed' || tts.status === 'error') {
+      return 0
+    }
+  }
+  const directMs = typeof tts.durationMs === 'number'
+    ? tts.durationMs
+    : typeof tts.duration_ms === 'number'
+      ? tts.duration_ms
+      : 0
+  if (directMs > 0) return directMs
+
+  const directSec = typeof tts.durationSec === 'number'
+    ? tts.durationSec
+    : typeof tts.duration_sec === 'number'
+      ? tts.duration_sec
+      : typeof tts.duration === 'number'
+        ? tts.duration
+        : 0
+  if (directSec > 0) return directSec > 1000 ? directSec : Math.round(directSec * 1000)
+
+  if (Array.isArray(tts.segments) && tts.segments.length > 0) {
+    let total = 0
+    for (const seg of tts.segments) {
+      if (typeof seg.durationMs === 'number' && seg.durationMs > 0) {
+        total += seg.durationMs
+      } else if (typeof seg.duration_ms === 'number' && seg.duration_ms > 0) {
+        total += seg.duration_ms
+      } else if (typeof seg.duration === 'number' && seg.duration > 0) {
+        total += seg.duration > 1000 ? seg.duration : Math.round(seg.duration * 1000)
+      }
+    }
+    if (total > 0) return total
+  }
+  return 0
+}
+
+export function computeAutoplayDelayMs(beat: ReplayBeat, speed = 1): number {
+  const safeSpeed = Number.isFinite(speed) && speed > 0 ? speed : 1
+  if (beat.kind === 'stage') {
+    const maxOffset = (beat.events || []).reduce((acc, ev) => Math.max(acc, Math.max(0, ev.offsetMs || 0)), 0)
+    const raw = maxOffset + REPLAY_TIMING.STAGE_BEAT_TAIL_MS
+    return Math.max(REPLAY_TIMING.MIN_AUTOPLAY_MS, Math.round(raw / safeSpeed))
+  }
+  const ttsMs = resolveTTSDurationMs(beat.message?.tts)
+  if (ttsMs > 0) {
+    return Math.max(REPLAY_TIMING.MIN_AUTOPLAY_MS, Math.round((ttsMs + REPLAY_TIMING.TTS_TAIL_MS) / safeSpeed))
+  }
+  const charCount = countVisibleCharacters(beat.message?.content)
+  const raw = Math.min(
+    REPLAY_TIMING.TEXT_MAX_MS,
+    REPLAY_TIMING.TEXT_BASE_MS + charCount * REPLAY_TIMING.TEXT_PER_CHAR_MS,
+  )
+  return Math.max(REPLAY_TIMING.MIN_AUTOPLAY_MS, Math.round(raw / safeSpeed))
+}
+
+function isStaleError(err: unknown): boolean {
+  if (err instanceof ReplayStaleError) return true
+  if (isRecord(err)) {
+    if (err.code === 'theater_replay_stale') return true
+    if (err.status === 409) return true
+    if (isRecord(err.response) && err.response.status === 409) return true
+  }
+  return false
+}
+
+export class ReplayEngine {
+  private readonly dataSource: ReplayDataSource
+  private readonly scheduler: ReplayScheduler
+  private readonly pageLimit: number
+
+  private readonly listeners = new Set<(state: ReplayEngineState) => void>()
+  private readonly fxListeners = new Set<(event: ReplayBeatEvent) => void>()
+
+  private pages = new Map<number, ReplayPageResponse>()
+  private beatToPageStart = new Map<number, number>()
+  private messageToBeatIndex = new Map<string, number>()
+
+  private takeId = ''
+  private take: ReplayTakeSummary | null = null
+  private version = ''
+  private totalBeats = 0
+  private currentBeatIndex = -1
+  private currentBeat: ReplayBeat | null = null
+  private currentMessage: ReplayMessageData | null = null
+  private currentEntities: ReplayEntityMap = {}
+  private currentSnapshot: ReplayTheaterSnapshot = unflattenEntitiesToSnapshot({})
+  private animateTransition = false
+  private preludePending = false
+  private autoplay = false
+  private fastForward = false
+  private speed = 1
+  private loading = false
+  private error: string | null = null
+  private finished = false
+  private messagePlaybackPending = false
+  private readonly waitForMessageCompletion: boolean
+
+  private eventTimers: unknown[] = []
+  private pendingRemainingEvents: ReplayBeatEvent[] = []
+  private pendingDialogueAfterPrelude: ReplayMessageData | null = null
+  private autoplayTimer: unknown | null = null
+  private loadGeneration = 0
+  private disposed = false
+
+  constructor(options: {
+    dataSource: ReplayDataSource
+    scheduler?: ReplayScheduler
+    pageLimit?: number
+    waitForMessageCompletion?: boolean
+  }) {
+    this.dataSource = options.dataSource
+    this.scheduler = options.scheduler ?? defaultScheduler
+    this.pageLimit = options.pageLimit ?? 100
+    this.waitForMessageCompletion = options.waitForMessageCompletion === true
+  }
+
+  subscribe(listener: (state: ReplayEngineState) => void): () => void {
+    this.listeners.add(listener)
+    listener(this.getState())
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  onFx(listener: (event: ReplayBeatEvent) => void): () => void {
+    this.fxListeners.add(listener)
+    return () => {
+      this.fxListeners.delete(listener)
+    }
+  }
+
+  getState(): ReplayEngineState {
+    const loadedByIndex = new Map<number, ReplayBeat>()
+    const sortedStarts = Array.from(this.pages.keys()).sort((a, b) => a - b)
+    for (const start of sortedStarts) {
+      const page = this.pages.get(start)
+      if (page) for (const beat of page.beats) loadedByIndex.set(beat.index, beat)
+    }
+    const loadedBeats = [...loadedByIndex.values()].sort((a, b) => a.index - b.index)
+    return {
+      takeId: this.takeId,
+      take: this.take,
+      version: this.version,
+      totalBeats: this.totalBeats,
+      currentBeatIndex: this.currentBeatIndex,
+      currentBeat: this.currentBeat,
+      currentMessage: this.currentMessage,
+      currentEntities: this.currentEntities,
+      currentSnapshot: this.currentSnapshot,
+      animateTransition: this.animateTransition,
+      preludePending: this.preludePending,
+      autoplay: this.autoplay,
+      fastForward: this.fastForward,
+      speed: this.speed,
+      loading: this.loading,
+      error: this.error,
+      finished: this.finished,
+      loadedBeats,
+    }
+  }
+
+  setMessagePlaybackPending(messageId: string, pending: boolean): void {
+    if (this.disposed || this.preludePending || this.currentMessage?.id !== messageId) return
+    if (this.messagePlaybackPending === pending) return
+    this.messagePlaybackPending = pending
+    this.finished = !pending && this.currentBeatIndex >= this.totalBeats - 1
+    this.scheduleAutoplayIfActive()
+    this.emit()
+  }
+
+  async loadMoreBeats(): Promise<void> {
+    if (this.disposed || this.loading || !this.takeId) return
+    let targetIndex = 0
+    while (this.beatToPageStart.has(targetIndex)) targetIndex++
+    if (targetIndex >= this.totalBeats) return
+    this.error = null
+    const result = await this.ensureBeatLoaded(targetIndex, this.loadGeneration, { advanceFromCurrentOnStale: false })
+    if (result.ok) this.scheduleAutoplayIfActive()
+  }
+
+  async loadTake(takeId: string, startBeatIndex = 0): Promise<void> {
+    const gen = ++this.loadGeneration
+    this.clearAllTimers()
+    this.resetInternalState(takeId)
+    this.loading = true
+    this.emit()
+
+    try {
+      const page = await this.dataSource.fetchPage(takeId, undefined, this.pageLimit)
+      if (this.disposed || gen !== this.loadGeneration) return
+      this.storePage(page)
+      this.loading = false
+
+      if (this.totalBeats === 0) {
+        this.currentEntities = cloneEntityMap(page.pageStartState)
+        this.currentSnapshot = unflattenEntitiesToSnapshot(this.currentEntities)
+        this.finished = true
+        this.emit()
+        return
+      }
+
+      const clampedStart = Math.max(0, Math.min(startBeatIndex, this.totalBeats - 1))
+      if (clampedStart === 0) {
+        this.currentEntities = cloneEntityMap(page.pageStartState)
+        this.currentSnapshot = unflattenEntitiesToSnapshot(this.currentEntities)
+        this.enterBeatSequential(0)
+      } else {
+        await this.jumpToBeat(clampedStart)
+      }
+    } catch (err) {
+      if (this.disposed || gen !== this.loadGeneration) return
+      this.loading = false
+      this.error = err instanceof Error ? err.message : String(err)
+      this.emit()
+    }
+  }
+
+  async next(): Promise<void> {
+    if (this.disposed || this.loading || this.totalBeats === 0) return
+
+    // If current beat still has un-applied prelude/cluster events, complete them immediately first.
+    if (this.pendingRemainingEvents.length > 0 || this.preludePending) {
+      this.completePendingBeatEvents(true)
+      this.scheduleAutoplayIfActive()
+      return
+    }
+
+    const nextIdx = this.currentBeatIndex + 1
+    if (nextIdx >= this.totalBeats) {
+      this.finished = true
+      this.autoplay = false
+      this.fastForward = false
+      this.clearAutoplayTimer()
+      this.emit()
+      return
+    }
+
+    const gen = this.loadGeneration
+    const loadResult = await this.ensureBeatLoaded(nextIdx, gen, {
+      advanceFromCurrentOnStale: true,
+    })
+    if (!loadResult.ok || this.disposed || gen !== this.loadGeneration) return
+
+    const targetIdx = loadResult.targetIndex
+    if (targetIdx >= this.totalBeats) {
+      this.finished = true
+      this.autoplay = false
+      this.fastForward = false
+      this.clearAutoplayTimer()
+      this.emit()
+      return
+    }
+    this.enterBeatSequential(targetIdx)
+  }
+
+  async prev(): Promise<void> {
+    if (this.disposed || this.loading || this.totalBeats === 0) return
+    const target = Math.max(0, this.currentBeatIndex - 1)
+    await this.jumpToBeat(target)
+  }
+
+  async jumpToBeat(targetIndex: number): Promise<void> {
+    if (this.disposed || this.totalBeats === 0) return
+    const clamped = Math.max(0, Math.min(targetIndex, this.totalBeats - 1))
+    this.clearAllTimers()
+    const gen = this.loadGeneration
+
+    const loadResult = await this.ensureBeatLoaded(clamped, gen, {
+      advanceFromCurrentOnStale: false,
+    })
+    if (!loadResult.ok || this.disposed || gen !== this.loadGeneration) return
+
+    const resolvedIdx = Math.max(0, Math.min(loadResult.targetIndex, this.totalBeats - 1))
+    const pageStart = this.beatToPageStart.get(resolvedIdx)
+    if (pageStart === undefined) return
+    const page = this.pages.get(pageStart)
+    if (!page) return
+
+    // Fold directly from pageStartState through resolvedIdx (skipping intermediate animations and fx).
+    let entities = cloneEntityMap(page.pageStartState)
+    let targetBeat: ReplayBeat | null = null
+    for (const beat of page.beats) {
+      const evs = beat.kind === 'message' ? beat.prelude : beat.events
+      entities = foldReplayEvents(entities, evs)
+      if (beat.index === resolvedIdx) {
+        targetBeat = beat
+        break
+      }
+    }
+    if (!targetBeat) return
+
+    this.currentBeatIndex = resolvedIdx
+    this.currentBeat = targetBeat
+    this.currentMessage = targetBeat.kind === 'message' ? (targetBeat.message ?? null) : null
+    this.messagePlaybackPending = this.waitForMessageCompletion && Boolean(this.currentMessage)
+    this.currentEntities = entities
+    this.currentSnapshot = unflattenEntitiesToSnapshot(entities)
+    this.animateTransition = false
+    this.preludePending = false
+    this.pendingRemainingEvents = []
+    this.pendingDialogueAfterPrelude = null
+    this.finished = clamped >= this.totalBeats - 1 && !this.messagePlaybackPending
+    this.emit()
+    this.scheduleAutoplayIfActive()
+  }
+
+  async jumpToMessage(messageId: string): Promise<boolean> {
+    if (this.disposed || !this.takeId || !messageId) return false
+    const knownIndex = this.messageToBeatIndex.get(messageId)
+    if (knownIndex !== undefined) {
+      await this.jumpToBeat(knownIndex)
+      return true
+    }
+
+    const gen = this.loadGeneration
+    this.clearAllTimers()
+    this.loading = true
+    this.emit()
+
+    try {
+      const loc = await this.dataSource.locateMessage(this.takeId, messageId)
+      if (this.disposed || gen !== this.loadGeneration) return false
+      if (loc.version !== this.version) {
+        this.pages.clear()
+        this.beatToPageStart.clear()
+        this.messageToBeatIndex.clear()
+        this.version = loc.version
+        this.totalBeats = loc.totalBeats
+      }
+      const page = await this.dataSource.fetchPage(this.takeId, loc.cursor, this.pageLimit)
+      if (this.disposed || gen !== this.loadGeneration) return false
+      this.storePage(page)
+      this.loading = false
+      await this.jumpToBeat(loc.beatIndex)
+      return true
+    } catch (err) {
+      if (this.disposed || gen !== this.loadGeneration) return false
+      this.loading = false
+      this.error = err instanceof Error ? err.message : String(err)
+      this.emit()
+      return false
+    }
+  }
+
+  setAutoplay(enabled: boolean): void {
+    this.autoplay = enabled
+    if (!enabled) {
+      this.fastForward = false
+      this.clearAutoplayTimer()
+    } else if (!this.finished) {
+      this.scheduleAutoplayIfActive()
+    }
+    this.emit()
+  }
+
+  setFastForward(enabled: boolean): void {
+    this.fastForward = enabled
+    if (enabled) {
+      this.autoplay = true
+      this.clearAutoplayTimer()
+      if (!this.finished) {
+        this.scheduleAutoplayIfActive()
+      }
+    } else {
+      this.clearAutoplayTimer()
+      if (this.autoplay && !this.finished) {
+        this.scheduleAutoplayIfActive()
+      }
+    }
+    this.emit()
+  }
+
+  setSpeed(speed: number): void {
+    if (!Number.isFinite(speed) || speed <= 0) return
+    this.speed = speed
+    if (this.autoplay && !this.finished) {
+      this.clearAutoplayTimer()
+      this.scheduleAutoplayIfActive()
+    }
+    this.emit()
+  }
+
+  dispose(): void {
+    this.disposed = true
+    this.clearAllTimers()
+    this.listeners.clear()
+    this.fxListeners.clear()
+  }
+
+  private resetInternalState(takeId: string): void {
+    this.pages.clear()
+    this.beatToPageStart.clear()
+    this.messageToBeatIndex.clear()
+    this.takeId = takeId
+    this.take = null
+    this.version = ''
+    this.totalBeats = 0
+    this.currentBeatIndex = -1
+    this.currentBeat = null
+    this.currentMessage = null
+    this.currentEntities = {}
+    this.currentSnapshot = unflattenEntitiesToSnapshot({})
+    this.animateTransition = false
+    this.preludePending = false
+    this.pendingRemainingEvents = []
+    this.pendingDialogueAfterPrelude = null
+    this.error = null
+    this.finished = false
+    this.messagePlaybackPending = false
+  }
+
+  private storePage(page: ReplayPageResponse): void {
+    if (this.version && this.version !== page.version) {
+      this.pages.clear()
+      this.beatToPageStart.clear()
+      this.messageToBeatIndex.clear()
+    }
+    this.take = page.take
+    this.version = page.version
+    this.totalBeats = page.totalBeats
+    this.pages.set(page.pageStartIndex, page)
+    for (const beat of page.beats) {
+      this.beatToPageStart.set(beat.index, page.pageStartIndex)
+      if (beat.kind === 'message' && beat.message?.id) {
+        this.messageToBeatIndex.set(beat.message.id, beat.index)
+      }
+    }
+  }
+
+  private async ensureBeatLoaded(
+    targetIndex: number,
+    gen: number,
+    options: { advanceFromCurrentOnStale: boolean },
+  ): Promise<{ ok: boolean; targetIndex: number }> {
+    if (this.beatToPageStart.has(targetIndex)) {
+      return { ok: true, targetIndex }
+    }
+
+    this.loading = true
+    this.emit()
+    try {
+      const fetched = await this.fetchUntilBeatLoaded(targetIndex, gen)
+      if (this.disposed || gen !== this.loadGeneration) return { ok: false, targetIndex }
+      this.loading = false
+      this.emit()
+      return { ok: fetched, targetIndex }
+    } catch (err) {
+      if (this.disposed || gen !== this.loadGeneration) return { ok: false, targetIndex }
+      if (isStaleError(err)) {
+        return await this.recoverFromStale(targetIndex, gen, options.advanceFromCurrentOnStale)
+      }
+      this.loading = false
+      this.error = err instanceof Error ? err.message : String(err)
+      this.emit()
+      return { ok: false, targetIndex }
+    }
+  }
+
+  private async fetchUntilBeatLoaded(targetIndex: number, gen: number): Promise<boolean> {
+    if (this.beatToPageStart.has(targetIndex)) return true
+    let cursorToFetch: string | undefined
+    const starts = Array.from(this.pages.keys()).sort((a, b) => a - b)
+    for (let i = starts.length - 1; i >= 0; i--) {
+      const p = this.pages.get(starts[i])
+      if (p && p.pageStartIndex <= targetIndex && p.next) {
+        cursorToFetch = p.next
+        break
+      }
+    }
+    let safety = 0
+    while (!this.beatToPageStart.has(targetIndex) && safety < 200) {
+      safety++
+      const page = await this.dataSource.fetchPage(this.takeId, cursorToFetch, this.pageLimit)
+      if (this.disposed || gen !== this.loadGeneration) return false
+      this.storePage(page)
+      if (this.beatToPageStart.has(targetIndex) || !page.next) {
+        break
+      }
+      cursorToFetch = page.next
+    }
+    return this.beatToPageStart.has(targetIndex)
+  }
+
+  private foldStateThroughBeatOnPage(page: ReplayPageResponse, targetBeatIndex: number): ReplayEntityMap {
+    let entities = cloneEntityMap(page.pageStartState)
+    for (const beat of page.beats) {
+      const evs = beat.kind === 'message' ? beat.prelude : beat.events
+      entities = foldReplayEvents(entities, evs)
+      if (beat.index === targetBeatIndex) break
+    }
+    return entities
+  }
+
+  private async recoverFromStale(
+    fallbackIndex: number,
+    gen: number,
+    advanceFromCurrent: boolean,
+  ): Promise<{ ok: boolean; targetIndex: number }> {
+    try {
+      const anchorMessageId = this.currentMessage?.id
+      if (anchorMessageId) {
+        try {
+          const loc = await this.dataSource.locateMessage(this.takeId, anchorMessageId)
+          if (this.disposed || gen !== this.loadGeneration) return { ok: false, targetIndex: fallbackIndex }
+          this.pages.clear()
+          this.beatToPageStart.clear()
+          this.messageToBeatIndex.clear()
+          const page = await this.dataSource.fetchPage(this.takeId, loc.cursor, this.pageLimit)
+          if (this.disposed || gen !== this.loadGeneration) return { ok: false, targetIndex: fallbackIndex }
+          this.storePage(page)
+
+          // Re-fold state from pageStartState through the relocated anchor beat so stage & index match the new version.
+          this.currentEntities = this.foldStateThroughBeatOnPage(page, loc.beatIndex)
+          this.currentSnapshot = unflattenEntitiesToSnapshot(this.currentEntities)
+          this.currentBeatIndex = loc.beatIndex
+          const anchorBeat = page.beats.find((b) => b.index === loc.beatIndex) ?? null
+          this.currentBeat = anchorBeat
+          this.currentMessage = anchorBeat?.kind === 'message' ? (anchorBeat.message ?? null) : null
+
+          const nextTarget = advanceFromCurrent ? loc.beatIndex + 1 : Math.min(fallbackIndex, Math.max(0, this.totalBeats - 1))
+          if (nextTarget >= this.totalBeats) {
+            this.loading = false
+            this.emit()
+            return { ok: true, targetIndex: nextTarget }
+          }
+          const loadedNext = await this.fetchUntilBeatLoaded(nextTarget, gen)
+          if (this.disposed || gen !== this.loadGeneration) return { ok: false, targetIndex: nextTarget }
+          this.loading = false
+          this.emit()
+          return { ok: loadedNext, targetIndex: nextTarget }
+        } catch {
+          // Anchor message no longer exists (e.g. deleted/revoked): fall through to start-page fallback.
+        }
+      }
+
+      this.pages.clear()
+      this.beatToPageStart.clear()
+      this.messageToBeatIndex.clear()
+      const page = await this.dataSource.fetchPage(this.takeId, undefined, this.pageLimit)
+      if (this.disposed || gen !== this.loadGeneration) return { ok: false, targetIndex: 0 }
+      this.storePage(page)
+      if (this.totalBeats === 0) {
+        this.currentEntities = cloneEntityMap(page.pageStartState)
+        this.currentSnapshot = unflattenEntitiesToSnapshot(this.currentEntities)
+        this.currentBeatIndex = -1
+        this.currentBeat = null
+        this.currentMessage = null
+        this.loading = false
+        this.finished = true
+        this.emit()
+        return { ok: false, targetIndex: 0 }
+      }
+      const safeTarget = Math.max(0, Math.min(fallbackIndex, this.totalBeats - 1))
+      const loadedSafe = await this.fetchUntilBeatLoaded(safeTarget, gen)
+      if (this.disposed || gen !== this.loadGeneration) return { ok: false, targetIndex: safeTarget }
+      // Fold up to before safeTarget so sequential entry starts from an accurate stage state.
+      const targetPageStart = this.beatToPageStart.get(safeTarget)
+      const targetPage = targetPageStart !== undefined ? this.pages.get(targetPageStart) : undefined
+      if (targetPage) {
+        let base = cloneEntityMap(targetPage.pageStartState)
+        for (const beat of targetPage.beats) {
+          if (beat.index >= safeTarget) break
+          const evs = beat.kind === 'message' ? beat.prelude : beat.events
+          base = foldReplayEvents(base, evs)
+        }
+        this.currentEntities = base
+        this.currentSnapshot = unflattenEntitiesToSnapshot(base)
+      }
+      this.loading = false
+      this.emit()
+      return { ok: loadedSafe, targetIndex: safeTarget }
+    } catch (err) {
+      this.loading = false
+      this.error = err instanceof Error ? err.message : String(err)
+      this.emit()
+      return { ok: false, targetIndex: fallbackIndex }
+    }
+  }
+
+  private enterBeatSequential(beatIndex: number): void {
+    const pageStart = this.beatToPageStart.get(beatIndex)
+    if (pageStart === undefined) return
+    const page = this.pages.get(pageStart)
+    const beat = page?.beats.find((b) => b.index === beatIndex)
+    if (!beat) return
+
+    this.clearEventTimers()
+    this.clearAutoplayTimer()
+
+    this.currentBeatIndex = beatIndex
+    this.currentBeat = beat
+    this.messagePlaybackPending = this.waitForMessageCompletion && beat.kind === 'message' && Boolean(beat.message)
+    this.animateTransition = true
+    this.finished = beatIndex >= this.totalBeats - 1 && !((beat.kind === 'message' ? beat.prelude : beat.events)?.length)
+
+    const events = (beat.kind === 'message' ? beat.prelude : beat.events) || []
+
+    if (beat.kind === 'message') {
+      if (events.length === 0) {
+        this.preludePending = false
+        this.currentMessage = beat.message ?? null
+        this.finished = beatIndex >= this.totalBeats - 1 && !this.messagePlaybackPending
+        this.emit()
+        this.scheduleAutoplayIfActive()
+        return
+      }
+      // Play prelude first, then reveal dialogue message.
+      this.preludePending = true
+      this.currentMessage = null
+      this.pendingDialogueAfterPrelude = beat.message ?? null
+      this.scheduleClusterEvents(events, () => {
+        this.preludePending = false
+        this.currentMessage = this.pendingDialogueAfterPrelude
+        this.pendingDialogueAfterPrelude = null
+        this.finished = this.currentBeatIndex >= this.totalBeats - 1 && !this.messagePlaybackPending
+        this.emit()
+        this.scheduleAutoplayIfActive()
+      })
+      this.emit()
+      return
+    }
+
+    // Stage beat: hide dialogue (or leave clear) and run events by offsetMs.
+    this.preludePending = false
+    this.currentMessage = null
+    if (events.length === 0) {
+      this.finished = beatIndex >= this.totalBeats - 1
+      this.emit()
+      this.scheduleAutoplayIfActive()
+      return
+    }
+    this.scheduleClusterEvents(events, () => {
+      this.finished = this.currentBeatIndex >= this.totalBeats - 1
+      this.emit()
+      this.scheduleAutoplayIfActive()
+    })
+    this.emit()
+  }
+
+  private scheduleClusterEvents(events: readonly ReplayBeatEvent[], onDone: () => void): void {
+    const remaining = [...events]
+    this.pendingRemainingEvents = remaining
+
+    // Apply all offsetMs === 0 events immediately.
+    let i = 0
+    while (i < remaining.length && (remaining[i].offsetMs || 0) <= 0) {
+      this.applySingleEvent(remaining[i], true)
+      i++
+    }
+    this.pendingRemainingEvents = remaining.slice(i)
+    if (this.pendingRemainingEvents.length === 0) {
+      onDone()
+      return
+    }
+
+    const safeSpeed = this.fastForward ? Math.max(this.speed, 4) : (this.speed > 0 ? this.speed : 1)
+    let pendingCount = this.pendingRemainingEvents.length
+
+    for (const ev of this.pendingRemainingEvents) {
+      const delay = Math.max(0, Math.round((ev.offsetMs || 0) / safeSpeed))
+      const handle = this.scheduler.setTimeout(() => {
+        if (this.disposed) return
+        const idx = this.pendingRemainingEvents.indexOf(ev)
+        if (idx >= 0) {
+          this.pendingRemainingEvents.splice(idx, 1)
+        }
+        this.applySingleEvent(ev, true)
+        this.emit()
+        pendingCount--
+        if (pendingCount <= 0) {
+          this.clearEventTimers()
+          onDone()
+        }
+      }, delay)
+      this.eventTimers.push(handle)
+    }
+  }
+
+  private completePendingBeatEvents(emitFx: boolean): void {
+    this.clearEventTimers()
+    const rest = this.pendingRemainingEvents
+    this.pendingRemainingEvents = []
+    for (const ev of rest) {
+      this.applySingleEvent(ev, emitFx)
+    }
+    if (this.preludePending) {
+      this.preludePending = false
+      this.currentMessage = this.pendingDialogueAfterPrelude
+      this.pendingDialogueAfterPrelude = null
+    }
+    this.finished = this.currentBeatIndex >= this.totalBeats - 1 && !this.messagePlaybackPending
+    this.emit()
+  }
+
+  private applySingleEvent(ev: ReplayBeatEvent, emitFx: boolean): void {
+    if (ev.kind === 'keyframe' || ev.kind === 'stage_diff') {
+      this.currentEntities = applyReplayEventToEntities(this.currentEntities, ev)
+      this.currentSnapshot = unflattenEntitiesToSnapshot(this.currentEntities)
+      this.animateTransition = true
+    } else if (ev.kind === 'fx' && emitFx) {
+      for (const listener of this.fxListeners) {
+        listener(ev)
+      }
+    }
+  }
+
+  private scheduleAutoplayIfActive(): void {
+    this.clearAutoplayTimer()
+    if (!this.autoplay || this.disposed || this.loading || this.preludePending || this.pendingRemainingEvents.length > 0) {
+      return
+    }
+    if (this.currentBeatIndex >= this.totalBeats - 1 || !this.currentBeat) {
+      return
+    }
+    if (!this.fastForward && this.waitForMessageCompletion && this.messagePlaybackPending) return
+    const safeSpeed = Number.isFinite(this.speed) && this.speed > 0 ? this.speed : 1
+    // Stage beat cluster offsets have already elapsed before scheduleAutoplayIfActive runs;
+    // wait only the tail delay so total beat duration equals (maxOffset + STAGE_BEAT_TAIL_MS) / speed.
+    const delay = this.fastForward
+      ? REPLAY_TIMING.FAST_FORWARD_MS
+      : this.currentBeat.kind === 'stage'
+        ? Math.max(REPLAY_TIMING.MIN_AUTOPLAY_MS, Math.round(REPLAY_TIMING.STAGE_BEAT_TAIL_MS / safeSpeed))
+        : this.waitForMessageCompletion
+          ? Math.round(REPLAY_TIMING.TTS_TAIL_MS / safeSpeed)
+          : computeAutoplayDelayMs(this.currentBeat, safeSpeed)
+    this.autoplayTimer = this.scheduler.setTimeout(() => {
+      this.autoplayTimer = null
+      if (!this.disposed && this.autoplay) {
+        void this.next()
+      }
+    }, delay)
+  }
+
+  private clearEventTimers(): void {
+    for (const handle of this.eventTimers) {
+      this.scheduler.clearTimeout(handle)
+    }
+    this.eventTimers = []
+  }
+
+  private clearAutoplayTimer(): void {
+    if (this.autoplayTimer !== null) {
+      this.scheduler.clearTimeout(this.autoplayTimer)
+      this.autoplayTimer = null
+    }
+  }
+
+  private clearAllTimers(): void {
+    this.clearEventTimers()
+    this.clearAutoplayTimer()
+    this.pendingRemainingEvents = []
+    this.pendingDialogueAfterPrelude = null
+    this.preludePending = false
+  }
+
+  private emit(): void {
+    const snap = this.getState()
+    for (const listener of this.listeners) {
+      listener(snap)
+    }
+  }
+}

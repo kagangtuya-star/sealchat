@@ -44,6 +44,7 @@ func EnqueueTheaterMutation(mutationID string) {
 	if mutationID == "" {
 		return
 	}
+	NotifyTheaterReplayMutation(mutationID)
 	select {
 	case theaterOutboxState.queue <- mutationID:
 	default:

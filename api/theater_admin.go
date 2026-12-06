@@ -76,6 +76,7 @@ func BindWorldTheaterRoutes(router fiber.Router) {
 	router.Get("/worlds/:worldId/theater/character-options", TheaterCharacterOptionsGet)
 	router.Post("/worlds/:worldId/theater/activate", TheaterActivate)
 	bindTheaterRoutes(router, "/worlds/:worldId/theater")
+	BindWorldTheaterReplayRoutes(router)
 }
 
 func bindTheaterRoutes(router fiber.Router, base string) {

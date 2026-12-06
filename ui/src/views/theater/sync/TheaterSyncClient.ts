@@ -497,6 +497,10 @@ const workspaceFromDocument = (document: TheaterDocument): StageWorkspaceState =
   }
 }
 
+export const workspaceStateFromTheaterSnapshot = (
+  snapshot: TheaterSnapshotResponse['snapshot'],
+): StageWorkspaceState => workspaceFromDocument(normalizeDocument(snapshot))
+
 const objectFields = (object: TheaterObjectSnapshot, previous: TheaterObjectSnapshot): JsonObject => {
   const values: JsonObject = {
     sceneId: object.sceneId || '',

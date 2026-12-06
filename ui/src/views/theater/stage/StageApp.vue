@@ -295,6 +295,7 @@ const props = defineProps<{
   transparentBackdrop?: boolean
   hideBackground?: boolean
   presentationOnly?: boolean
+  replayMode?: boolean
   fitToViewport?: boolean
   pipCompact?: boolean
   pipMinimal?: boolean
@@ -513,6 +514,7 @@ const SceneOverlayManagerPanel = defineAsyncComponent(() => import('../overlays/
 const TheaterSequencePanel = defineAsyncComponent(() => import('../sequences/TheaterSequencePanel.vue'))
 const TheaterAssetManager = defineAsyncComponent(() => import('../effects/TheaterAssetManager.vue'))
 const TheaterFloatingManagerPanel = defineAsyncComponent(() => import('./TheaterFloatingManagerPanel.vue'))
+const TheaterReplayRecorderToggle = defineAsyncComponent(() => import('../replay/TheaterReplayRecorderToggle.vue'))
 const effectPlaybacks = ref<TheaterEffectPlayback[]>([])
 const audioStudio = useAudioStudioStore()
 const theaterAudioAssets = ref<AudioAsset[]>([])
@@ -9920,6 +9922,11 @@ onBeforeUnmount(() => {
         </button>
       </n-dropdown>
       <div v-else class="theater-stage-title" :title="store.activeScene.value.name">{{ store.activeScene.value.name }}</div>
+      <TheaterReplayRecorderToggle
+        v-if="canManagePackages && props.worldId && props.channelId"
+        :world-id="props.worldId"
+        :channel-id="props.channelId"
+      />
       <Teleport
         :to="stageAppRef || '.theater-stage-app'"
         :disabled="!stageAppRef || (!props.pipMinimal && theaterToolbarLayout === 'horizontal')"
@@ -10339,6 +10346,7 @@ onBeforeUnmount(() => {
               :world-id="worldId"
               :channel-id="channelId"
               :character-snapshot="characterSnapshot"
+              :replay-mode="props.replayMode"
               :style="{ zIndex: target === 'background' ? 5 : TOP_VISUAL_LAYER_Z + 1 }"
             />
           </template>
@@ -10360,6 +10368,7 @@ onBeforeUnmount(() => {
             :stacking-order="rootStackingOrder"
             :visual-transforms="domVisualPreview.transforms"
             :character-snapshot="characterSnapshot"
+            :replay-mode="props.replayMode"
             @embed-event-published="triggerEmbedEventActions"
           />
           <div
