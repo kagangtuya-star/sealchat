@@ -43,7 +43,7 @@ func initWorldTheaterServiceTest(t *testing.T) (string, string, string) {
 	}
 	if err := model.GetDB().Create(&model.ChannelModel{
 		StringPKBaseModel: model.StringPKBaseModel{ID: channelID},
-		WorldID:           worldID, Name: "Stage", Status: model.ChannelStatusActive,
+		WorldID:           worldID, Name: "Stage", PermType: "public", Status: model.ChannelStatusActive,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}

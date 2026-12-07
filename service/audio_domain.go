@@ -1179,9 +1179,12 @@ func decodeAudioImportResultItems(raw string) ([]AudioImportResultItem, error) {
 	return items, nil
 }
 
-func normalizeTrackStates(items []AudioTrackState) []AudioTrackState {
+func normalizeTrackStates(items []AudioTrackState, defaultRate float64) []AudioTrackState {
 	if items == nil {
 		return nil
+	}
+	if defaultRate <= 0 {
+		defaultRate = 1
 	}
 	result := make([]AudioTrackState, 0, len(items))
 	for _, item := range items {
@@ -1200,7 +1203,7 @@ func normalizeTrackStates(items []AudioTrackState) []AudioTrackState {
 			PlaylistIndex:    item.PlaylistIndex,
 		}
 		if t.PlaybackRate <= 0 {
-			t.PlaybackRate = 1
+			t.PlaybackRate = defaultRate
 		}
 		if t.Position < 0 {
 			t.Position = 0
@@ -1363,7 +1366,7 @@ func modelToRuntimeState(state *model.AudioPlaybackState, scopeType, scopeID str
 	return &audioPlaybackRuntimeState{
 		ChannelID:            state.ChannelID,
 		SceneID:              cloneStringPtr(state.SceneID),
-		Tracks:               normalizeTrackStates([]AudioTrackState(state.Tracks)),
+		Tracks:               normalizeTrackStates([]AudioTrackState(state.Tracks), state.PlaybackRate),
 		IsPlaying:            state.IsPlaying,
 		BasePositionSec:      state.Position,
 		CapturedAtMs:         capturedAtMs,
@@ -1498,7 +1501,7 @@ func persistPlaybackState(input AudioPlaybackUpdateInput, snapshot *AudioPlaybac
 		return err
 	}
 	state.SceneID = cloneStringPtr(snapshot.SceneID)
-	state.Tracks = model.JSONList[AudioTrackState](normalizeTrackStates(snapshot.Tracks))
+	state.Tracks = model.JSONList[AudioTrackState](normalizeTrackStates(snapshot.Tracks, snapshot.PlaybackRate))
 	state.IsPlaying = snapshot.IsPlaying
 	state.Position = snapshot.BasePositionSec
 	state.LoopEnabled = snapshot.LoopEnabled
@@ -1682,7 +1685,7 @@ func AudioUpsertPlaybackState(input AudioPlaybackUpdateInput) (*AudioPlaybackSta
 	}
 	runtime.ChannelID = input.ChannelID
 	runtime.SceneID = cloneStringPtr(input.SceneID)
-	runtime.Tracks = normalizeTrackStates(input.Tracks)
+	runtime.Tracks = normalizeTrackStates(input.Tracks, input.PlaybackRate)
 	runtime.IsPlaying = input.IsPlaying
 	runtime.BasePositionSec = input.Position
 	runtime.CapturedAtMs = capturedAtMs
@@ -1726,6 +1729,10 @@ func AudioUpsertPlaybackState(input AudioPlaybackUpdateInput) (*AudioPlaybackSta
 	runtime.UpdatedBy = input.ActorID
 	runtime.UpdatedAt = now
 	snapshot := runtimeToSnapshot(runtime, now)
+	// The journal advances from capturedAtMs; keep the unprojected positions at that instant.
+	recorded := *snapshot
+	recorded.Tracks = runtime.Tracks
+	recorded.Position = runtime.BasePositionSec
 	audioPlaybackRuntimeStore.Unlock()
 	if input.Persist {
 		if persistErr := persistPlaybackState(input, snapshot); persistErr != nil {
@@ -1740,7 +1747,7 @@ func AudioUpsertPlaybackState(input AudioPlaybackUpdateInput) (*AudioPlaybackSta
 	if worldStoppedSnapshot != nil {
 		RecordTheaterReplayAudio(worldStoppedSnapshot)
 	}
-	RecordTheaterReplayAudio(snapshot)
+	RecordTheaterReplayAudio(&recorded)
 	return snapshot, nil
 }
 

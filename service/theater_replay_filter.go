@@ -27,7 +27,10 @@ func newTheaterReplayEventFilter() *theaterReplayEventFilter {
 }
 
 func normalizeReplayAudio(payload theaterReplayAudioPayload) theaterReplayAudioPayload {
-	tracks := normalizeTrackStates(payload.Tracks)
+	if payload.PlaybackRate <= 0 {
+		payload.PlaybackRate = 1
+	}
+	tracks := normalizeTrackStates(payload.Tracks, payload.PlaybackRate)
 	payload.Tracks = make([]model.AudioTrackState, 0, len(tracks))
 	for _, track := range tracks {
 		if track.AssetID != nil {
@@ -35,9 +38,6 @@ func normalizeReplayAudio(payload theaterReplayAudioPayload) theaterReplayAudioP
 		}
 	}
 	sort.SliceStable(payload.Tracks, func(i, j int) bool { return payload.Tracks[i].Type < payload.Tracks[j].Type })
-	if payload.PlaybackRate <= 0 {
-		payload.PlaybackRate = 1
-	}
 	return payload
 }
 

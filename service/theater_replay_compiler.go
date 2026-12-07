@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -72,13 +73,42 @@ type TheaterReplayBeatEvent struct {
 	Payload  json.RawMessage `json:"payload"`
 }
 
+type TheaterReplayAudioTrack struct {
+	Type             string   `json:"type"`
+	AssetID          *string  `json:"assetId"`
+	Volume           float64  `json:"volume"`
+	Muted            bool     `json:"muted"`
+	Solo             bool     `json:"solo"`
+	FadeIn           int      `json:"fadeIn"`
+	FadeOut          int      `json:"fadeOut"`
+	IsPlaying        bool     `json:"isPlaying"`
+	Position         float64  `json:"position"`
+	LoopEnabled      bool     `json:"loopEnabled"`
+	PlaybackRate     float64  `json:"playbackRate"`
+	Ended            bool     `json:"ended,omitempty"`
+	PlaylistFolderID *string  `json:"playlistFolderId,omitempty"`
+	PlaylistMode     *string  `json:"playlistMode,omitempty"`
+	PlaylistAssetIDs []string `json:"playlistAssetIds,omitempty"`
+	PlaylistIndex    int      `json:"playlistIndex"`
+}
+
+type TheaterReplayAudioState struct {
+	ScopeType    string                    `json:"scopeType,omitempty"`
+	ScopeID      string                    `json:"scopeId,omitempty"`
+	Tracks       []TheaterReplayAudioTrack `json:"tracks"`
+	PositionSec  float64                   `json:"positionSec"`
+	IsPlaying    bool                      `json:"isPlaying"`
+	LoopEnabled  bool                      `json:"loopEnabled"`
+	PlaybackRate float64                   `json:"playbackRate"`
+}
+
 type TheaterReplayBeat struct {
 	Kind    string                   `json:"kind"` // "message" | "stage"
 	Index   int                      `json:"index"`
 	Prelude []TheaterReplayBeatEvent `json:"prelude,omitempty"`
 	Events  []TheaterReplayBeatEvent `json:"events,omitempty"`
 	Message *protocol.Message        `json:"message,omitempty"`
-	Audio   any                      `json:"audio"`
+	Audio   *TheaterReplayAudioState `json:"audio"`
 }
 
 type TheaterReplayPageResponse struct {
@@ -89,7 +119,7 @@ type TheaterReplayPageResponse struct {
 	TotalBeats     int                        `json:"totalBeats"`
 	PageStartIndex int                        `json:"pageStartIndex"`
 	PageStartState map[string]json.RawMessage `json:"pageStartState"`
-	PageStartAudio any                        `json:"pageStartAudio"`
+	PageStartAudio *TheaterReplayAudioState   `json:"pageStartAudio"`
 	Beats          []TheaterReplayBeat        `json:"beats"`
 }
 
@@ -149,11 +179,13 @@ type replayMessageSkeleton struct {
 }
 
 type replayCompiledBeatSkeleton struct {
-	Kind      string
-	Index     int
-	MessageID string
-	Prelude   []TheaterReplayBeatEvent
-	Events    []TheaterReplayBeatEvent
+	Kind       string
+	Index      int
+	MessageID  string
+	Prelude    []TheaterReplayBeatEvent
+	Events     []TheaterReplayBeatEvent
+	StartAudio *TheaterReplayAudioState
+	Audio      *TheaterReplayAudioState
 }
 
 type replayCompiledTake struct {
@@ -166,6 +198,7 @@ type replayCompiledTake struct {
 	StoppedAt    *time.Time
 	Version      string
 	BaseState    map[string]json.RawMessage
+	EndAudio     *TheaterReplayAudioState
 	Beats        []replayCompiledBeatSkeleton
 	Checkpoints  map[int]map[string]json.RawMessage
 	MsgBeatIndex map[string]int
@@ -179,6 +212,17 @@ type replayDecodedEvent struct {
 	DecodedPayload json.RawMessage
 	KeyframeMap    map[string]json.RawMessage
 	DiffPayload    *theaterReplayStageDiffPayload
+	AudioPayload   *theaterReplayAudioPayload
+}
+
+type replayAudioSource struct {
+	Payload theaterReplayAudioPayload
+	At      time.Time
+}
+
+type replayEventCluster struct {
+	FirstAt time.Time
+	Events  []TheaterReplayBeatEvent
 }
 
 type replayLRUCache struct {
@@ -347,30 +391,27 @@ func GetTheaterReplayOverview(actorID, worldID string) (*TheaterReplayArchiveOve
 		return nil, err
 	}
 
-	channelIDs := make([]string, 0)
-	seenChan := map[string]bool{}
+	candidateChannelIDs := make([]string, 0)
+	seenCand := map[string]bool{}
 	for _, t := range takes {
-		if !seenChan[t.ChannelID] {
-			seenChan[t.ChannelID] = true
-			channelIDs = append(channelIDs, t.ChannelID)
+		if !seenCand[t.ChannelID] {
+			seenCand[t.ChannelID] = true
+			candidateChannelIDs = append(candidateChannelIDs, t.ChannelID)
 		}
 	}
-	channelNames := map[string]string{}
-	if len(channelIDs) > 0 {
-		var channels []model.ChannelModel
-		if err := db.Select("id", "name").Where("id IN ?", channelIDs).Find(&channels).Error; err != nil {
-			return nil, err
-		}
-		for _, ch := range channels {
-			channelNames[ch.ID] = strings.TrimSpace(ch.Name)
-		}
+	channelNames, err := readableReplayChannelNames(db, actorID, candidateChannelIDs)
+	if err != nil {
+		return nil, err
 	}
 
-	groupOrder := make([]string, 0, len(channelIDs))
+	groupOrder := make([]string, 0, len(channelNames))
 	groupMap := map[string]*TheaterReplayChannelTakes{}
 	recSet := map[string]bool{}
 	for _, t := range takes {
-		name := channelNames[t.ChannelID]
+		name, readable := channelNames[t.ChannelID]
+		if !readable {
+			continue
+		}
 		if name == "" {
 			name = t.ChannelID
 		}
@@ -483,6 +524,9 @@ func GetTheaterReplayBeats(actorID, worldID, takeID, cursor string, limit int) (
 	}
 
 	db := model.GetDB()
+	if err := ensureTheaterReplayTakeReadable(db, actorID, worldID, takeID); err != nil {
+		return nil, err
+	}
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		compiled, err := compileTheaterReplayTake(db, worldID, takeID)
 		if err != nil {
@@ -504,6 +548,7 @@ func GetTheaterReplayBeats(actorID, worldID, takeID, cursor string, limit int) (
 		}
 
 		pageStartState := compiled.stateBeforeBeat(startIndex)
+		pageStartAudio := compiled.audioBeforeBeat(startIndex)
 		pageSkeletons := compiled.Beats[startIndex:endIndex]
 
 		msgIDs := make([]string, 0, len(pageSkeletons))
@@ -529,7 +574,7 @@ func GetTheaterReplayBeats(actorID, worldID, takeID, cursor string, limit int) (
 			beat := TheaterReplayBeat{
 				Kind:  b.Kind,
 				Index: b.Index,
-				Audio: nil,
+				Audio: b.Audio,
 			}
 			if b.Kind == "message" {
 				beat.Prelude = b.Prelude
@@ -560,7 +605,7 @@ func GetTheaterReplayBeats(actorID, worldID, takeID, cursor string, limit int) (
 			TotalBeats:     len(compiled.Beats),
 			PageStartIndex: startIndex,
 			PageStartState: pageStartState,
-			PageStartAudio: nil,
+			PageStartAudio: pageStartAudio,
 			Beats:          beats,
 		}, nil
 	}
@@ -579,7 +624,11 @@ func LocateTheaterReplayMessage(actorID, worldID, takeID, messageID string) (*Th
 	if messageID == "" {
 		return nil, ErrTheaterReplayNotFound
 	}
-	compiled, err := compileTheaterReplayTake(model.GetDB(), worldID, takeID)
+	db := model.GetDB()
+	if err := ensureTheaterReplayTakeReadable(db, actorID, worldID, takeID); err != nil {
+		return nil, err
+	}
+	compiled, err := compileTheaterReplayTake(db, worldID, takeID)
 	if err != nil {
 		return nil, err
 	}
@@ -871,6 +920,11 @@ func compileTheaterReplayTake(db *gorm.DB, worldID, takeID string) (*replayCompi
 	filter := newTheaterReplayEventFilter()
 	filteredState := cloneEntities(baseState)
 	for _, pe := range positioned {
+		if pe.event.Kind == model.TheaterReplayEventKindAudio {
+			if pe.event.AudioPayload == nil || !replayAudioEventCoversChannel(*pe.event.AudioPayload, take.WorldID, take.ChannelID) {
+				continue
+			}
+		}
 		if filter.keepEvent(&filteredState, pe.event) {
 			gaps[pe.gapIndex] = append(gaps[pe.gapIndex], pe.event)
 		}
@@ -878,6 +932,7 @@ func compileTheaterReplayTake(db *gorm.DB, worldID, takeID string) (*replayCompi
 
 	// 6. Cluster within each gap and build beats (Contract §5.2).
 	beats := make([]replayCompiledBeatSkeleton, 0, len(intervalMsgs)+len(placedEvents))
+	rawTimes := make([]time.Time, 0, len(intervalMsgs)+len(placedEvents))
 	msgBeatIndex := make(map[string]int, len(intervalMsgs))
 
 	for i, msg := range intervalMsgs {
@@ -888,10 +943,11 @@ func compileTheaterReplayTake(db *gorm.DB, worldID, takeID string) (*replayCompi
 				beats = append(beats, replayCompiledBeatSkeleton{
 					Kind:   "stage",
 					Index:  len(beats),
-					Events: cl,
+					Events: cl.Events,
 				})
+				rawTimes = append(rawTimes, cl.FirstAt.UTC())
 			}
-			prelude = clusters[len(clusters)-1]
+			prelude = clusters[len(clusters)-1].Events
 		}
 		beatIdx := len(beats)
 		msgBeatIndex[msg.ID] = beatIdx
@@ -901,37 +957,78 @@ func compileTheaterReplayTake(db *gorm.DB, worldID, takeID string) (*replayCompi
 			MessageID: msg.ID,
 			Prelude:   prelude,
 		})
+		rawTimes = append(rawTimes, msg.CreatedAt.UTC())
 	}
 	closingClusters := clusterReplayGapEvents(gaps[len(intervalMsgs)])
 	for _, cl := range closingClusters {
 		beats = append(beats, replayCompiledBeatSkeleton{
 			Kind:   "stage",
 			Index:  len(beats),
-			Events: cl,
+			Events: cl.Events,
 		})
+		rawTimes = append(rawTimes, cl.FirstAt.UTC())
 	}
 
-	// 7. Fold state along final beat order & record checkpoints every 100 beats (Contract §5.3 & §5.5).
+	// 7. Fold stage & audio state along final beat order & record checkpoints every 100 beats (Contract §5.3, §5.4 & §5.5).
 	checkpoints := map[int]map[string]json.RawMessage{}
 	decodedByID := make(map[int64]replayDecodedEvent, len(placedEvents))
+	audioAssetIDSet := map[string]struct{}{}
 	for _, ev := range placedEvents {
 		decodedByID[ev.ID] = ev
 	}
-	curState := cloneEntities(baseState)
-	for idx, beat := range beats {
-		if idx%theaterReplayCheckpointStride == 0 {
-			checkpoints[idx] = cloneEntities(curState)
-		}
+	for _, beat := range beats {
 		evList := beat.Prelude
 		if beat.Kind == "stage" {
 			evList = beat.Events
 		}
 		for _, ev := range evList {
-			applyDecodedEventToState(&curState, decodedByID[ev.ID])
+			decoded := decodedByID[ev.ID]
+			if decoded.Kind == model.TheaterReplayEventKindAudio && decoded.AudioPayload != nil {
+				for _, tr := range decoded.AudioPayload.Tracks {
+					if tr.AssetID != nil {
+						if id := strings.TrimSpace(*tr.AssetID); id != "" {
+							audioAssetIDSet[id] = struct{}{}
+						}
+					}
+				}
+			}
 		}
+	}
+	assetDurations, err := loadReplayAudioAssetDurations(db, audioAssetIDSet)
+	if err != nil {
+		return nil, err
+	}
+	refTimes := computeReplayBeatRefTimes(beats, rawTimes)
+
+	curState := cloneEntities(baseState)
+	var curAudio *replayAudioSource
+	for idx := range beats {
+		if idx%theaterReplayCheckpointStride == 0 {
+			checkpoints[idx] = cloneEntities(curState)
+		}
+		beats[idx].StartAudio = computeReplayAudioStateAt(curAudio, refTimes[idx], assetDurations)
+		evList := beats[idx].Prelude
+		if beats[idx].Kind == "stage" {
+			evList = beats[idx].Events
+		}
+		for _, ev := range evList {
+			decoded := decodedByID[ev.ID]
+			applyDecodedEventToState(&curState, decoded)
+			if decoded.Kind == model.TheaterReplayEventKindAudio && decoded.AudioPayload != nil {
+				curAudio = &replayAudioSource{
+					Payload: *decoded.AudioPayload,
+					At:      decoded.At,
+				}
+			}
+		}
+		beats[idx].Audio = computeReplayAudioStateAt(curAudio, refTimes[idx], assetDurations)
 	}
 	if len(beats)%theaterReplayCheckpointStride == 0 {
 		checkpoints[len(beats)] = cloneEntities(curState)
+	}
+	var endAudio *TheaterReplayAudioState
+	if len(beats) > 0 {
+		endAudio = beats[len(beats)-1].Audio
 	}
 
 	compiled := &replayCompiledTake{
@@ -944,12 +1041,23 @@ func compileTheaterReplayTake(db *gorm.DB, worldID, takeID string) (*replayCompi
 		StoppedAt:    take.StoppedAt,
 		Version:      version,
 		BaseState:    baseState,
+		EndAudio:     endAudio,
 		Beats:        beats,
 		Checkpoints:  checkpoints,
 		MsgBeatIndex: msgBeatIndex,
 	}
 	replayCompilerCache.put(cacheKey, take.WorldID, compiled)
 	return compiled, nil
+}
+
+func (c *replayCompiledTake) audioBeforeBeat(beatIndex int) *TheaterReplayAudioState {
+	if len(c.Beats) == 0 || beatIndex <= 0 {
+		return nil
+	}
+	if beatIndex >= len(c.Beats) {
+		return c.EndAudio
+	}
+	return c.Beats[beatIndex].StartAudio
 }
 
 func (c *replayCompiledTake) stateBeforeBeat(beatIndex int) map[string]json.RawMessage {
@@ -980,7 +1088,61 @@ func (c *replayCompiledTake) stateBeforeBeat(beatIndex int) map[string]json.RawM
 	return state
 }
 
-func clusterReplayGapEvents(events []replayDecodedEvent) [][]TheaterReplayBeatEvent {
+func readableReplayChannelNames(db *gorm.DB, actorID string, candidateIDs []string) (map[string]string, error) {
+	allowed := make(map[string]string, len(candidateIDs))
+	for start := 0; start < len(candidateIDs); start += 500 {
+		var channels []model.ChannelModel
+		if err := db.Select("id", "name", "discussion_parent_id").
+			Where("id IN ?", candidateIDs[start:min(start+500, len(candidateIDs))]).Find(&channels).Error; err != nil {
+			return nil, err
+		}
+		normal := make([]string, 0, len(channels))
+		names := make(map[string]string, len(channels))
+		for _, ch := range channels {
+			name := strings.TrimSpace(ch.Name)
+			if len(ch.ID) < 30 && strings.TrimSpace(ch.DiscussionParentID) != "" {
+				if ChannelDiscussionCanRead(actorID, ch.ID) {
+					allowed[ch.ID] = name
+				}
+				continue
+			}
+			normal = append(normal, ch.ID)
+			names[ch.ID] = name
+		}
+		if len(normal) == 0 {
+			continue
+		}
+		readable, err := readableChannelIDsByUserID(actorID, normal)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range readable {
+			allowed[id] = names[id]
+		}
+	}
+	return allowed, nil
+}
+
+func ensureTheaterReplayTakeReadable(db *gorm.DB, actorID, worldID, takeID string) error {
+	var take struct {
+		ChannelID string `gorm:"column:channel_id"`
+	}
+	if err := db.Model(&model.TheaterReplayTakeModel{}).
+		Select("channel_id").
+		Where("id = ? AND world_id = ?", takeID, worldID).
+		Take(&take).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrTheaterReplayNotFound
+		}
+		return err
+	}
+	if !CanReadChannelByUserId(actorID, take.ChannelID) {
+		return ErrWorldPermission
+	}
+	return nil
+}
+
+func clusterReplayGapEvents(events []replayDecodedEvent) []replayEventCluster {
 	if len(events) == 0 {
 		return nil
 	}
@@ -997,18 +1159,20 @@ func clusterReplayGapEvents(events []replayDecodedEvent) [][]TheaterReplayBeatEv
 	}
 	clusters = append(clusters, cur)
 
-	out := make([][]TheaterReplayBeatEvent, 0, len(clusters))
+	out := make([]replayEventCluster, 0, len(clusters))
 	for _, cl := range clusters {
 		baseAt := cl[0].At
 		items := make([]TheaterReplayBeatEvent, 0, len(cl))
+		var prevOff int64
 		for _, ev := range cl {
 			off := ev.At.Sub(baseAt).Milliseconds()
-			if off < 0 {
-				off = 0
+			if off < prevOff {
+				off = prevOff
 			}
 			if off > theaterReplayClusterMaxOffMs {
 				off = theaterReplayClusterMaxOffMs
 			}
+			prevOff = off
 			items = append(items, TheaterReplayBeatEvent{
 				ID:       ev.ID,
 				Kind:     ev.Kind,
@@ -1016,9 +1180,216 @@ func clusterReplayGapEvents(events []replayDecodedEvent) [][]TheaterReplayBeatEv
 				Payload:  ev.DecodedPayload,
 			})
 		}
-		out = append(out, items)
+		out = append(out, replayEventCluster{
+			FirstAt: baseAt,
+			Events:  items,
+		})
 	}
 	return out
+}
+
+func replayAudioEventCoversChannel(payload theaterReplayAudioPayload, worldID, channelID string) bool {
+	switch strings.TrimSpace(payload.ScopeType) {
+	case AudioPlaybackScopeWorld:
+		return strings.TrimSpace(payload.ScopeID) == strings.TrimSpace(worldID)
+	case AudioPlaybackScopeChannel:
+		targetChannel := strings.TrimSpace(channelID)
+		if scopeID := strings.TrimSpace(payload.ScopeID); scopeID != "" {
+			return scopeID == targetChannel
+		}
+		return strings.TrimSpace(payload.ChannelID) == targetChannel
+	default:
+		return false
+	}
+}
+
+func loadReplayAudioAssetDurations(db *gorm.DB, assetIDSet map[string]struct{}) (map[string]float64, error) {
+	durations := make(map[string]float64, len(assetIDSet))
+	if db == nil || len(assetIDSet) == 0 {
+		return durations, nil
+	}
+	ids := make([]string, 0, len(assetIDSet))
+	for id := range assetIDSet {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	const batchSize = 500
+	for start := 0; start < len(ids); start += batchSize {
+		end := start + batchSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		var rows []struct {
+			ID       string  `gorm:"column:id"`
+			Duration float64 `gorm:"column:duration"`
+		}
+		if err := db.Model(&model.AudioAsset{}).
+			Select("id, duration").
+			Where("id IN ?", ids[start:end]).
+			Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if row.Duration > 0 && !math.IsNaN(row.Duration) && !math.IsInf(row.Duration, 0) {
+				durations[row.ID] = row.Duration
+			}
+		}
+	}
+	return durations, nil
+}
+
+func computeReplayBeatRefTimes(beats []replayCompiledBeatSkeleton, rawTimes []time.Time) []time.Time {
+	n := len(beats)
+	if n == 0 {
+		return nil
+	}
+	refs := make([]time.Time, n)
+	for i := 0; i < n; i++ {
+		if beats[i].Kind == "stage" {
+			refs[i] = rawTimes[i]
+			continue
+		}
+		t := rawTimes[i]
+		hasLo := i > 0
+		var lo time.Time
+		if hasLo {
+			lo = refs[i-1]
+			if t.Before(lo) {
+				t = lo
+			}
+		}
+		if i+1 < n {
+			hi := rawTimes[i+1]
+			if (!hasLo || !hi.Before(lo)) && t.After(hi) {
+				t = hi
+			}
+		}
+		refs[i] = t
+	}
+	return refs
+}
+
+func computeReplayAudioStateAt(src *replayAudioSource, tRef time.Time, durations map[string]float64) *TheaterReplayAudioState {
+	if src == nil {
+		return nil
+	}
+	payload := normalizeReplayAudio(src.Payload)
+	capturedAtMs := payload.CapturedAtMs
+	if capturedAtMs <= 0 && !src.At.IsZero() {
+		capturedAtMs = src.At.UTC().UnixMilli()
+	}
+	elapsedSec := 0.0
+	tRefMs := tRef.UTC().UnixMilli()
+	if capturedAtMs > 0 && tRefMs > capturedAtMs {
+		elapsedSec = float64(tRefMs-capturedAtMs) / 1000.0
+	}
+
+	anyTrackPos := false
+	for _, tr := range payload.Tracks {
+		if tr.Position > 0 {
+			anyTrackPos = true
+			break
+		}
+	}
+
+	tracks := make([]TheaterReplayAudioTrack, 0, len(payload.Tracks))
+	anyPlaying := false
+	positionSec := 0.0
+	pickedPrimaryPos := false
+
+	for _, tr := range payload.Tracks {
+		if tr.AssetID == nil {
+			continue
+		}
+		assetID := strings.TrimSpace(*tr.AssetID)
+		if assetID == "" {
+			continue
+		}
+		basePos := tr.Position
+		if basePos == 0 && !anyTrackPos && payload.BasePositionSec > 0 {
+			basePos = payload.BasePositionSec
+		}
+		if basePos < 0 || math.IsNaN(basePos) || math.IsInf(basePos, 0) {
+			basePos = 0
+		}
+
+		rate := tr.PlaybackRate
+		if rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
+			rate = payload.PlaybackRate
+		}
+		if rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
+			rate = 1
+		}
+
+		loopEnabled := tr.LoopEnabled || payload.LoopEnabled
+		if tr.PlaylistMode != nil && strings.TrimSpace(*tr.PlaylistMode) != "" && len(tr.PlaylistAssetIDs) > 0 {
+			loopEnabled = strings.TrimSpace(*tr.PlaylistMode) == "single"
+		}
+
+		isPlaying := payload.IsPlaying && tr.IsPlaying
+		pos := basePos
+		if isPlaying && !tr.Muted && elapsedSec > 0 {
+			pos += elapsedSec * rate
+		}
+
+		ended := false
+		if duration := durations[assetID]; duration > 0 {
+			if loopEnabled {
+				pos = math.Mod(pos, duration)
+				if pos < 0 {
+					pos = 0
+				}
+			} else if pos >= duration {
+				pos = duration
+				ended = true
+				isPlaying = false
+			}
+		}
+		if pos == 0 {
+			pos = 0
+		}
+
+		idCopy := assetID
+		outTrack := TheaterReplayAudioTrack{
+			Type:             tr.Type,
+			AssetID:          &idCopy,
+			Volume:           tr.Volume,
+			Muted:            tr.Muted,
+			Solo:             tr.Solo,
+			FadeIn:           tr.FadeIn,
+			FadeOut:          tr.FadeOut,
+			IsPlaying:        isPlaying,
+			Position:         pos,
+			LoopEnabled:      loopEnabled,
+			PlaybackRate:     rate,
+			Ended:            ended,
+			PlaylistFolderID: cloneStringPtr(tr.PlaylistFolderID),
+			PlaylistMode:     cloneStringPtr(tr.PlaylistMode),
+			PlaylistAssetIDs: append([]string(nil), tr.PlaylistAssetIDs...),
+			PlaylistIndex:    tr.PlaylistIndex,
+		}
+		tracks = append(tracks, outTrack)
+		if isPlaying && !tr.Muted && !ended {
+			anyPlaying = true
+			if !pickedPrimaryPos {
+				positionSec = pos
+				pickedPrimaryPos = true
+			}
+		}
+	}
+	if !pickedPrimaryPos && len(tracks) > 0 {
+		positionSec = tracks[0].Position
+	}
+
+	return &TheaterReplayAudioState{
+		ScopeType:    payload.ScopeType,
+		ScopeID:      payload.ScopeID,
+		Tracks:       tracks,
+		PositionSec:  positionSec,
+		IsPlaying:    anyPlaying,
+		LoopEnabled:  payload.LoopEnabled,
+		PlaybackRate: payload.PlaybackRate,
+	}
 }
 
 func decodeReplayEventForCompiler(ev model.TheaterReplayEventModel, anchorMsgID string) (replayDecodedEvent, error) {
@@ -1053,6 +1424,13 @@ func decodeReplayEventForCompiler(ev model.TheaterReplayEventModel, anchorMsgID 
 		}
 		out.DecodedPayload = raw
 		out.DiffPayload = &diff
+	case model.TheaterReplayEventKindAudio:
+		var audioPayload theaterReplayAudioPayload
+		if err := json.Unmarshal(ev.Payload, &audioPayload); err != nil {
+			return out, err
+		}
+		out.DecodedPayload = json.RawMessage(ev.Payload)
+		out.AudioPayload = &audioPayload
 	default:
 		out.DecodedPayload = json.RawMessage(ev.Payload)
 	}
@@ -1161,7 +1539,7 @@ func resolveReplayEndBound(db *gorm.DB, take model.TheaterReplayTakeModel) (stri
 
 func computeEmptyReplayVersion(take model.TheaterReplayTakeModel) string {
 	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "empty-v3|%s|%s|%d", take.ID, take.Status, take.BaseEventID)
+	_, _ = fmt.Fprintf(h, "empty-v5|%s|%s|%d", take.ID, take.Status, take.BaseEventID)
 	return hex.EncodeToString(h.Sum(nil))[:24]
 }
 
@@ -1175,7 +1553,7 @@ func computeReplayCompileVersion(
 	anchorKeys map[string]replaySortKey,
 ) string {
 	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "v3|%s|%s|%s|%s|%d|%d|",
+	_, _ = fmt.Fprintf(h, "v5|%s|%s|%s|%s|%d|%d|",
 		take.ID, take.Status, take.StartAfterMsgID, take.EndMsgID, take.BaseEventID, maxEventID)
 	_, _ = fmt.Fprintf(h, "s:%s:%s:%d:%s|",
 		startMode, strconv.FormatFloat(startKey.Order, 'g', 17, 64), startKey.CreatedAt.UTC().UnixNano(), startKey.ID)

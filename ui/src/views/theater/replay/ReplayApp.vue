@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NButton, NEmpty, NResult, NSpin } from 'naive-ui'
 import StageApp from '../stage/StageApp.vue'
@@ -14,13 +14,19 @@ import {
 } from '../dialogue/theater-dialogue-controller'
 import type { ChatCharactersSnapshotPayload } from '../bridge/theater-bridge-protocol'
 import { speechAPI } from '@/features/tts/api'
+import { useAudioStudioStore } from '@/stores/audioStudio'
 import {
   ReplayEngine,
   type ReplayArchiveOverview,
+  type ReplayBeatEvent,
   type ReplayEngineState,
   type ReplayMessageData,
 } from './replay-engine'
 import { createPrivateReplayDataSource, getTheaterReplayOverview } from './replay-api'
+import {
+  createAudioStudioReplayResolver,
+  ReplayAudioPlayer,
+} from './replay-audio-player'
 import {
   matchReplayKeywordEffects,
   replayMessageToDialogueMessage,
@@ -39,6 +45,10 @@ const stageAppRef = ref<InstanceType<typeof StageApp> | null>(null)
 const stageStore = createTheaterStageStore()
 const dialogueRuntime = new TheaterDialogueRuntime()
 const dialogueMessageSource = theaterDialogueMessageSource(dialogueRuntime, { includeCurrent: true })
+const audioStudio = useAudioStudioStore()
+const audioPlayer = new ReplayAudioPlayer({
+  resolver: createAudioStudioReplayResolver(audioStudio, () => worldId.value),
+})
 
 const overview = ref<ReplayArchiveOverview | null>(null)
 const overviewLoading = ref(false)
@@ -48,10 +58,15 @@ const uiHidden = ref(false)
 const backlogOpen = ref(false)
 const pickerOpen = ref(false)
 const ttsMuted = ref(false)
+const audioMuted = ref(false)
+const audioPaused = ref(false)
+const audioVolume = ref(1)
 
 const engineState = ref<ReplayEngineState | null>(null)
 let engine: ReplayEngine | null = null
 let unsubscribeEngine: (() => void) | null = null
+let unsubscribeFx: (() => void) | null = null
+let unsubscribeAudio: (() => void) | null = null
 let unsubscribeDialogueSource: (() => void) | null = null
 
 let ttsAudio: HTMLAudioElement | null = null
@@ -62,8 +77,11 @@ let ttsPending = false
 let lastAppliedSnapshotRef: unknown = null
 let lastRenderedMessageId = ''
 let lastRenderedBeatIndex = -1
+let archiveLoadGen = 0
+let isUnmounted = false
 
 const activeChannelId = computed(() => engineState.value?.take?.channelId || '')
+const hasAudioTracks = computed(() => Boolean(engineState.value?.currentAudio?.tracks?.some((t) => !t.ended && t.assetId)))
 
 const characterSnapshot = computed<ChatCharactersSnapshotPayload>(() => ({
   revision: 0,
@@ -156,16 +174,34 @@ const playMessageTts = async (msg: ReplayMessageData | null, speed: number) => {
   }
 }
 
-const triggerKeywordEffects = (msg: ReplayMessageData, animate: boolean) => {
-  if (!animate || !engineState.value) return
+const triggerKeywordEffects = (msg: ReplayMessageData, animate: boolean, fastForward: boolean) => {
+  if (!animate || fastForward || !engineState.value) return
   const matches = matchReplayKeywordEffects(engineState.value.currentSnapshot, msg)
   for (const match of matches) {
     stageAppRef.value?.playEffect(match.effectId, `replay-kw:${msg.id}:${match.effectId}`)
   }
 }
 
+const triggerRecordedEffect = (ev: ReplayBeatEvent) => {
+  const state = engineState.value
+  if (!state || state.fastForward) return
+  const payload = ev.payload || {}
+  const effectId = typeof payload.effectId === 'string' ? payload.effectId.trim() : ''
+  if (!effectId) return
+  const sceneId = typeof payload.sceneId === 'string' ? payload.sceneId.trim() : ''
+  const activeSceneId = state.currentSnapshot.activeSceneId || ''
+  if (sceneId && activeSceneId && sceneId !== activeSceneId) return
+  const rawTriggerId = typeof payload.triggerId === 'string' ? payload.triggerId.trim() : ''
+  const triggerId = rawTriggerId || `replay-fx:${ev.id}`
+  stageAppRef.value?.playEffect(effectId, triggerId)
+}
+
 const syncEngineStateToViews = (state: ReplayEngineState) => {
   engineState.value = state
+
+  if (!state.animateTransition && state.currentBeatIndex !== lastRenderedBeatIndex) {
+    stageAppRef.value?.stopEffects(true)
+  }
 
   if (state.currentSnapshot !== lastAppliedSnapshotRef) {
     lastAppliedSnapshotRef = state.currentSnapshot
@@ -191,22 +227,33 @@ const syncEngineStateToViews = (state: ReplayEngineState) => {
     if (dialogueMsg) {
       dialogueRuntime.replaceCurrent(dialogueMsg, !state.animateTransition)
     } else dialogueRuntime.close()
-    triggerKeywordEffects(msg, state.animateTransition)
+    triggerKeywordEffects(msg, state.animateTransition, state.fastForward)
     void playMessageTts(msg, state.speed)
     syncMessagePlayback()
   }
 }
 
-const initEngineForWorld = (wid: string) => {
+const teardownEngine = () => {
   stopTts()
+  audioPlayer.stopAll()
+  stageAppRef.value?.stopEffects(true)
   unsubscribeEngine?.()
   unsubscribeEngine = null
+  unsubscribeFx?.()
+  unsubscribeFx = null
+  unsubscribeAudio?.()
+  unsubscribeAudio = null
   engine?.dispose()
   engine = null
+  engineState.value = null
   lastAppliedSnapshotRef = null
   lastRenderedMessageId = ''
   lastRenderedBeatIndex = -1
   dialogueRuntime.reset()
+}
+
+const initEngineForWorld = (wid: string) => {
+  teardownEngine()
 
   engine = new ReplayEngine({
     dataSource: createPrivateReplayDataSource(wid),
@@ -216,6 +263,12 @@ const initEngineForWorld = (wid: string) => {
   unsubscribeEngine = engine.subscribe((state) => {
     syncEngineStateToViews(state)
   })
+  unsubscribeFx = engine.onFx((ev) => {
+    triggerRecordedEffect(ev)
+  })
+  unsubscribeAudio = engine.onAudio((directive) => {
+    void audioPlayer.applyDirective(directive)
+  })
 }
 
 const unsubscribeDialoguePlayback = dialogueRuntime.subscribe(syncMessagePlayback)
@@ -223,6 +276,8 @@ const unsubscribeDialoguePlayback = dialogueRuntime.subscribe(syncMessagePlaybac
 const selectTake = async (takeId: string) => {
   if (!engine || !takeId) return
   stopTts()
+  audioPlayer.stopAll()
+  stageAppRef.value?.stopEffects(true)
   dialogueRuntime.reset()
   lastAppliedSnapshotRef = null
   lastRenderedMessageId = ''
@@ -231,8 +286,12 @@ const selectTake = async (takeId: string) => {
 }
 
 const loadWorldArchive = async () => {
+  const gen = ++archiveLoadGen
+  teardownEngine()
+  overview.value = null
   const wid = worldId.value
   if (!wid) {
+    overviewLoading.value = false
     overviewError.value = '缺少世界 ID'
     return
   }
@@ -240,16 +299,22 @@ const loadWorldArchive = async () => {
   overviewError.value = ''
   try {
     const data = await getTheaterReplayOverview(wid)
+    if (isUnmounted || gen !== archiveLoadGen) return
     overview.value = data
+    overviewLoading.value = false
     initEngineForWorld(wid)
 
     const targetTake = initialTakeId.value && data.takes.some((t) => t.id === initialTakeId.value)
       ? initialTakeId.value
       : data.takes[0]?.id || ''
     if (targetTake) {
+      // Wait for StageApp to mount before loading beat 0 so offset-0 FX and keyword effects are never dropped.
+      await nextTick()
+      if (isUnmounted || gen !== archiveLoadGen) return
       await selectTake(targetTake)
     }
   } catch (err: unknown) {
+    if (isUnmounted || gen !== archiveLoadGen) return
     const resp = (err as { response?: { status?: number; data?: { message?: string } } })?.response
     if (resp?.status === 403) {
       overviewError.value = '您不是该世界成员，无权查看小剧场回访。'
@@ -259,11 +324,14 @@ const loadWorldArchive = async () => {
       overviewError.value = resp?.data?.message || '加载回访档案失败'
     }
   } finally {
-    overviewLoading.value = false
+    if (!isUnmounted && gen === archiveLoadGen) {
+      overviewLoading.value = false
+    }
   }
 }
 
 const handleAdvance = () => {
+  audioPlayer.unlock()
   if (!engine || pickerOpen.value || backlogOpen.value) return
   const snap = dialogueRuntime.getSnapshot()
   if (snap.phase === 'typing' && snap.queue.current) {
@@ -274,11 +342,13 @@ const handleAdvance = () => {
 }
 
 const handlePrev = () => {
+  audioPlayer.unlock()
   if (!engine) return
   void engine.prev()
 }
 
 const handleJumpBeat = (beatIndex: number) => {
+  audioPlayer.unlock()
   if (!engine) return
   void engine.jumpToBeat(beatIndex)
 }
@@ -288,6 +358,7 @@ const handleLoadMoreBeats = () => {
 }
 
 const handleToggleAutoplay = () => {
+  audioPlayer.unlock()
   if (!engine || !engineState.value) return
   if (engineState.value.fastForward) {
     engine.setFastForward(false)
@@ -298,6 +369,7 @@ const handleToggleAutoplay = () => {
 }
 
 const handleToggleFastForward = () => {
+  audioPlayer.unlock()
   if (!engine || !engineState.value) return
   engine.setFastForward(!engineState.value.fastForward)
 }
@@ -315,6 +387,27 @@ const handleToggleTtsMute = () => {
   if (ttsMuted.value) {
     stopTts()
   }
+}
+
+const handleToggleAudioMute = () => {
+  audioMuted.value = !audioMuted.value
+  audioPlayer.setMuted(audioMuted.value)
+}
+
+const handleToggleAudioPause = () => {
+  audioPlayer.unlock()
+  audioPaused.value = !audioPaused.value
+  audioPlayer.setPaused(audioPaused.value)
+}
+
+const handleChangeAudioVolume = (volume: number) => {
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 1))
+  audioVolume.value = clamped
+  if (clamped > 0 && audioMuted.value) {
+    audioMuted.value = false
+    audioPlayer.setMuted(false)
+  }
+  audioPlayer.setMasterVolume(clamped)
 }
 
 const handleExit = () => {
@@ -358,6 +451,7 @@ watch([backlogOpen, pickerOpen], ([backlog, picker]) => {
 })
 
 onMounted(() => {
+  audioStudio.deactivatePlaybackRuntime()
   unsubscribeDialogueSource = dialogueMessageSource.subscribe(() => {
     // Keep presentation source subscription active for downstream consumers.
   })
@@ -365,12 +459,13 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  isUnmounted = true
+  archiveLoadGen++
   window.removeEventListener('keydown', handleKeydown)
-  stopTts()
+  teardownEngine()
+  audioPlayer.dispose()
   unsubscribeDialogueSource?.()
   unsubscribeDialoguePlayback()
-  unsubscribeEngine?.()
-  engine?.dispose()
   dialogueRuntime.dispose()
 })
 </script>
@@ -404,6 +499,8 @@ onBeforeUnmount(() => {
           :store="stageStore"
           :presentation-only="true"
           :replay-mode="true"
+          :replay-audio-muted="audioMuted"
+          :replay-audio-volume="audioVolume"
           :fit-to-viewport="true"
           :world-id="worldId"
           :channel-id="activeChannelId"
@@ -438,6 +535,10 @@ onBeforeUnmount(() => {
         :fast-forward="engineState?.fastForward ?? false"
         :speed="engineState?.speed ?? 1"
         :tts-muted="ttsMuted"
+        :audio-muted="audioMuted"
+        :audio-paused="audioPaused"
+        :audio-volume="audioVolume"
+        :has-audio="hasAudioTracks"
         :ui-hidden="uiHidden"
         :loading="engineState?.loading ?? false"
         @exit="handleExit"
@@ -447,6 +548,9 @@ onBeforeUnmount(() => {
         @toggle-fast-forward="handleToggleFastForward"
         @change-speed="handleChangeSpeed"
         @toggle-tts-mute="handleToggleTtsMute"
+        @toggle-audio-mute="handleToggleAudioMute"
+        @toggle-audio-pause="handleToggleAudioPause"
+        @change-audio-volume="handleChangeAudioVolume"
         @toggle-hide-ui="uiHidden = !uiHidden"
         @open-backlog="backlogOpen = true"
         @open-picker="pickerOpen = true"

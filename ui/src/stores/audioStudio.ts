@@ -426,7 +426,7 @@ function normalizeAudioAssets(assets: AudioAsset[]): AudioAsset[] {
   return assets.map((asset) => normalizeAudioAsset(asset));
 }
 
-function getHowlerAudioFormat(asset: AudioAsset): string | undefined {
+export function getHowlerAudioFormat(asset: AudioAsset): string | undefined {
   const metadata = asset as AudioAsset & { extension?: string; contentType?: string };
   const key = (asset.objectKey || '').split(/[?#]/, 1)[0];
   const extension = key.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase()

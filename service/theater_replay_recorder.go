@@ -212,6 +212,19 @@ func (m *theaterReplayRecorderManager) hasAnyActiveTakes() bool {
 	return len(m.activeTakes) > 0
 }
 
+func (m *theaterReplayRecorderManager) hasActiveTakesForWorld(worldID string) bool {
+	m.ensureLoaded()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return len(m.activeTakes[worldID]) > 0
+}
+
+func (m *theaterReplayRecorderManager) existingWorldRecorder(worldID string) *theaterReplayWorldRecorder {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.worlds[worldID]
+}
+
 func (m *theaterReplayRecorderManager) getActiveTakes(worldID string) []theaterReplayActiveTake {
 	m.ensureLoaded()
 	m.mu.RLock()
@@ -319,7 +332,10 @@ func StartTheaterReplayRecording(actorID, worldID, channelID string) (*model.The
 	}
 
 	// Flush any pending stage diff for already-recording takes in this world first.
-	_ = flushWorldStageLocked(db, worldID, w)
+	if err := flushWorldStageLocked(db, worldID, w); err != nil {
+		RecordTheaterMetric("theater_replay_record_error_total", map[string]string{"kind": "stage_diff"}, 1)
+		return nil, err
+	}
 
 	// Prepare start anchor & sanitized stage snapshot before opening the recorder write transaction.
 	startAfterMsgID, err := queryChannelLastMessageID(db, channelID)
@@ -431,7 +447,11 @@ func StopTheaterReplayRecording(actorID, worldID, channelID string) (*model.Thea
 	}
 
 	// Flush pending stage diff before marking stop boundary.
-	_ = flushWorldStageLocked(db, worldID, w)
+	if err := flushWorldStageLocked(db, worldID, w); err != nil {
+		log.Printf("[theater-replay] flush stage before stop failed: %v", err)
+		RecordTheaterMetric("theater_replay_record_error_total", map[string]string{"kind": "stage_diff"}, 1)
+		return nil, err
+	}
 
 	endMsgID, err := queryChannelLastMessageID(db, channelID)
 	if err != nil {
@@ -510,33 +530,18 @@ func DeleteTheaterReplayArchive(actorID, worldID string) error {
 	return nil
 }
 
-// NotifyTheaterReplayMutation is invoked after EnqueueTheaterMutation. Failures are isolated.
-func NotifyTheaterReplayMutation(mutationID string) {
-	mutationID = strings.TrimSpace(mutationID)
-	if mutationID == "" || !replayRecorder.hasAnyActiveTakes() {
+// NotifyTheaterReplayWorldStage schedules a debounced stage capture for a known world room.
+// Non-world rooms and worlds without active takes exit in-memory without querying DB or allocating state.
+func NotifyTheaterReplayWorldStage(worldID, channelID string) {
+	if strings.TrimSpace(channelID) != "" {
+		return
+	}
+	worldID = strings.TrimSpace(worldID)
+	if worldID == "" || !replayRecorder.hasActiveTakesForWorld(worldID) {
 		return
 	}
 	db := model.GetDB()
 	if db == nil {
-		return
-	}
-	var mutation model.TheaterMutationModel
-	if err := db.Select("world_id", "channel_id", "status").
-		Where("mutation_id = ? AND status = ?", mutationID, "applied").
-		Order("created_at DESC").
-		First(&mutation).Error; err != nil {
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			log.Printf("[theater-replay] lookup mutation %s failed: %v", mutationID, err)
-			RecordTheaterMetric("theater_replay_record_error_total", map[string]string{"kind": "mutation_lookup"}, 1)
-		}
-		return
-	}
-	// Only world-scoped theater room is recorded.
-	if strings.TrimSpace(mutation.ChannelID) != "" {
-		return
-	}
-	worldID := strings.TrimSpace(mutation.WorldID)
-	if worldID == "" {
 		return
 	}
 
@@ -588,6 +593,30 @@ func NotifyTheaterReplayMutation(mutationID string) {
 	})
 }
 
+// NotifyTheaterReplayMutation is kept as a fallback wrapper when only mutationID is known.
+func NotifyTheaterReplayMutation(mutationID string) {
+	mutationID = strings.TrimSpace(mutationID)
+	if mutationID == "" || !replayRecorder.hasAnyActiveTakes() {
+		return
+	}
+	db := model.GetDB()
+	if db == nil {
+		return
+	}
+	var mutation model.TheaterMutationModel
+	if err := db.Select("world_id", "channel_id", "status").
+		Where("mutation_id = ? AND status = ?", mutationID, "applied").
+		Order("created_at DESC").
+		First(&mutation).Error; err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			log.Printf("[theater-replay] lookup mutation %s failed: %v", mutationID, err)
+			RecordTheaterMetric("theater_replay_record_error_total", map[string]string{"kind": "mutation_lookup"}, 1)
+		}
+		return
+	}
+	NotifyTheaterReplayWorldStage(mutation.WorldID, mutation.ChannelID)
+}
+
 // FlushTheaterReplayWorldStage synchronously flushes any pending stage diff for a world.
 func FlushTheaterReplayWorldStage(worldID string) {
 	worldID = strings.TrimSpace(worldID)
@@ -598,7 +627,10 @@ func FlushTheaterReplayWorldStage(worldID string) {
 	if db == nil {
 		return
 	}
-	w := replayRecorder.worldRecorder(worldID)
+	w := replayRecorder.existingWorldRecorder(worldID)
+	if w == nil {
+		return
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := flushWorldStageLocked(db, worldID, w); err != nil {
@@ -615,16 +647,16 @@ func flushWorldStageLocked(db *gorm.DB, worldID string, w *theaterReplayWorldRec
 		w.timer.Stop()
 		w.timer = nil
 	}
+	clearPending := func() {
+		w.pending = false
+		w.pendingAnchors = nil
+		w.pendingAt = time.Time{}
+	}
 	anchors := w.pendingAnchors
 	at := w.pendingAt
-	w.pending = false
-	w.pendingAnchors = nil
-	w.pendingAt = time.Time{}
 
-	if len(anchors) == 0 {
-		return nil
-	}
-	if len(replayRecorder.getActiveTakes(worldID)) == 0 {
+	if len(anchors) == 0 || len(replayRecorder.getActiveTakes(worldID)) == 0 {
+		clearPending()
 		return nil
 	}
 	if at.IsZero() {
@@ -668,6 +700,7 @@ func flushWorldStageLocked(db *gorm.DB, worldID string, w *theaterReplayWorldRec
 			}
 		}
 		if len(upsert) == 0 && len(deleted) == 0 {
+			clearPending()
 			return nil
 		}
 		sort.Strings(deleted)
@@ -695,7 +728,7 @@ func flushWorldStageLocked(db *gorm.DB, worldID string, w *theaterReplayWorldRec
 		}
 	}
 
-	// Event row, resource refs, and holds commit atomically so lastHashes never advances if hold creation fails.
+	// Event row, resource refs, and holds commit atomically; keep pending anchors/state on failure so retries preserve ordering.
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		ev := &model.TheaterReplayEventModel{
 			WorldID: worldID,
@@ -711,6 +744,7 @@ func flushWorldStageLocked(db *gorm.DB, worldID string, w *theaterReplayWorldRec
 	}); err != nil {
 		return err
 	}
+	clearPending()
 	w.lastHashes = hashes
 	return nil
 }
@@ -802,6 +836,7 @@ func RecordTheaterReplayAudio(snapshot *AudioPlaybackStateSnapshot) {
 	if err := flushWorldStageLocked(db, worldID, w); err != nil {
 		log.Printf("[theater-replay] flush stage before audio failed: %v", err)
 		RecordTheaterMetric("theater_replay_record_error_total", map[string]string{"kind": "stage_diff"}, 1)
+		return
 	}
 	anchors, err := captureAnchorsForTakes(db, changedTakes)
 	if err != nil {
@@ -886,10 +921,12 @@ func RecordTheaterReplayFX(worldID, channelID string, fx *TheaterEffectActionRes
 		return
 	}
 
-	// Ordering guarantee: flush pending stage diff before writing fx event.
+	// Ordering guarantee: flush pending stage diff before writing fx event; skip FX if stage flush fails.
 	if err := flushWorldStageLocked(db, worldID, w); err != nil {
-		log.Printf("[theater-replay] flush stage before fx failed: %v", err)
+		log.Printf("[theater-replay] flush stage before fx failed (skipping dependent fx): %v", err)
 		RecordTheaterMetric("theater_replay_record_error_total", map[string]string{"kind": "stage_diff"}, 1)
+		RecordTheaterMetric("theater_replay_record_error_total", map[string]string{"kind": "fx_skipped_stage_flush"}, 1)
+		return
 	}
 
 	anchors, err := captureAnchorsForTakes(db, changedTakes)

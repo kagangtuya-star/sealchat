@@ -380,7 +380,7 @@ func applyTheaterMutation(ctx context.Context, actorID string, command TheaterMu
 		if outcomeErr != nil {
 			_ = PublishTheaterMutationNow(ctx, room.ID, command.MutationID)
 		} else {
-			EnqueueTheaterMutation(command.MutationID)
+			EnqueueTheaterMutationForRoom(room.WorldID, room.ChannelID, command.MutationID)
 		}
 	}
 	if outcomeErr != nil {

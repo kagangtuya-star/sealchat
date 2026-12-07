@@ -56,6 +56,7 @@ const objectStyle = (playback: TheaterEffectPlayback) => {
     transform: `rotate(${transform.rotation}deg) scale(${transform.scaleX}, ${transform.scaleY})`,
     zIndex: String(100 + Math.round(transform.z * 10 + transform.order)),
     '--effect-duration': `${playback.config.durationMs}ms`,
+    ...(playback.seed !== undefined ? { '--effect-seed': String(playback.seed) } : {}),
   }
 }
 
@@ -254,7 +255,7 @@ onBeforeUnmount(() => resizeObserver?.disconnect())
           <span v-else-if="editing && playback.effectId === selectedObject?.id">未设置媒体</span>
         </div>
         <div v-else-if="playback.config.kind === 'web'" class="theater-effect-web">
-          <TheaterEffectWebFrame v-if="playback.config.web?.html.trim()" :html="playback.config.web.html" />
+          <TheaterEffectWebFrame v-if="playback.config.web?.html.trim()" :html="playback.config.web.html" :seed="playback.seed" />
           <span v-else-if="editing && playback.effectId === selectedObject?.id">未设置网页代码</span>
         </div>
         <div

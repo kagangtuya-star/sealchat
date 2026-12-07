@@ -296,6 +296,8 @@ const props = defineProps<{
   hideBackground?: boolean
   presentationOnly?: boolean
   replayMode?: boolean
+  replayAudioMuted?: boolean
+  replayAudioVolume?: number
   fitToViewport?: boolean
   pipCompact?: boolean
   pipMinimal?: boolean
@@ -537,7 +539,9 @@ const theaterAudioSequences = new Map<string, number>()
 const theaterAudioMasterVolumeKey = 'sealchat:theater-audio-volume:v1'
 const previousHowlerVolumeValue = Howler.volume()
 const previousHowlerVolume = typeof previousHowlerVolumeValue === 'number' ? previousHowlerVolumeValue : 1
-Howler.volume(1)
+if (!props.replayMode) {
+  Howler.volume(1)
+}
 const readTheaterAudioMasterVolume = () => {
   try {
     const stored = window.localStorage.getItem(theaterAudioMasterVolumeKey)
@@ -1130,6 +1134,15 @@ const theaterAudioFormat = async (assetId: string) => {
   }
 }
 
+const effectiveTheaterAudioVolume = () => {
+  if (props.replayMode) {
+    if (props.replayAudioMuted) return 0
+    const raw = props.replayAudioVolume
+    return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 1
+  }
+  return theaterAudioMasterVolume.value
+}
+
 const playTheaterAudioAsset = async (assetId: string, volume: number, key: string) => {
   const unlock = unlockTheaterAudio()
   const sequence = (theaterAudioSequences.get(key) || 0) + 1
@@ -1146,7 +1159,7 @@ const playTheaterAudioAsset = async (assetId: string, volume: number, key: strin
       src: [src],
       format,
       preload: true,
-      volume: baseVolume * theaterAudioMasterVolume.value,
+      volume: baseVolume * effectiveTheaterAudioVolume(),
       onplay: () => {
         theaterAudioRetryIds.delete(key)
         if (theaterAudioError.value.startsWith('音频播放失败')) theaterAudioError.value = ''
@@ -1156,12 +1169,12 @@ const playTheaterAudioAsset = async (assetId: string, volume: number, key: strin
       },
       onloaderror: (_soundId, error) => {
         if (theaterAudioPlayers.get(key) !== player) return
-        theaterAudioError.value = `音频加载失败（${String(error)}）`
+        if (!props.replayMode) theaterAudioError.value = `音频加载失败（${String(error)}）`
         stopTheaterAudioPlayer(key)
       },
       onplayerror: (soundId, error) => {
         if (theaterAudioPlayers.get(key) !== player) return
-        theaterAudioError.value = `音频播放失败（${String(error)}），点击页面后将重试`
+        if (!props.replayMode) theaterAudioError.value = `音频播放失败（${String(error)}），点击页面后将重试`
         theaterAudioRetryIds.set(key, soundId)
       },
     })
@@ -1169,7 +1182,7 @@ const playTheaterAudioAsset = async (assetId: string, volume: number, key: strin
     theaterAudioBaseVolumes.set(key, baseVolume)
     player.play()
   } catch (error) {
-    theaterAudioError.value = theaterAudioErrorMessage(error, '音频播放失败')
+    if (!props.replayMode) theaterAudioError.value = theaterAudioErrorMessage(error, '音频播放失败')
   }
 }
 
@@ -1210,7 +1223,8 @@ const deleteTheaterAudioBatch = async (assets: AudioAsset[]) => {
 const effectMessageSource = theaterDialogueMessageSource(props.dialogueRuntime, { includeCurrent: true })
 const sequenceMessageSource = theaterDialogueMessageSource(props.dialogueRuntime)
 const effectRuntime = new TheaterEffectRuntime({
-  messageSource: effectMessageSource,
+  // ReplayApp owns both recorded FX and keyword-derived FX so jumps and fast-forward skip effects cleanly.
+  messageSource: props.replayMode ? undefined : effectMessageSource,
   getObjects: () => Object.values(props.store.activeObjects.value),
   onStart: (playback) => {
     if (playback.config.audio?.assetId) {
@@ -1257,7 +1271,7 @@ const emitSequenceTriggered = (sequenceId: string, triggerId: string) => {
   emit('sequenceTriggered', { sequenceId, triggerId, executionId: actionId() })
 }
 const sequenceRuntime = new TheaterSequenceRuntime({
-  messageSource: sequenceMessageSource,
+  messageSource: props.replayMode ? undefined : sequenceMessageSource,
   getSequences: () => activeTheaterSequences.value,
   onTrigger: emitSequenceTriggered,
 })
@@ -6373,6 +6387,12 @@ const settleSceneMedia = (key: string, url: string, reveal?: () => void, activat
 }
 
 const playEffect = (effectId: string, triggerId = '') => effectRuntime.play(effectId, triggerId)
+const stopEffects = (clearHistory = true) => {
+  effectRuntime.stopAll({ clearHistory })
+  Array.from(theaterAudioPlayers.keys())
+    .filter((key) => key.startsWith('effect:'))
+    .forEach(stopTheaterAudioPlayer)
+}
 
 // Development-only inspection of the main Stage; excludes the temporary morph Stage.
 const getMainStageLayerCount = () => stage?.getLayers().length ?? 0
@@ -6488,7 +6508,7 @@ const captureRenderer = async (command: TheaterRendererCommand, signal: AbortSig
   }
 }
 defineExpose({
-  preloadScenes, appendPointerTrace, playEffect, playSceneAudio, playVisibilityTransitions,
+  preloadScenes, appendPointerTrace, playEffect, stopEffects, playSceneAudio, playVisibilityTransitions,
   getRendererView, applyRendererView, captureRenderer, setRendererDisplayStream,
   ...(import.meta.env.DEV ? { getMainStageLayerCount } : {}),
 })
@@ -9755,6 +9775,13 @@ watch(() => [props.worldId, props.channelId], () => {
   if (quickToolPickerOpen.value) closeQuickToolPicker()
   if (canManageResources.value) void Promise.all([fetchTheaterAudioAssets(), fetchTheaterImageAssets()])
 })
+watch(() => [props.replayMode, props.replayAudioMuted, props.replayAudioVolume], () => {
+  if (!props.replayMode) return
+  const scale = effectiveTheaterAudioVolume()
+  theaterAudioPlayers.forEach((player, key) => {
+    player.volume((theaterAudioBaseVolumes.get(key) ?? 1) * scale)
+  })
+})
 watch(theaterAudioMasterVolume, (volume) => {
   const normalized = Math.max(0, Math.min(1, volume))
   try {
@@ -9808,7 +9835,9 @@ onBeforeUnmount(() => {
   scenePreloadPulseTimers.clear()
   if (theaterAudioRefreshTimer !== null) window.clearTimeout(theaterAudioRefreshTimer)
   Array.from(theaterAudioPlayers.keys()).forEach(stopTheaterAudioPlayer)
-  Howler.volume(previousHowlerVolume)
+  if (!props.replayMode) {
+    Howler.volume(previousHowlerVolume)
+  }
   resizeObserver?.disconnect()
   panelResizeObserver?.disconnect()
   window.removeEventListener('pointermove', movePanel)

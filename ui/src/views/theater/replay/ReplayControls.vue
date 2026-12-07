@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { NButton, NIcon, NSelect, NTooltip } from 'naive-ui'
+import { NButton, NIcon, NPopover, NSelect, NSlider, NTooltip } from 'naive-ui'
 import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
   Eye,
   EyeOff,
+  Headphones,
+  HeadphonesOff,
   History,
   List,
   PlayerPause,
@@ -24,6 +26,10 @@ const props = defineProps<{
   fastForward: boolean
   speed: number
   ttsMuted: boolean
+  audioMuted?: boolean
+  audioPaused?: boolean
+  audioVolume?: number
+  hasAudio?: boolean
   uiHidden: boolean
   loading: boolean
 }>()
@@ -36,6 +42,9 @@ const emit = defineEmits<{
   toggleFastForward: []
   changeSpeed: [speed: number]
   toggleTtsMute: []
+  toggleAudioMute: []
+  toggleAudioPause: []
+  changeAudioVolume: [volume: number]
   toggleHideUi: []
   openBacklog: []
   openPicker: []
@@ -52,6 +61,8 @@ const progressText = computed(() => {
   if (props.totalBeats <= 0) return '0 / 0 拍'
   return `第 ${Math.max(0, props.currentIndex + 1)} / ${props.totalBeats} 拍`
 })
+
+const audioVolumePercent = computed(() => Math.round(Math.max(0, Math.min(1, props.audioVolume ?? 1)) * 100))
 </script>
 
 <template>
@@ -143,6 +154,40 @@ const progressText = computed(() => {
         @update:value="(v: number) => emit('changeSpeed', v)"
       />
 
+      <n-popover trigger="hover" placement="bottom">
+        <template #trigger>
+          <n-button
+            quaternary
+            size="small"
+            :type="audioPaused ? 'warning' : 'default'"
+            @click="emit('toggleAudioMute')"
+          >
+            <template #icon><n-icon><component :is="audioMuted ? HeadphonesOff : Headphones" /></n-icon></template>
+          </n-button>
+        </template>
+        <div class="replay-audio-popover" @click.stop>
+          <div class="replay-audio-popover-row">
+            <span class="replay-audio-popover-label">音轨音量</span>
+            <span class="replay-audio-popover-val">{{ audioMuted ? '静音' : `${audioVolumePercent}%` }}</span>
+          </div>
+          <n-slider
+            :value="audioVolumePercent"
+            :min="0"
+            :max="100"
+            :step="5"
+            @update:value="(v: number) => emit('changeAudioVolume', v / 100)"
+          />
+          <div class="replay-audio-popover-actions">
+            <n-button size="tiny" secondary @click="emit('toggleAudioMute')">
+              {{ audioMuted ? '取消静音' : '静音' }}
+            </n-button>
+            <n-button size="tiny" secondary :disabled="!hasAudio" @click="emit('toggleAudioPause')">
+              {{ audioPaused ? '继续音轨' : '暂停音轨' }}
+            </n-button>
+          </div>
+        </div>
+      </n-popover>
+
       <n-tooltip trigger="hover">
         <template #trigger>
           <n-button quaternary size="small" @click="emit('toggleTtsMute')">
@@ -232,5 +277,31 @@ const progressText = computed(() => {
 
 .replay-controls-bar :deep(.n-button) {
   color: #f8fafc;
+}
+
+.replay-audio-popover {
+  width: 176px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.replay-audio-popover-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+}
+
+.replay-audio-popover-val {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.78;
+}
+
+.replay-audio-popover-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
 }
 </style>

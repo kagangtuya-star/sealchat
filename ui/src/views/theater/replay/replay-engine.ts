@@ -109,13 +109,55 @@ export interface ReplayMessageData {
   [key: string]: unknown
 }
 
+export interface ReplayAudioTrack {
+  type: 'music' | 'ambience' | 'sfx' | string
+  assetId: string | null
+  volume: number
+  muted: boolean
+  solo: boolean
+  fadeIn: number
+  fadeOut: number
+  isPlaying: boolean
+  position: number
+  loopEnabled: boolean
+  playbackRate: number
+  ended?: boolean
+  playlistFolderId?: string | null
+  playlistMode?: string | null
+  playlistAssetIds?: string[]
+  playlistIndex?: number
+}
+
+export interface ReplayAudioState {
+  scopeType?: string
+  scopeId?: string
+  tracks: ReplayAudioTrack[]
+  positionSec: number
+  isPlaying: boolean
+  loopEnabled: boolean
+  playbackRate: number
+}
+
+export interface ReplayAudioDirective {
+  mode: 'seek' | 'update'
+  state: ReplayAudioState | null
+  reason: 'enter' | 'jump' | 'event' | 'beat' | 'reset'
+}
+
+export interface ReplayFxPayload {
+  v?: number
+  effectId: string
+  sceneId?: string
+  triggerId: string
+}
+
 export interface ReplayBeat {
   kind: 'message' | 'stage'
   index: number
   prelude?: ReplayBeatEvent[]
   events?: ReplayBeatEvent[]
   message?: ReplayMessageData | null
-  audio?: unknown
+  audio?: ReplayAudioState | null
 }
 
 export interface ReplayPageResponse {
@@ -126,7 +168,7 @@ export interface ReplayPageResponse {
   totalBeats: number
   pageStartIndex: number
   pageStartState: ReplayEntityMap
-  pageStartAudio: unknown
+  pageStartAudio: ReplayAudioState | null
   beats: ReplayBeat[]
 }
 
@@ -178,6 +220,7 @@ export interface ReplayEngineState {
   currentBeatIndex: number
   currentBeat: ReplayBeat | null
   currentMessage: ReplayMessageData | null
+  currentAudio: ReplayAudioState | null
   currentEntities: ReplayEntityMap
   currentSnapshot: ReplayTheaterSnapshot
   animateTransition: boolean
@@ -203,6 +246,96 @@ const isRecord = (val: unknown): val is Record<string, unknown> => (
 const cloneEntityMap = (src: ReplayEntityMap | null | undefined): ReplayEntityMap => {
   if (!src) return {}
   return { ...src }
+}
+
+const finiteNumber = (val: unknown, fallback: number): number => (
+  typeof val === 'number' && Number.isFinite(val) ? val : fallback
+)
+
+export function normalizeReplayAudioState(raw: unknown): ReplayAudioState | null {
+  if (!isRecord(raw)) return null
+  const topRateRaw = finiteNumber(raw.playbackRate, 1)
+  const topRate = topRateRaw > 0 ? topRateRaw : 1
+  const topLoop = raw.loopEnabled === true
+  const topPlaying = raw.isPlaying !== false
+  const fallbackPos = Math.max(0, finiteNumber(raw.positionSec, finiteNumber(raw.basePositionSec, finiteNumber(raw.position, 0))))
+  const rawTracks = Array.isArray(raw.tracks) ? raw.tracks : []
+  const anyTrackPos = rawTracks.some((item) => isRecord(item) && finiteNumber(item.position, 0) > 0)
+
+  const tracks: ReplayAudioTrack[] = []
+  let anyPlaying = false
+  let primaryPos: number | null = null
+
+  for (const item of rawTracks) {
+    if (!isRecord(item)) continue
+    const assetId = typeof item.assetId === 'string' ? item.assetId.trim() : ''
+    if (!assetId) continue
+    const type = typeof item.type === 'string' && item.type.trim() ? item.type.trim() : 'music'
+    const trackRateRaw = finiteNumber(item.playbackRate, topRate)
+    const playbackRate = trackRateRaw > 0 ? trackRateRaw : topRate
+    const rawPos = finiteNumber(item.position, 0)
+    const position = Math.max(0, rawPos === 0 && !anyTrackPos && fallbackPos > 0 ? fallbackPos : rawPos)
+    const ended = item.ended === true
+    const muted = item.muted === true
+    const trackPlayingFlag = typeof item.isPlaying === 'boolean' ? item.isPlaying : topPlaying
+    const isPlaying = !ended && topPlaying && trackPlayingFlag
+    const playlistAssetIds = Array.isArray(item.playlistAssetIds)
+      ? item.playlistAssetIds.filter((id): id is string => typeof id === 'string' && id.trim() !== '')
+      : undefined
+    const playlistMode = typeof item.playlistMode === 'string' && item.playlistMode.trim() ? item.playlistMode.trim() : null
+    let loopEnabled = item.loopEnabled === true || topLoop
+    if (playlistMode && playlistAssetIds && playlistAssetIds.length > 0) {
+      loopEnabled = playlistMode === 'single'
+    }
+    const track: ReplayAudioTrack = {
+      type,
+      assetId,
+      volume: Math.max(0, Math.min(1, finiteNumber(item.volume, 0.8))),
+      muted,
+      solo: item.solo === true,
+      fadeIn: Math.max(0, Math.round(finiteNumber(item.fadeIn, 0))),
+      fadeOut: Math.max(0, Math.round(finiteNumber(item.fadeOut, 0))),
+      isPlaying,
+      position,
+      loopEnabled,
+      playbackRate,
+      ...(ended ? { ended: true } : {}),
+      ...(typeof item.playlistFolderId === 'string' ? { playlistFolderId: item.playlistFolderId } : {}),
+      ...(playlistMode ? { playlistMode } : {}),
+      ...(playlistAssetIds && playlistAssetIds.length > 0 ? { playlistAssetIds } : {}),
+      ...(typeof item.playlistIndex === 'number' ? { playlistIndex: item.playlistIndex } : {}),
+    }
+    tracks.push(track)
+    if (isPlaying && !muted && !ended) {
+      anyPlaying = true
+      if (primaryPos === null) primaryPos = position
+    }
+  }
+  tracks.sort((a, b) => a.type.localeCompare(b.type))
+  const positionSec = primaryPos !== null
+    ? primaryPos
+    : tracks.length > 0
+      ? tracks[0].position
+      : fallbackPos
+
+  return {
+    ...(typeof raw.scopeType === 'string' && raw.scopeType ? { scopeType: raw.scopeType } : {}),
+    ...(typeof raw.scopeId === 'string' && raw.scopeId ? { scopeId: raw.scopeId } : {}),
+    tracks,
+    positionSec,
+    isPlaying: anyPlaying,
+    loopEnabled: topLoop,
+    playbackRate: topRate,
+  }
+}
+
+export function replayAudioTrackSignature(state: ReplayAudioState | null | undefined): string {
+  if (!state || !Array.isArray(state.tracks) || state.tracks.length === 0) return ''
+  return state.tracks
+    .filter((t) => typeof t.assetId === 'string' && t.assetId.trim() !== '')
+    .map((t) => `${String(t.type || '').trim()}:${String(t.assetId || '').trim()}`)
+    .sort()
+    .join('|')
 }
 
 export function applyReplayEventToEntities(
@@ -439,6 +572,7 @@ export class ReplayEngine {
 
   private readonly listeners = new Set<(state: ReplayEngineState) => void>()
   private readonly fxListeners = new Set<(event: ReplayBeatEvent) => void>()
+  private readonly audioListeners = new Set<(directive: ReplayAudioDirective) => void>()
 
   private pages = new Map<number, ReplayPageResponse>()
   private beatToPageStart = new Map<number, number>()
@@ -451,8 +585,10 @@ export class ReplayEngine {
   private currentBeatIndex = -1
   private currentBeat: ReplayBeat | null = null
   private currentMessage: ReplayMessageData | null = null
+  private currentAudio: ReplayAudioState | null = null
   private currentEntities: ReplayEntityMap = {}
   private currentSnapshot: ReplayTheaterSnapshot = unflattenEntitiesToSnapshot({})
+  private stageDirty = false
   private animateTransition = false
   private preludePending = false
   private autoplay = false
@@ -466,6 +602,7 @@ export class ReplayEngine {
 
   private eventTimers: unknown[] = []
   private pendingRemainingEvents: ReplayBeatEvent[] = []
+  private pendingSkipInlineAudio = false
   private pendingDialogueAfterPrelude: ReplayMessageData | null = null
   private autoplayTimer: unknown | null = null
   private loadGeneration = 0
@@ -498,6 +635,13 @@ export class ReplayEngine {
     }
   }
 
+  onAudio(listener: (directive: ReplayAudioDirective) => void): () => void {
+    this.audioListeners.add(listener)
+    return () => {
+      this.audioListeners.delete(listener)
+    }
+  }
+
   getState(): ReplayEngineState {
     const loadedByIndex = new Map<number, ReplayBeat>()
     const sortedStarts = Array.from(this.pages.keys()).sort((a, b) => a - b)
@@ -514,6 +658,7 @@ export class ReplayEngine {
       currentBeatIndex: this.currentBeatIndex,
       currentBeat: this.currentBeat,
       currentMessage: this.currentMessage,
+      currentAudio: this.currentAudio,
       currentEntities: this.currentEntities,
       currentSnapshot: this.currentSnapshot,
       animateTransition: this.animateTransition,
@@ -564,6 +709,8 @@ export class ReplayEngine {
         this.currentEntities = cloneEntityMap(page.pageStartState)
         this.currentSnapshot = unflattenEntitiesToSnapshot(this.currentEntities)
         this.finished = true
+        const startAudio = normalizeReplayAudioState(page.pageStartAudio)
+        this.emitAudio('seek', startAudio, 'enter')
         this.emit()
         return
       }
@@ -572,7 +719,14 @@ export class ReplayEngine {
       if (clampedStart === 0) {
         this.currentEntities = cloneEntityMap(page.pageStartState)
         this.currentSnapshot = unflattenEntitiesToSnapshot(this.currentEntities)
-        this.enterBeatSequential(0)
+        this.stageDirty = true
+        const beat0 = page.beats.find((b) => b.index === 0)
+        const beat0Audio = normalizeReplayAudioState(beat0?.audio)
+        const startAudio = normalizeReplayAudioState(page.pageStartAudio)
+        if (beat0Audio === null && startAudio !== null) {
+          this.emitAudio('seek', startAudio, 'enter')
+        }
+        this.enterBeatSequential(0, true)
       } else {
         await this.jumpToBeat(clampedStart)
       }
@@ -664,11 +818,15 @@ export class ReplayEngine {
     this.messagePlaybackPending = this.waitForMessageCompletion && Boolean(this.currentMessage)
     this.currentEntities = entities
     this.currentSnapshot = unflattenEntitiesToSnapshot(entities)
+    this.stageDirty = false
     this.animateTransition = false
     this.preludePending = false
     this.pendingRemainingEvents = []
+    this.pendingSkipInlineAudio = false
     this.pendingDialogueAfterPrelude = null
     this.finished = clamped >= this.totalBeats - 1 && !this.messagePlaybackPending
+    const targetAudio = normalizeReplayAudioState(targetBeat.audio)
+    this.emitAudio('seek', targetAudio, 'jump')
     this.emit()
     this.scheduleAutoplayIfActive()
   }
@@ -754,6 +912,7 @@ export class ReplayEngine {
     this.clearAllTimers()
     this.listeners.clear()
     this.fxListeners.clear()
+    this.audioListeners.clear()
   }
 
   private resetInternalState(takeId: string): void {
@@ -767,11 +926,14 @@ export class ReplayEngine {
     this.currentBeatIndex = -1
     this.currentBeat = null
     this.currentMessage = null
+    this.currentAudio = null
     this.currentEntities = {}
     this.currentSnapshot = unflattenEntitiesToSnapshot({})
+    this.stageDirty = false
     this.animateTransition = false
     this.preludePending = false
     this.pendingRemainingEvents = []
+    this.pendingSkipInlineAudio = false
     this.pendingDialogueAfterPrelude = null
     this.error = null
     this.finished = false
@@ -885,6 +1047,7 @@ export class ReplayEngine {
           const anchorBeat = page.beats.find((b) => b.index === loc.beatIndex) ?? null
           this.currentBeat = anchorBeat
           this.currentMessage = anchorBeat?.kind === 'message' ? (anchorBeat.message ?? null) : null
+          this.currentAudio = normalizeReplayAudioState(anchorBeat?.audio ?? page.pageStartAudio)
 
           const nextTarget = advanceFromCurrent ? loc.beatIndex + 1 : Math.min(fallbackIndex, Math.max(0, this.totalBeats - 1))
           if (nextTarget >= this.totalBeats) {
@@ -946,7 +1109,7 @@ export class ReplayEngine {
     }
   }
 
-  private enterBeatSequential(beatIndex: number): void {
+  private enterBeatSequential(beatIndex: number, isInitialEnter = false): void {
     const pageStart = this.beatToPageStart.get(beatIndex)
     if (pageStart === undefined) return
     const page = this.pages.get(pageStart)
@@ -963,6 +1126,16 @@ export class ReplayEngine {
     this.finished = beatIndex >= this.totalBeats - 1 && !((beat.kind === 'message' ? beat.prelude : beat.events)?.length)
 
     const events = (beat.kind === 'message' ? beat.prelude : beat.events) || []
+    const hasInlineAudioEvent = events.some((ev) => ev.kind === 'audio')
+    const beatAudio = normalizeReplayAudioState(beat.audio)
+    let skipInlineAudio = false
+    if (isInitialEnter && beatAudio !== null) {
+      // Entering the initial beat uses server-positioned beat.audio so enter and jump stay identical.
+      this.emitAudio('seek', beatAudio, 'enter')
+      skipInlineAudio = true
+    } else if (!hasInlineAudioEvent) {
+      this.reconcileBeatAudioWithoutEvent(beat, isInitialEnter)
+    }
 
     if (beat.kind === 'message') {
       if (events.length === 0) {
@@ -984,7 +1157,7 @@ export class ReplayEngine {
         this.finished = this.currentBeatIndex >= this.totalBeats - 1 && !this.messagePlaybackPending
         this.emit()
         this.scheduleAutoplayIfActive()
-      })
+      }, skipInlineAudio)
       this.emit()
       return
     }
@@ -1002,55 +1175,75 @@ export class ReplayEngine {
       this.finished = this.currentBeatIndex >= this.totalBeats - 1
       this.emit()
       this.scheduleAutoplayIfActive()
-    })
+    }, skipInlineAudio)
     this.emit()
   }
 
-  private scheduleClusterEvents(events: readonly ReplayBeatEvent[], onDone: () => void): void {
-    const remaining = [...events]
-    this.pendingRemainingEvents = remaining
-
-    // Apply all offsetMs === 0 events immediately.
-    let i = 0
-    while (i < remaining.length && (remaining[i].offsetMs || 0) <= 0) {
-      this.applySingleEvent(remaining[i], true)
-      i++
-    }
-    this.pendingRemainingEvents = remaining.slice(i)
-    if (this.pendingRemainingEvents.length === 0) {
-      onDone()
+  private reconcileBeatAudioWithoutEvent(beat: ReplayBeat, isInitialEnter: boolean): void {
+    const nextAudio = normalizeReplayAudioState(beat.audio)
+    if (isInitialEnter) {
+      if (nextAudio !== null && replayAudioTrackSignature(nextAudio) !== replayAudioTrackSignature(this.currentAudio)) {
+        this.emitAudio('seek', nextAudio, 'enter')
+      } else if (nextAudio !== null && this.currentAudio === null) {
+        this.emitAudio('seek', nextAudio, 'enter')
+      }
       return
     }
-
-    const safeSpeed = this.fastForward ? Math.max(this.speed, 4) : (this.speed > 0 ? this.speed : 1)
-    let pendingCount = this.pendingRemainingEvents.length
-
-    for (const ev of this.pendingRemainingEvents) {
-      const delay = Math.max(0, Math.round((ev.offsetMs || 0) / safeSpeed))
-      const handle = this.scheduler.setTimeout(() => {
-        if (this.disposed) return
-        const idx = this.pendingRemainingEvents.indexOf(ev)
-        if (idx >= 0) {
-          this.pendingRemainingEvents.splice(idx, 1)
-        }
-        this.applySingleEvent(ev, true)
-        this.emit()
-        pendingCount--
-        if (pendingCount <= 0) {
-          this.clearEventTimers()
-          onDone()
-        }
-      }, delay)
-      this.eventTimers.push(handle)
+    const prevSig = replayAudioTrackSignature(this.currentAudio)
+    const nextSig = replayAudioTrackSignature(nextAudio)
+    if (prevSig !== nextSig) {
+      this.emitAudio('seek', nextAudio, 'beat')
     }
+  }
+
+  private scheduleClusterEvents(
+    events: readonly ReplayBeatEvent[],
+    onDone: () => void,
+    skipInlineAudio = false,
+  ): void {
+    this.pendingRemainingEvents = [...events]
+    this.pendingSkipInlineAudio = skipInlineAudio
+    const safeSpeed = this.fastForward ? Math.max(this.speed, 4) : (this.speed > 0 ? this.speed : 1)
+    let elapsedMs = 0
+
+    // Execute strictly in placement order via a single serial timer so out-of-order offsets never invert stage folding.
+    const drainDue = () => {
+      while (this.pendingRemainingEvents.length > 0) {
+        const next = this.pendingRemainingEvents[0]
+        const targetMs = Math.max(elapsedMs, Math.max(0, Math.round((next.offsetMs || 0) / safeSpeed)))
+        const delta = targetMs - elapsedMs
+        if (delta > 0) {
+          const handle = this.scheduler.setTimeout(() => {
+            if (this.disposed) return
+            this.eventTimers = []
+            elapsedMs = targetMs
+            drainDue()
+            if (this.pendingRemainingEvents.length > 0) {
+              this.emit()
+            }
+          }, delta)
+          this.eventTimers = [handle]
+          return
+        }
+        this.pendingRemainingEvents.shift()
+        this.applySingleEvent(next, !this.fastForward, skipInlineAudio)
+      }
+      this.pendingSkipInlineAudio = false
+      this.clearEventTimers()
+      onDone()
+    }
+
+    drainDue()
   }
 
   private completePendingBeatEvents(emitFx: boolean): void {
     this.clearEventTimers()
     const rest = this.pendingRemainingEvents
+    const skipAudio = this.pendingSkipInlineAudio
     this.pendingRemainingEvents = []
+    this.pendingSkipInlineAudio = false
     for (const ev of rest) {
-      this.applySingleEvent(ev, emitFx)
+      this.applySingleEvent(ev, emitFx && !this.fastForward, skipAudio)
     }
     if (this.preludePending) {
       this.preludePending = false
@@ -1061,15 +1254,43 @@ export class ReplayEngine {
     this.emit()
   }
 
-  private applySingleEvent(ev: ReplayBeatEvent, emitFx: boolean): void {
+  private applySingleEvent(ev: ReplayBeatEvent, emitFx: boolean, skipInlineAudio = false): void {
     if (ev.kind === 'keyframe' || ev.kind === 'stage_diff') {
       this.currentEntities = applyReplayEventToEntities(this.currentEntities, ev)
       this.currentSnapshot = unflattenEntitiesToSnapshot(this.currentEntities)
+      this.stageDirty = true
       this.animateTransition = true
-    } else if (ev.kind === 'fx' && emitFx) {
+    } else if (ev.kind === 'audio') {
+      if (skipInlineAudio) return
+      const nextAudio = normalizeReplayAudioState(ev.payload)
+      if (nextAudio !== null) {
+        const prevSig = replayAudioTrackSignature(this.currentAudio)
+        const nextSig = replayAudioTrackSignature(nextAudio)
+        if (prevSig !== nextSig) {
+          this.emitAudio('seek', nextAudio, 'event')
+        } else {
+          this.emitAudio('update', nextAudio, 'event')
+        }
+      }
+    } else if (ev.kind === 'fx' && emitFx && !this.fastForward) {
+      if (this.stageDirty) {
+        this.emit()
+      }
       for (const listener of this.fxListeners) {
         listener(ev)
       }
+    }
+  }
+
+  private emitAudio(
+    mode: ReplayAudioDirective['mode'],
+    state: ReplayAudioState | null,
+    reason: ReplayAudioDirective['reason'],
+  ): void {
+    this.currentAudio = state
+    const directive: ReplayAudioDirective = { mode, state, reason }
+    for (const listener of this.audioListeners) {
+      listener(directive)
     }
   }
 
@@ -1118,11 +1339,13 @@ export class ReplayEngine {
     this.clearEventTimers()
     this.clearAutoplayTimer()
     this.pendingRemainingEvents = []
+    this.pendingSkipInlineAudio = false
     this.pendingDialogueAfterPrelude = null
     this.preludePending = false
   }
 
   private emit(): void {
+    this.stageDirty = false
     const snap = this.getState()
     for (const listener of this.listeners) {
       listener(snap)

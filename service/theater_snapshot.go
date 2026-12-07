@@ -401,7 +401,7 @@ func replaceTheaterSnapshot(ctx context.Context, actorID string, command Theater
 		if outcomeErr != nil {
 			_ = PublishTheaterMutationNow(ctx, room.ID, command.MutationID)
 		} else {
-			EnqueueTheaterMutation(command.MutationID)
+			EnqueueTheaterMutationForRoom(room.WorldID, room.ChannelID, command.MutationID)
 		}
 	}
 	if outcomeErr != nil {

@@ -8,9 +8,10 @@ import { THEATER_EFFECT_WEB_SANDBOX, buildTheaterEffectWebSrcdoc } from './theat
 // with every timer or animation it started. No messaging channel is exposed.
 const props = defineProps<{
   html: string
+  seed?: number
 }>()
 
-const srcdoc = computed(() => buildTheaterEffectWebSrcdoc(props.html))
+const srcdoc = computed(() => buildTheaterEffectWebSrcdoc(props.html, undefined, props.seed))
 </script>
 
 <template>

@@ -69,6 +69,9 @@ export interface MatchedReplayKeywordEffect {
   sceneId: string
 }
 
+const normalizeKeywordText = (value: string) => value.normalize('NFKC').toLocaleLowerCase()
+const normalizeActorName = (value: string) => value.normalize('NFKC').trim()
+
 /**
  * Matches keyword-triggered effect objects in the current replay stage snapshot
  * against a newly displayed dialogue message.
@@ -77,10 +80,10 @@ export function matchReplayKeywordEffects(
   snapshot: ReplayTheaterSnapshot,
   msg: ReplayMessageData,
 ): MatchedReplayKeywordEffect[] {
-  const text = extractVisibleText(msg.content).toLowerCase()
+  const text = normalizeKeywordText(extractVisibleText(msg.content))
   if (!text) return []
 
-  const speakerName = replayMessageSpeakerName(msg).toLowerCase()
+  const speakerName = normalizeActorName(replayMessageSpeakerName(msg))
   const userId = (msg.user?.id || '').trim()
   const activeSceneId = snapshot.activeSceneId || ''
   const activeScene = activeSceneId ? snapshot.scenes[activeSceneId] : null
@@ -97,7 +100,7 @@ export function matchReplayKeywordEffects(
 
   const matched: MatchedReplayKeywordEffect[] = []
   for (const { sceneId, obj } of candidates) {
-    if (obj.kind !== 'effect' || obj.visible === false) continue
+    if ((obj.kind !== 'effect' && obj.type !== 'effect') || obj.visible === false) continue
     const content = obj.content as Record<string, unknown> | undefined
     const effect = content?.effect as Record<string, unknown> | undefined
     if (!effect) continue
@@ -106,10 +109,13 @@ export function matchReplayKeywordEffects(
 
     const targetUserId = typeof effect.targetUserId === 'string' ? effect.targetUserId.trim() : ''
     if (targetUserId && targetUserId !== userId) continue
-    const targetActorName = typeof effect.targetActorName === 'string' ? effect.targetActorName.trim().toLowerCase() : ''
-    if (targetActorName && targetActorName !== speakerName) continue
+    const rawTargetActor = typeof effect.targetActorName === 'string' ? effect.targetActorName.trim() : ''
+    if (rawTargetActor) {
+      const targetActorNames = rawTargetActor.split(';').map(normalizeActorName).filter(Boolean)
+      if (targetActorNames.length && !targetActorNames.includes(speakerName)) continue
+    }
 
-    const hit = keywords.some((kw) => typeof kw === 'string' && kw.trim() && text.includes(kw.trim().toLowerCase()))
+    const hit = keywords.some((kw) => typeof kw === 'string' && kw.trim() && text.includes(normalizeKeywordText(kw.trim())))
     if (hit && typeof obj.id === 'string' && obj.id) {
       matched.push({ effectId: obj.id, sceneId })
     }
