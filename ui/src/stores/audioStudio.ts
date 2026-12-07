@@ -57,6 +57,7 @@ export interface TrackRuntime extends AudioSceneTrack {
   solo: boolean;
   error?: string;
   pendingSeek?: number | null;
+  pausedPosition?: number | null;
   loadRequestId: number;
   playRequested: boolean;
   playPending: boolean;
@@ -282,6 +283,7 @@ function createEmptyTrack(type: AudioTrackType): TrackRuntime {
     muted: false,
     solo: false,
     pendingSeek: null,
+    pausedPosition: null,
     loadRequestId: 0,
     playRequested: false,
     playPending: false,
@@ -391,12 +393,77 @@ function shouldLoopTrack(track: TrackRuntime) {
   return track.loopEnabled ?? true;
 }
 
+interface TrackFade {
+  gain: number;
+  target: number;
+  timer: number | null;
+}
+
+// 独立的渐变系数允许同步、音量和静音更新而不重启渐变。
+const trackFades = new WeakMap<Howl, TrackFade>();
+
+function applyTrackGain(track: TrackRuntime) {
+  if (!track.howl) return;
+  const gain = trackFades.get(track.howl)?.gain ?? 1;
+  const volume = (track.muted ? 0 : track.volume) * gain;
+  if (track.soundId === null) track.howl.volume(volume);
+  else track.howl.volume(volume, track.soundId);
+}
+
+function cancelTrackFade(track: TrackRuntime) {
+  const howl = track.howl;
+  if (!howl) return;
+  const fade = trackFades.get(howl);
+  if (fade?.timer != null) window.clearInterval(fade.timer);
+  trackFades.delete(howl);
+}
+
+function fadeTrackGain(track: TrackRuntime, target: number, duration: number, complete?: () => void) {
+  const howl = track.howl;
+  if (!howl) return;
+  const previous = trackFades.get(howl);
+  if (previous?.timer != null && previous.target === target) return;
+  const from = previous?.gain ?? 1;
+  cancelTrackFade(track);
+  const fade: TrackFade = { gain: from, target, timer: null };
+  trackFades.set(howl, fade);
+  const milliseconds = Number.isFinite(duration) ? Math.max(0, Math.min(10000, duration)) : 0;
+  const startedAt = Date.now();
+  const update = () => {
+    // 已取消或已释放的旧任务不能改变新的播放状态。
+    if (track.howl !== howl || trackFades.get(howl) !== fade) return;
+    const elapsed = Math.max(0, Date.now() - startedAt);
+    const progress = milliseconds > 0 ? Math.min(1, elapsed / milliseconds) : 1;
+    fade.gain = from + (target - from) * progress;
+    applyTrackGain(track);
+    if (progress === 1) {
+      if (fade.timer !== null) window.clearInterval(fade.timer);
+      fade.timer = null;
+      complete?.();
+    }
+  };
+  if (milliseconds === 0 || from === target || track.muted || track.volume === 0 || typeof window === 'undefined') {
+    fade.gain = target;
+    applyTrackGain(track);
+    complete?.();
+  } else {
+    fade.timer = window.setInterval(update, 16);
+    update();
+  }
+}
+
+function trackPlaybackPosition(track: TrackRuntime): number {
+  return track.pausedPosition ?? (track.howl ? track.howl.seek() as number : 0);
+}
+
 function releaseTrackPlayer(track: TrackRuntime) {
+  cancelTrackFade(track);
   track.loadRequestId += 1;
   track.playRequested = false;
   track.playPending = false;
   track.autoplayBlocked = false;
   track.soundId = null;
+  track.pausedPosition = null;
   const howl = track.howl;
   track.howl = null;
   howl?.unload();
@@ -1433,7 +1500,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
               current.playlistIndex = incoming.playlistIndex ?? 0;
 
               // 应用音量、倍速、循环（使用轨道级设置）
-              current.howl.volume(current.muted ? 0 : current.volume);
+              this.applyEffectiveVolume(type);
               current.howl.rate(current.playbackRate);
               current.howl.loop(shouldLoopTrack(current));
 
@@ -1441,10 +1508,12 @@ export const useAudioStudioStore = defineStore('audioStudio', {
               const isCurrentlyPlaying = isTrackPlaybackActive(current);
               if (shouldPlay && !isCurrentlyPlaying) {
                 current.pendingSeek = targetPosition;
+                current.pausedPosition = null;
                 if (current.howl.state() === 'loaded') current.howl.seek(targetPosition);
                 this.startTrackPlayback(current);
               } else if (!shouldPlay) {
-                this.pauseTrack(type, { force: true });
+                current.pausedPosition = targetPosition;
+                this.pauseTrack(type, { force: true, immediate: !!incoming.muted });
               } else if (shouldPlay && isCurrentlyPlaying) {
                 // 已在播放，仅同步位置（如果差距较大）
                 if (current.howl.state() !== 'loaded') {
@@ -1597,7 +1666,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       return DEFAULT_TRACK_TYPES.map((type) => {
         const track = this.tracks[type] || createEmptyTrack(type);
         const trackIsPlaying = Boolean(track.assetId && !track.muted && isTrackPlaybackActive(track));
-        const trackPosition = track.howl ? (track.howl.seek() as number) : 0;
+        const trackPosition = trackPlaybackPosition(track);
         return {
           type,
           assetId: track.assetId,
@@ -1622,7 +1691,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       const candidates = Object.values(this.tracks || {});
       for (const track of candidates) {
         if (track?.howl) {
-          const value = track.howl.seek();
+          const value = trackPlaybackPosition(track);
           if (typeof value === 'number' && value >= 0) {
             return value;
           }
@@ -2316,7 +2385,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       this.pendingCommitPayload = null;
       this.clearRetrySyncTimer();
       this.syncRetryAttempt = 0;
-      this.pauseAll({ force: true });
+      this.pauseAll({ force: true, immediate: true });
       this.currentSceneId = sceneId;
       DEFAULT_TRACK_TYPES.forEach((type) => {
         const trackMeta = scene.tracks.find((t) => t.type === type) || createEmptyTrack(type);
@@ -2337,7 +2406,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       if (shouldPlay) {
         await this.playAll({ force: true });
       } else {
-        this.pauseAll({ force: true });
+        this.pauseAll({ force: true, immediate: true });
       }
       if (!options?.force && !options?.skipSync) {
         this.queuePlaybackSync({ syncReason: shouldPlay ? 'scene-switch-play' : 'scene-switch' });
@@ -2615,7 +2684,10 @@ export const useAudioStudioStore = defineStore('audioStudio', {
             howl.pause(id);
             return;
           }
+          const starting = track.playPending;
+          track.soundId = id;
           track.playPending = false;
+          if (starting) fadeTrackGain(track, 1, track.fadeIn);
           track.status = 'playing';
           this.isPlaying = true;
           if (!this.isApplyingRemoteState) {
@@ -2635,12 +2707,18 @@ export const useAudioStudioStore = defineStore('audioStudio', {
         },
         onstop: (id) => {
           if (!isCurrent(id) || track.playRequested) return;
+          cancelTrackFade(track);
           track.playPending = false;
           track.status = 'ready';
           this.refreshPlaybackFlags();
         },
         onend: (id) => {
-          if (!isCurrent(id) || !track.playRequested || shouldLoopTrack(track) || howl.playing()) return;
+          if (!isCurrent(id) || shouldLoopTrack(track) || howl.playing()) return;
+          cancelTrackFade(track);
+          if (!track.playRequested) {
+            if (track.pausedPosition != null) howl.seek(track.pausedPosition);
+            return;
+          }
           track.playRequested = false;
           track.playPending = false;
           track.soundId = null;
@@ -2688,6 +2766,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
         },
         onplayerror: (id, err) => {
           if (!isCurrent(id)) return;
+          cancelTrackFade(track);
           const wasRequested = track.playRequested;
           track.playRequested = false;
           track.playPending = false;
@@ -2723,11 +2802,24 @@ export const useAudioStudioStore = defineStore('audioStudio', {
     startTrackPlayback(track: TrackRuntime) {
       const howl = track.howl;
       if (this.tracks[track.type] !== track || !howl || !track.assetId || !this.hasPlaybackAuthority) return;
+      const wasRequested = track.playRequested;
       track.playRequested = true;
       track.endedRevision = null;
-      if (track.playPending || howl.playing() || howl.state() !== 'loaded') return;
+      if (track.pausedPosition != null && howl.state() === 'loaded') {
+        howl.seek(track.pausedPosition);
+        track.pausedPosition = null;
+      }
+      if (howl.playing()) {
+        if (!wasRequested) fadeTrackGain(track, 1, track.fadeIn);
+        track.status = 'playing';
+        track.autoplayBlocked = false;
+        this.isPlaying = true;
+        return;
+      }
+      if (track.playPending || howl.state() !== 'loaded') return;
       howl.loop(shouldLoopTrack(track));
       howl.rate(track.playbackRate ?? 1);
+      fadeTrackGain(track, track.fadeIn > 0 ? 0 : 1, 0);
       track.playPending = true;
       track.autoplayBlocked = false;
       track.status = 'playing';
@@ -2745,6 +2837,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
         }
         // seek 已到结尾时 Howler 返回 undefined，随后异步派发 end；保留意图供 end 完成同步。
       } catch (err) {
+        cancelTrackFade(track);
         track.playRequested = false;
         track.playPending = false;
         track.autoplayBlocked = true;
@@ -2791,12 +2884,12 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       }
     },
 
-    pauseAll(options?: { force?: boolean }) {
+    pauseAll(options?: { force?: boolean; immediate?: boolean }) {
       if (!options?.force && !this.canManage) {
         return;
       }
       DEFAULT_TRACK_TYPES.forEach((type) => {
-        this.pauseTrack(type, { force: true });
+        this.pauseTrack(type, { force: true, immediate: options?.immediate });
       });
       this.isPlaying = false;
       stopProgressWatcher();
@@ -2822,8 +2915,11 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       DEFAULT_TRACK_TYPES.forEach((type) => {
         const track = this.tracks[type];
         if (!track?.howl) return;
-        const current = track.howl.seek() as number;
-        track.howl.seek(Math.max(0, current + deltaSeconds));
+        const current = trackPlaybackPosition(track);
+        if (!track.playRequested) this.pauseTrack(type, { force: true, immediate: true });
+        const target = Math.max(0, current + deltaSeconds);
+        track.howl.seek(target);
+        if (!track.playRequested) track.pausedPosition = target;
       });
       this.updateProgressFromPlayers();
       if (!options?.force) {
@@ -2837,7 +2933,9 @@ export const useAudioStudioStore = defineStore('audioStudio', {
         const track = this.tracks[type];
         if (!track) return;
         if (track.howl) {
+          if (!track.playRequested) this.pauseTrack(type, { force: true, immediate: true });
           track.howl.seek(target);
+          if (!track.playRequested) track.pausedPosition = target;
         } else {
           track.pendingSeek = target;
         }
@@ -2853,7 +2951,9 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       if (!track) return;
       const target = Math.max(0, position);
       if (track.howl) {
+        if (!track.playRequested) this.pauseTrack(type, { force: true, immediate: true });
         track.howl.seek(target);
+        if (!track.playRequested) track.pausedPosition = target;
       } else {
         track.pendingSeek = target;
       }
@@ -2879,14 +2979,27 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       }
     },
 
-    pauseTrack(type: AudioTrackType, options?: { force?: boolean }) {
+    pauseTrack(type: AudioTrackType, options?: { force?: boolean; immediate?: boolean }) {
       const track = this.tracks[type];
       if (!track) return;
       track.playRequested = false;
       track.autoplayBlocked = false;
+      const howl = track.howl;
+      if (howl?.state() === 'loaded' && track.pausedPosition == null) {
+        track.pausedPosition = howl.seek() as number;
+      }
+      const finishPause = () => {
+        if (this.tracks[type] !== track || track.howl !== howl || track.playRequested || !howl) return;
+        howl.pause(track.soundId ?? undefined);
+        if (howl.state() === 'loaded' && track.pausedPosition != null) howl.seek(track.pausedPosition);
+      };
       // 保留 pending 锁直到 Howler 的 pause/playerror 回调，避免尚未兑现的 play 被再次启动。
-      if (track.howl && (track.playPending || track.howl.playing())) {
-        track.howl.pause(track.soundId ?? undefined);
+      if (howl && !options?.immediate && !track.playPending && howl.playing()) {
+        fadeTrackGain(track, 0, track.fadeOut, finishPause);
+      } else {
+        cancelTrackFade(track);
+        if (howl && (track.playPending || howl.playing())) finishPause();
+        else if (howl?.state() === 'loaded' && track.pausedPosition != null) howl.seek(track.pausedPosition);
       }
       track.status = 'paused';
       this.refreshPlaybackFlags();
@@ -3017,8 +3130,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
     applyEffectiveVolume(type: AudioTrackType) {
       const track = this.tracks[type];
       if (!track?.howl) return;
-      const effectiveVolume = track.muted ? 0 : track.volume;
-      track.howl.volume(effectiveVolume);
+      applyTrackGain(track);
     },
 
     setPlaybackRate(rate: number, options?: { force?: boolean }) {
@@ -3055,7 +3167,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
         if (!track?.howl) return;
         const duration = track.howl.duration();
         if (duration > 0) {
-          track.progress = (track.howl.seek() as number) / duration;
+          track.progress = trackPlaybackPosition(track) / duration;
         }
         const sound = (track.howl as any)?._sounds?.[0]?._node as HTMLAudioElement | undefined;
         if (sound && sound.buffered.length) {
