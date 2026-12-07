@@ -385,19 +385,26 @@ func (m *Manager) PublicURL(backend BackendType, objectKey string) string {
 }
 
 func (m *Manager) PresignedURL(ctx context.Context, backend BackendType, objectKey string) string {
+	return m.PresignedURLWithTTL(ctx, backend, objectKey, 0)
+}
+
+func (m *Manager) PresignedURLWithTTL(ctx context.Context, backend BackendType, objectKey string, ttl time.Duration) string {
 	switch backend {
 	case BackendS3:
 		if m == nil || m.remote == nil {
 			return ""
 		}
-		ttlSeconds := m.cfg.S3.PresignTTL
-		if ttlSeconds <= 0 {
-			ttlSeconds = m.cfg.PresignTTL
+		if ttl <= 0 {
+			ttlSeconds := m.cfg.S3.PresignTTL
+			if ttlSeconds <= 0 {
+				ttlSeconds = m.cfg.PresignTTL
+			}
+			if ttlSeconds <= 0 {
+				ttlSeconds = 900
+			}
+			ttl = time.Duration(ttlSeconds) * time.Second
 		}
-		if ttlSeconds <= 0 {
-			ttlSeconds = 900
-		}
-		return m.remote.presignedURL(ctx, objectKey, time.Duration(ttlSeconds)*time.Second)
+		return m.remote.presignedURL(ctx, objectKey, ttl)
 	default:
 		return ""
 	}
@@ -411,6 +418,10 @@ func (m *Manager) ResolveAttachmentExportURL(ctx context.Context, backend Backen
 }
 
 func (m *Manager) ResolveReadURL(ctx context.Context, backend BackendType, objectKey string) string {
+	return m.ResolveReadURLWithTTL(ctx, backend, objectKey, 0)
+}
+
+func (m *Manager) ResolveReadURLWithTTL(ctx context.Context, backend BackendType, objectKey string, ttl time.Duration) string {
 	if m == nil {
 		return ""
 	}
@@ -420,7 +431,7 @@ func (m *Manager) ResolveReadURL(ctx context.Context, backend BackendType, objec
 	if m.remote.publicExplicit {
 		return m.remote.publicURL(objectKey)
 	}
-	if target := m.PresignedURL(ctx, backend, objectKey); target != "" {
+	if target := m.PresignedURLWithTTL(ctx, backend, objectKey, ttl); target != "" {
 		return target
 	}
 	return m.remote.publicURL(objectKey)

@@ -12,6 +12,7 @@ const props = defineProps<{
   totalBeats: number
   loading: boolean
   error?: string | null
+  attachmentResolver?: (src: string) => string
 }>()
 
 const emit = defineEmits<{
@@ -83,6 +84,7 @@ const handleSelect = (beatIndex: number) => {
             <RichTextContent
               v-if="beat.kind === 'message' && beat.message?.content"
               :content="beat.message.content"
+              :attachment-resolver="props.attachmentResolver"
             />
             <span v-else>{{ beat.kind === 'stage' ? stageSummary(beat) : extractVisibleText(beat.message?.content) || '该消息暂无可显示内容' }}</span>
           </div>

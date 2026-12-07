@@ -9,6 +9,7 @@ const props = withDefaults(defineProps<{
   media: TheaterMediaRef
   playbackRate?: number
   active?: boolean
+  attachmentResolver?: (value?: string) => string
 }>(), { playbackRate: 1, active: true })
 
 const display = useDisplayStore()
@@ -51,7 +52,7 @@ const candidates = computed(() => resolveTheaterMediaCandidates(props.media, {
   supportsVideo: supportsVideo.value,
 }))
 const candidate = computed(() => candidates.value[failedIndex.value + 1] || null)
-const src = computed(() => resolveAttachmentUrl(candidate.value?.attachmentId || ''))
+const src = computed(() => (props.attachmentResolver ?? resolveAttachmentUrl)(candidate.value?.attachmentId || ''))
 
 watch([() => candidate.value?.attachmentId, src], () => emit('imageLoading'), { flush: 'sync' })
 

@@ -17,14 +17,24 @@ import { speechAPI } from '@/features/tts/api'
 import { useAudioStudioStore } from '@/stores/audioStudio'
 import {
   ReplayEngine,
+  hydrateReplaySnapshotResourceUrls,
   type ReplayArchiveOverview,
   type ReplayBeatEvent,
   type ReplayEngineState,
   type ReplayMessageData,
+  type ReplayPublicManifest,
 } from './replay-engine'
-import { createPrivateReplayDataSource, getTheaterReplayOverview } from './replay-api'
+import {
+  buildPublicReplayAssetUrl,
+  createPrivateReplayDataSource,
+  createPublicReplayAttachmentResolver,
+  createPublicReplayDataSource,
+  getPublicTheaterReplayManifest,
+  getTheaterReplayOverview,
+} from './replay-api'
 import {
   createAudioStudioReplayResolver,
+  createPublicReplayAudioResolver,
   ReplayAudioPlayer,
 } from './replay-audio-player'
 import {
@@ -39,20 +49,56 @@ const route = useRoute()
 const router = useRouter()
 
 const worldId = computed(() => String(route.params.worldId || '').trim())
+const publicSlug = computed(() => String(route.params.slug || '').trim())
+const isPublicMode = computed(() => route.name === 'theater-replay-public' || (Boolean(publicSlug.value) && !worldId.value))
 const initialTakeId = computed(() => (typeof route.query.takeId === 'string' ? route.query.takeId.trim() : ''))
 
 const stageAppRef = ref<InstanceType<typeof StageApp> | null>(null)
 const stageStore = createTheaterStageStore()
 const dialogueRuntime = new TheaterDialogueRuntime()
 const dialogueMessageSource = theaterDialogueMessageSource(dialogueRuntime, { includeCurrent: true })
-const audioStudio = useAudioStudioStore()
+
+let privateAudioStudio: ReturnType<typeof useAudioStudioStore> | null = null
+const getPrivateAudioStudio = () => {
+  if (!privateAudioStudio) {
+    privateAudioStudio = useAudioStudioStore()
+  }
+  return privateAudioStudio
+}
+
 const audioPlayer = new ReplayAudioPlayer({
-  resolver: createAudioStudioReplayResolver(audioStudio, () => worldId.value),
+  resolver: {
+    resolve: (assetId, formatHint, signal) => {
+      if (isPublicMode.value) {
+        const slug = publicSlug.value
+        if (!slug) return Promise.resolve(null)
+        return createPublicReplayAudioResolver(
+          (id) => buildPublicReplayAssetUrl(slug, 'audio_asset', id),
+          (id) => engineState.value?.audioFormats?.[id],
+        ).resolve(assetId, formatHint, signal)
+      }
+      return createAudioStudioReplayResolver(getPrivateAudioStudio(), () => worldId.value).resolve(assetId, formatHint, signal)
+    },
+  },
 })
 
-const overview = ref<ReplayArchiveOverview | null>(null)
+const overview = ref<ReplayArchiveOverview | ReplayPublicManifest | null>(null)
 const overviewLoading = ref(false)
 const overviewError = ref('')
+
+const publicAttachmentResolver = computed<((value?: string) => string) | undefined>(() => (
+  isPublicMode.value && publicSlug.value ? createPublicReplayAttachmentResolver(publicSlug.value) : undefined
+))
+
+const resolveStageResourceUrl = (resourceId: string): string => {
+  const normalized = resourceId.trim()
+  if (!normalized) return ''
+  if (isPublicMode.value) {
+    return buildPublicReplayAssetUrl(publicSlug.value, 'theater_resource', normalized)
+  }
+  if (!worldId.value) return ''
+  return `/api/v1/worlds/${encodeURIComponent(worldId.value)}/theater/resources/${encodeURIComponent(normalized)}/content`
+}
 
 const uiHidden = ref(false)
 const backlogOpen = ref(false)
@@ -149,9 +195,24 @@ const playMessageTts = async (msg: ReplayMessageData | null, speed: number) => {
   const abort = new AbortController()
   ttsAbort = abort
   try {
-    const ticketUrl = await speechAPI.ticket('messages', msg.id)
-    if (gen !== ttsGeneration) return
-    const blob = await speechAPI.audio(ticketUrl, abort.signal)
+    let blob: Blob
+    if (isPublicMode.value) {
+      const ttsUrl = buildPublicReplayAssetUrl(publicSlug.value, 'tts', msg.id)
+      if (!ttsUrl) {
+        if (gen === ttsGeneration) stopTts()
+        return
+      }
+      const resp = await fetch(ttsUrl, { credentials: 'omit', signal: abort.signal })
+      if (!resp.ok) {
+        if (gen === ttsGeneration) stopTts()
+        return
+      }
+      blob = await resp.blob()
+    } else {
+      const ticketUrl = await speechAPI.ticket('messages', msg.id)
+      if (gen !== ttsGeneration) return
+      blob = await speechAPI.audio(ticketUrl, abort.signal)
+    }
     if (gen !== ttsGeneration) return
     const objectUrl = URL.createObjectURL(blob)
     ttsObjectUrl = objectUrl
@@ -205,8 +266,9 @@ const syncEngineStateToViews = (state: ReplayEngineState) => {
 
   if (state.currentSnapshot !== lastAppliedSnapshotRef) {
     lastAppliedSnapshotRef = state.currentSnapshot
+    const hydrated = hydrateReplaySnapshotResourceUrls(state.currentSnapshot, resolveStageResourceUrl)
     const workspace = workspaceStateFromTheaterSnapshot(
-      state.currentSnapshot as unknown as Parameters<typeof workspaceStateFromTheaterSnapshot>[0],
+      hydrated as unknown as Parameters<typeof workspaceStateFromTheaterSnapshot>[0],
     )
     stageStore.replaceState(workspace, state.animateTransition)
   }
@@ -252,11 +314,11 @@ const teardownEngine = () => {
   dialogueRuntime.reset()
 }
 
-const initEngineForWorld = (wid: string) => {
+const initEngine = (dataSource: ReturnType<typeof createPrivateReplayDataSource>) => {
   teardownEngine()
 
   engine = new ReplayEngine({
-    dataSource: createPrivateReplayDataSource(wid),
+    dataSource,
     pageLimit: 100,
     waitForMessageCompletion: true,
   })
@@ -285,24 +347,36 @@ const selectTake = async (takeId: string) => {
   await engine.loadTake(takeId, 0)
 }
 
-const loadWorldArchive = async () => {
+const loadArchive = async () => {
   const gen = ++archiveLoadGen
   teardownEngine()
   overview.value = null
+  const pubMode = isPublicMode.value
   const wid = worldId.value
-  if (!wid) {
+  const slug = publicSlug.value
+
+  if (pubMode) {
+    if (!slug) {
+      overviewLoading.value = false
+      overviewError.value = '缺少分享链接标识'
+      return
+    }
+  } else if (!wid) {
     overviewLoading.value = false
     overviewError.value = '缺少世界 ID'
     return
   }
+
   overviewLoading.value = true
   overviewError.value = ''
   try {
-    const data = await getTheaterReplayOverview(wid)
+    const data = pubMode
+      ? await getPublicTheaterReplayManifest(slug)
+      : await getTheaterReplayOverview(wid)
     if (isUnmounted || gen !== archiveLoadGen) return
     overview.value = data
     overviewLoading.value = false
-    initEngineForWorld(wid)
+    initEngine(pubMode ? createPublicReplayDataSource(slug) : createPrivateReplayDataSource(wid))
 
     const targetTake = initialTakeId.value && data.takes.some((t) => t.id === initialTakeId.value)
       ? initialTakeId.value
@@ -316,7 +390,13 @@ const loadWorldArchive = async () => {
   } catch (err: unknown) {
     if (isUnmounted || gen !== archiveLoadGen) return
     const resp = (err as { response?: { status?: number; data?: { message?: string } } })?.response
-    if (resp?.status === 403) {
+    if (pubMode) {
+      if (resp?.status === 404) {
+        overviewError.value = '该小剧场回访分享不存在或已关闭。'
+      } else {
+        overviewError.value = resp?.data?.message || '加载公开回访失败'
+      }
+    } else if (resp?.status === 403) {
       overviewError.value = '您不是该世界成员，无权查看小剧场回访。'
     } else if (resp?.status === 404) {
       overviewError.value = '未找到该世界或回访档案。'
@@ -411,6 +491,7 @@ const handleChangeAudioVolume = (volume: number) => {
 }
 
 const handleExit = () => {
+  if (isPublicMode.value) return
   if (window.history.length > 1) {
     router.back()
   } else {
@@ -442,8 +523,8 @@ const handleKeydown = (ev: KeyboardEvent) => {
   }
 }
 
-watch(worldId, () => {
-  void loadWorldArchive()
+watch(() => [isPublicMode.value, worldId.value, publicSlug.value] as const, () => {
+  void loadArchive()
 }, { immediate: true })
 
 watch([backlogOpen, pickerOpen], ([backlog, picker]) => {
@@ -451,7 +532,9 @@ watch([backlogOpen, pickerOpen], ([backlog, picker]) => {
 })
 
 onMounted(() => {
-  audioStudio.deactivatePlaybackRuntime()
+  if (!isPublicMode.value) {
+    getPrivateAudioStudio().deactivatePlaybackRuntime()
+  }
   unsubscribeDialogueSource = dialogueMessageSource.subscribe(() => {
     // Keep presentation source subscription active for downstream consumers.
   })
@@ -478,7 +561,7 @@ onBeforeUnmount(() => {
 
     <div v-else-if="overviewError" class="replay-center-state" @click.stop>
       <n-result status="warning" title="无法打开回访" :description="overviewError">
-        <template #footer>
+        <template v-if="!isPublicMode" #footer>
           <n-button type="primary" @click="handleExit">返回</n-button>
         </template>
       </n-result>
@@ -486,7 +569,7 @@ onBeforeUnmount(() => {
 
     <div v-else-if="overview && overview.takes.length === 0" class="replay-center-state" @click.stop>
       <n-empty description="该世界尚未录制任何小剧场分段">
-        <template #extra>
+        <template v-if="!isPublicMode" #extra>
           <n-button @click="handleExit">返回</n-button>
         </template>
       </n-empty>
@@ -501,9 +584,12 @@ onBeforeUnmount(() => {
           :replay-mode="true"
           :replay-audio-muted="audioMuted"
           :replay-audio-volume="audioVolume"
+          :public-replay-slug="isPublicMode ? publicSlug : undefined"
+          :replay-attachment-resolver="publicAttachmentResolver"
+          :replay-audio-formats="isPublicMode ? engineState?.audioFormats : undefined"
           :fit-to-viewport="true"
-          :world-id="worldId"
-          :channel-id="activeChannelId"
+          :world-id="isPublicMode ? '' : worldId"
+          :channel-id="isPublicMode ? '' : activeChannelId"
           scope-type="world"
           :character-snapshot="characterSnapshot"
           :chat-bridge-online="false"
@@ -541,6 +627,7 @@ onBeforeUnmount(() => {
         :has-audio="hasAudioTracks"
         :ui-hidden="uiHidden"
         :loading="engineState?.loading ?? false"
+        :show-exit="!isPublicMode"
         @exit="handleExit"
         @prev="handlePrev"
         @next="handleAdvance"
@@ -568,6 +655,7 @@ onBeforeUnmount(() => {
         :total-beats="engineState?.totalBeats ?? 0"
         :loading="engineState?.loading ?? false"
         :error="engineState?.error"
+        :attachment-resolver="publicAttachmentResolver"
         @jump="handleJumpBeat"
         @load-more="handleLoadMoreBeats"
       />

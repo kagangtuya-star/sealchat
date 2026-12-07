@@ -26,8 +26,8 @@ useCursorThemeRuntime()
 let disposeMessageSoundNotifier: (() => void) | null = null
 let stopRuntimeModeWatch: WatchStopHandle | null = null
 const isInternalSurface = computed(() => route.meta.internalSurface === true)
-// 匿名 LOG 展示页与内部表面一样不挂载依赖登录/聊天连接的全局宿主。
-const hideGlobalHosts = computed(() => isInternalSurface.value || route.meta.logPublic === true)
+// 匿名 LOG / 小剧场公开回访页与内部表面一样不挂载依赖登录/聊天连接的全局宿主。
+const hideGlobalHosts = computed(() => isInternalSurface.value || route.meta.logPublic === true || route.meta.replayPublic === true)
 const worldClueHostWorldId = computed(() => route.name === 'embed' ? chat.currentWorldId : '')
 const globalFontFamily = computed(() => buildGlobalFontFamilyStack(display.settings.globalFontFamily))
 
@@ -106,7 +106,7 @@ onUnmounted(() => {
       <n-dialog-provider>
         <GlobalGlassBackground />
         <RouterView />
-        <SpeechHost />
+        <SpeechHost v-if="!hideGlobalHosts" />
         <GlobalLobbyAnnouncementHost v-if="!hideGlobalHosts" />
         <QuickLoginApprovalHost v-if="!hideGlobalHosts" />
         <WorldCluePresentationHost v-if="!hideGlobalHosts" :world-id="worldClueHostWorldId" />

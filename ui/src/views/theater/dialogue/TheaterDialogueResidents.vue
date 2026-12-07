@@ -10,7 +10,7 @@ import { layoutDialoguePortraits, normalizedDialoguePosition, type DialoguePortr
 import type { DialogueController, DialogueControllerTemplate } from './theater-dialogue-controller'
 import type { TheaterDialogueRuntimeController } from './theater-dialogue-runtime'
 
-const props = defineProps<{ worldId: string; channelId: string; runtime: TheaterDialogueRuntimeController; controller: DialogueController; template: DialogueControllerTemplate; canDrag: boolean; savePosition: (key: string, position: DialoguePosition) => Promise<void> }>()
+const props = defineProps<{ worldId: string; channelId: string; runtime: TheaterDialogueRuntimeController; controller: DialogueController; template: DialogueControllerTemplate; canDrag: boolean; savePosition: (key: string, position: DialoguePosition) => Promise<void>; replayMode?: boolean; attachmentResolver?: (value?: string) => string }>()
 const root = ref<HTMLElement | null>(null)
 const size = ref({ width: 0, height: 0 })
 const message = useMessage()
@@ -80,6 +80,7 @@ const playCurrent = () => {
   const actor = current.actor
   const source = { worldId: props.worldId, sourceChannelId: current.sourceChannelId || props.channelId, identityId: actor.identityId || '', sharedIdentityId: actor.sharedIdentityId }
   playPortrait(source, actor.appearance.theaterPresentation)
+  if (props.replayMode) return
   const requestEpoch = ++epoch
   // Appearance resolution uses the existing per-actor cache, never a shared root
   // in place of a channel identity and never an extra message subscription.
@@ -152,10 +153,10 @@ onBeforeUnmount(() => { epoch++; endGesture(); unsubscribe?.(); observer?.discon
       :style="{ left: `${item.x}px`, top: `${item.y}px`, width: `${item.width}px`, height: `${item.height}px`, transform: `rotate(${item.rotation}deg)`, opacity: item.opacity, zIndex: item.zIndex }"
       @pointerdown="down($event, item)" @pointermove="move" @pointerup="up" @pointercancel.stop="cancelGesture" @lostpointercapture="cancelGesture" @click.stop>
       <div class="dialogue-resident__portrait" :style="{ mixBlendMode: item.resident.portrait.portrait.blendMode }">
-        <TheaterMediaFxVisual :key="item.resident.portrait.portrait.media.assetId" :media="item.resident.portrait.portrait.media" :media-fx="item.mediaFx" :reduced-motion="reducedMotion" :playback-rate="item.resident.portrait.portrait.playbackRate"
+        <TheaterMediaFxVisual :key="item.resident.portrait.portrait.media.assetId" :media="item.resident.portrait.portrait.media" :media-fx="item.mediaFx" :reduced-motion="reducedMotion" :playback-rate="item.resident.portrait.portrait.playbackRate" :attachment-resolver="attachmentResolver"
           @dimensions="(width, height) => { if (width > 0 && height > 0) dimensions[item.actorKey] = width / height }" />
       </div>
-      <div v-for="layer in template.presentation.portraitDecorations.filter(item => item.enabled)" :key="layer.id" class="dialogue-decoration" :style="decorationStyle(layer)"><TheaterMediaFxVisual :media="layer.media" :media-fx="layer.mediaFx" :reduced-motion="reducedMotion" :playback-rate="layer.playbackRate" /></div>
+      <div v-for="layer in template.presentation.portraitDecorations.filter(item => item.enabled)" :key="layer.id" class="dialogue-decoration" :style="decorationStyle(layer)"><TheaterMediaFxVisual :media="layer.media" :media-fx="layer.mediaFx" :reduced-motion="reducedMotion" :playback-rate="layer.playbackRate" :attachment-resolver="attachmentResolver" /></div>
     </div>
   </div>
 </template>

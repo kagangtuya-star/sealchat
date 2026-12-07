@@ -40,6 +40,12 @@ const router = createRouter({
       component: () => import('@/views/theater/replay/ReplayApp.vue'),
     },
     {
+      path: '/replay/:slug',
+      name: 'theater-replay-public',
+      component: () => import('@/views/theater/replay/ReplayApp.vue'),
+      meta: { replayPublic: true },
+    },
+    {
       path: '/user/signin',
       name: 'user-signin',
       component: UserSigninVue

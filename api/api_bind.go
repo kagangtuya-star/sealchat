@@ -511,6 +511,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1.Get("/public/ob/channels/:channelId/iforms", ObserverChannelIFormList)
 	v1.Get("/battle-reports/:reportId/jump-target", BattleReportJumpTarget)
 	BindTheaterObserverRoutes(v1)
+	BindPublicTheaterReplayRoutes(v1)
 	v1.Get("/public/worlds/:worldId/keywords", WorldKeywordPublicListHandler)
 	v1.Get("/public/worlds/:worldId/keywords/effective", EffectiveWorldKeywordPublicListHandler)
 	v1.Get("/public/worlds/:worldId/keywords/categories", WorldKeywordPublicCategoriesHandler)

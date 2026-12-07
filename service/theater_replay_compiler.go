@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -76,6 +77,7 @@ type TheaterReplayBeatEvent struct {
 type TheaterReplayAudioTrack struct {
 	Type             string   `json:"type"`
 	AssetID          *string  `json:"assetId"`
+	Format           string   `json:"format,omitempty"`
 	Volume           float64  `json:"volume"`
 	Muted            bool     `json:"muted"`
 	Solo             bool     `json:"solo"`
@@ -335,12 +337,27 @@ func decodeReplayCursor(token string) (theaterReplayCursorToken, error) {
 	return out, nil
 }
 
+var theaterReplayShareSlugPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{3,63}$`)
+
 func generateReplayShareSlug() string {
-	buf := make([]byte, 12)
+	buf := make([]byte, 18)
 	if _, err := rand.Read(buf); err != nil {
-		return hex.EncodeToString([]byte(fmt.Sprintf("%d", time.Now().UnixNano())))
+		return "r" + hex.EncodeToString([]byte(fmt.Sprintf("%d", time.Now().UnixNano())))
 	}
-	return base64.RawURLEncoding.EncodeToString(buf)
+	encoded := base64.RawURLEncoding.EncodeToString(buf)
+	if len(encoded) > 0 && (encoded[0] == '-' || encoded[0] == '_') {
+		const alnum = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+		encoded = string(alnum[int(buf[0])%len(alnum)]) + encoded[1:]
+	}
+	return encoded
+}
+
+func normalizeTheaterReplayShareSlug(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || !theaterReplayShareSlugPattern.MatchString(trimmed) {
+		return "", ErrTheaterReplayInvalidSlug
+	}
+	return trimmed, nil
 }
 
 // GetTheaterReplayOverview returns the world replay archive status and takes list.
@@ -449,8 +466,9 @@ func GetTheaterReplayOverview(actorID, worldID string) (*TheaterReplayArchiveOve
 	return overview, nil
 }
 
-// UpdateTheaterReplayShare toggles sharing and/or regenerates the share slug (admin only).
-func UpdateTheaterReplayShare(actorID, worldID string, enabled *bool, resetSlug bool) (*TheaterReplayShareStatus, error) {
+// UpdateTheaterReplayShare toggles sharing, sets a custom share slug, and/or regenerates a random share slug (admin only).
+// Uses targeted column updates so concurrent disable and slug reset requests never overwrite each other's fields.
+func UpdateTheaterReplayShare(actorID, worldID string, enabled *bool, resetSlug bool, customSlug *string) (*TheaterReplayShareStatus, error) {
 	worldID = strings.TrimSpace(worldID)
 	actorID = strings.TrimSpace(actorID)
 	if worldID == "" {
@@ -461,35 +479,111 @@ func UpdateTheaterReplayShare(actorID, worldID string, enabled *bool, resetSlug 
 	}
 	db := model.GetDB()
 	var archive model.TheaterReplayArchiveModel
-	if err := db.Where("world_id = ?", worldID).First(&archive).Error; err != nil {
+	if err := db.Select("id", "share_slug").Where("world_id = ?", worldID).First(&archive).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrTheaterReplayNotFound
 		}
 		return nil, err
 	}
-	nextEnabled := archive.ShareEnabled
-	if enabled != nil {
-		nextEnabled = *enabled
+
+	existingSlug := ""
+	if archive.ShareSlug != nil {
+		existingSlug = strings.TrimSpace(*archive.ShareSlug)
 	}
-	nextSlug := archive.ShareSlug
-	if resetSlug || (nextEnabled && (nextSlug == nil || strings.TrimSpace(*nextSlug) == "")) {
-		s := generateReplayShareSlug()
-		nextSlug = &s
+
+	var validatedCustom string
+	hasCustomSlug := !resetSlug && customSlug != nil
+	if hasCustomSlug {
+		normalized, err := normalizeTheaterReplayShareSlug(*customSlug)
+		if err != nil {
+			return nil, err
+		}
+		validatedCustom = normalized
 	}
-	if err := db.Model(&model.TheaterReplayArchiveModel{}).Where("id = ?", archive.ID).Updates(map[string]any{
-		"share_enabled": nextEnabled,
-		"share_slug":    nextSlug,
-	}).Error; err != nil {
-		return nil, err
+
+	needsRandomReset := resetSlug
+	needsInitialSlugIfEmpty := !resetSlug && !hasCustomSlug && enabled != nil && *enabled
+
+	maxAttempts := 1
+	if needsRandomReset || needsInitialSlugIfEmpty {
+		maxAttempts = 5
 	}
-	slugOut := ""
-	if nextSlug != nil {
-		slugOut = *nextSlug
+
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		var result TheaterReplayShareStatus
+		txErr := db.Transaction(func(tx *gorm.DB) error {
+			if needsRandomReset {
+				candidate := generateReplayShareSlug()
+				for candidate == existingSlug {
+					candidate = generateReplayShareSlug()
+				}
+				updates := map[string]any{"share_slug": candidate}
+				if enabled != nil {
+					updates["share_enabled"] = *enabled
+				}
+				res := tx.Model(&model.TheaterReplayArchiveModel{}).Where("id = ?", archive.ID).Updates(updates)
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected == 0 {
+					return ErrTheaterReplayNotFound
+				}
+			} else if hasCustomSlug {
+				updates := map[string]any{"share_slug": validatedCustom}
+				if enabled != nil {
+					updates["share_enabled"] = *enabled
+				}
+				res := tx.Model(&model.TheaterReplayArchiveModel{}).Where("id = ?", archive.ID).Updates(updates)
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected == 0 {
+					return ErrTheaterReplayNotFound
+				}
+			} else if enabled != nil {
+				if *enabled {
+					candidate := generateReplayShareSlug()
+					// Fill an initial slug only if still empty, preserving any concurrently set slug.
+					if err := tx.Model(&model.TheaterReplayArchiveModel{}).
+						Where("id = ? AND (share_slug IS NULL OR share_slug = '')", archive.ID).
+						Update("share_slug", candidate).Error; err != nil {
+						return err
+					}
+				}
+				res := tx.Model(&model.TheaterReplayArchiveModel{}).Where("id = ?", archive.ID).Update("share_enabled", *enabled)
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected == 0 {
+					return ErrTheaterReplayNotFound
+				}
+			}
+
+			var latest model.TheaterReplayArchiveModel
+			if err := tx.Select("share_enabled", "share_slug").Where("id = ?", archive.ID).First(&latest).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrTheaterReplayNotFound
+				}
+				return err
+			}
+			result.ShareEnabled = latest.ShareEnabled
+			if latest.ShareSlug != nil {
+				result.ShareSlug = strings.TrimSpace(*latest.ShareSlug)
+			}
+			return nil
+		})
+		if txErr == nil {
+			return &result, nil
+		}
+		if isWorldUniqueConstraintError(txErr) {
+			if (needsRandomReset || needsInitialSlugIfEmpty) && attempt+1 < maxAttempts {
+				continue
+			}
+			return nil, ErrTheaterReplaySlugConflict
+		}
+		return nil, txErr
 	}
-	return &TheaterReplayShareStatus{
-		ShareEnabled: nextEnabled,
-		ShareSlug:    slugOut,
-	}, nil
+	return nil, ErrTheaterReplaySlugConflict
 }
 
 // GetTheaterReplayBeats compiles (with LRU cache) and returns one page of beats for a take.
@@ -557,7 +651,7 @@ func GetTheaterReplayBeats(actorID, worldID, takeID, cursor string, limit int) (
 				msgIDs = append(msgIDs, b.MessageID)
 			}
 		}
-		hydratedMsgs, missingAny, err := hydrateReplayMessages(db, compiled.ChannelID, compiled.ChannelName, msgIDs)
+		hydratedMsgs, missingAny, err := hydrateReplayMessages(db, compiled.ChannelID, compiled.ChannelName, msgIDs, compiled.MsgBeatIndex)
 		if err != nil {
 			return nil, err
 		}
@@ -994,7 +1088,7 @@ func compileTheaterReplayTake(db *gorm.DB, worldID, takeID string) (*replayCompi
 			}
 		}
 	}
-	assetDurations, err := loadReplayAudioAssetDurations(db, audioAssetIDSet)
+	assetMeta, err := loadReplayAudioAssetMeta(db, audioAssetIDSet)
 	if err != nil {
 		return nil, err
 	}
@@ -1006,7 +1100,7 @@ func compileTheaterReplayTake(db *gorm.DB, worldID, takeID string) (*replayCompi
 		if idx%theaterReplayCheckpointStride == 0 {
 			checkpoints[idx] = cloneEntities(curState)
 		}
-		beats[idx].StartAudio = computeReplayAudioStateAt(curAudio, refTimes[idx], assetDurations)
+		beats[idx].StartAudio = computeReplayAudioStateAt(curAudio, refTimes[idx], assetMeta)
 		evList := beats[idx].Prelude
 		if beats[idx].Kind == "stage" {
 			evList = beats[idx].Events
@@ -1021,7 +1115,7 @@ func compileTheaterReplayTake(db *gorm.DB, worldID, takeID string) (*replayCompi
 				}
 			}
 		}
-		beats[idx].Audio = computeReplayAudioStateAt(curAudio, refTimes[idx], assetDurations)
+		beats[idx].Audio = computeReplayAudioStateAt(curAudio, refTimes[idx], assetMeta)
 	}
 	if len(beats)%theaterReplayCheckpointStride == 0 {
 		checkpoints[len(beats)] = cloneEntities(curState)
@@ -1203,10 +1297,36 @@ func replayAudioEventCoversChannel(payload theaterReplayAudioPayload, worldID, c
 	}
 }
 
-func loadReplayAudioAssetDurations(db *gorm.DB, assetIDSet map[string]struct{}) (map[string]float64, error) {
-	durations := make(map[string]float64, len(assetIDSet))
+type replayAudioAssetMeta struct {
+	Duration float64
+	Format   string
+}
+
+var replayAudioExtPattern = regexp.MustCompile(`^(mp3|mpeg|ogg|oga|opus|wav|aac|flac|webm|weba|mp4|m4a|m4b)$`)
+
+func replayAudioFormatFromObjectKey(objectKey string) string {
+	key := strings.TrimSpace(objectKey)
+	if idx := strings.IndexAny(key, "?#"); idx >= 0 {
+		key = key[:idx]
+	}
+	dot := strings.LastIndexByte(key, '.')
+	if dot < 0 || dot+1 >= len(key) {
+		return ""
+	}
+	ext := strings.ToLower(strings.TrimSpace(key[dot+1:]))
+	if ext == "ogg" && strings.HasPrefix(strings.ToLower(key), "opus/") {
+		return "opus"
+	}
+	if replayAudioExtPattern.MatchString(ext) {
+		return ext
+	}
+	return ""
+}
+
+func loadReplayAudioAssetMeta(db *gorm.DB, assetIDSet map[string]struct{}) (map[string]replayAudioAssetMeta, error) {
+	meta := make(map[string]replayAudioAssetMeta, len(assetIDSet))
 	if db == nil || len(assetIDSet) == 0 {
-		return durations, nil
+		return meta, nil
 	}
 	ids := make([]string, 0, len(assetIDSet))
 	for id := range assetIDSet {
@@ -1220,22 +1340,27 @@ func loadReplayAudioAssetDurations(db *gorm.DB, assetIDSet map[string]struct{}) 
 			end = len(ids)
 		}
 		var rows []struct {
-			ID       string  `gorm:"column:id"`
-			Duration float64 `gorm:"column:duration"`
+			ID        string  `gorm:"column:id"`
+			Duration  float64 `gorm:"column:duration"`
+			ObjectKey string  `gorm:"column:object_key"`
 		}
 		if err := db.Model(&model.AudioAsset{}).
-			Select("id, duration").
+			Select("id, duration, object_key").
 			Where("id IN ?", ids[start:end]).
 			Find(&rows).Error; err != nil {
 			return nil, err
 		}
 		for _, row := range rows {
-			if row.Duration > 0 && !math.IsNaN(row.Duration) && !math.IsInf(row.Duration, 0) {
-				durations[row.ID] = row.Duration
+			entry := replayAudioAssetMeta{
+				Format: replayAudioFormatFromObjectKey(row.ObjectKey),
 			}
+			if row.Duration > 0 && !math.IsNaN(row.Duration) && !math.IsInf(row.Duration, 0) {
+				entry.Duration = row.Duration
+			}
+			meta[row.ID] = entry
 		}
 	}
-	return durations, nil
+	return meta, nil
 }
 
 func computeReplayBeatRefTimes(beats []replayCompiledBeatSkeleton, rawTimes []time.Time) []time.Time {
@@ -1269,7 +1394,7 @@ func computeReplayBeatRefTimes(beats []replayCompiledBeatSkeleton, rawTimes []ti
 	return refs
 }
 
-func computeReplayAudioStateAt(src *replayAudioSource, tRef time.Time, durations map[string]float64) *TheaterReplayAudioState {
+func computeReplayAudioStateAt(src *replayAudioSource, tRef time.Time, assetMeta map[string]replayAudioAssetMeta) *TheaterReplayAudioState {
 	if src == nil {
 		return nil
 	}
@@ -1333,7 +1458,8 @@ func computeReplayAudioStateAt(src *replayAudioSource, tRef time.Time, durations
 		}
 
 		ended := false
-		if duration := durations[assetID]; duration > 0 {
+		meta := assetMeta[assetID]
+		if duration := meta.Duration; duration > 0 {
 			if loopEnabled {
 				pos = math.Mod(pos, duration)
 				if pos < 0 {
@@ -1353,6 +1479,7 @@ func computeReplayAudioStateAt(src *replayAudioSource, tRef time.Time, durations
 		outTrack := TheaterReplayAudioTrack{
 			Type:             tr.Type,
 			AssetID:          &idCopy,
+			Format:           meta.Format,
 			Volume:           tr.Volume,
 			Muted:            tr.Muted,
 			Solo:             tr.Solo,
@@ -1581,7 +1708,7 @@ func computeReplayCompileVersion(
 	return hex.EncodeToString(h.Sum(nil))[:24]
 }
 
-func hydrateReplayMessages(db *gorm.DB, channelID, channelName string, msgIDs []string) (map[string]*protocol.Message, bool, error) {
+func hydrateReplayMessages(db *gorm.DB, channelID, channelName string, msgIDs []string, allowedQuoteIDs map[string]int) (map[string]*protocol.Message, bool, error) {
 	result := make(map[string]*protocol.Message, len(msgIDs))
 	if len(msgIDs) == 0 {
 		return result, false, nil
@@ -1604,9 +1731,20 @@ func hydrateReplayMessages(db *gorm.DB, channelID, channelName string, msgIDs []
 	}
 	quoteIDSet := map[string]struct{}{}
 	for _, m := range rows {
-		if m != nil && strings.TrimSpace(m.QuoteID) != "" {
-			quoteIDSet[strings.TrimSpace(m.QuoteID)] = struct{}{}
+		if m == nil {
+			continue
 		}
+		qid := strings.TrimSpace(m.QuoteID)
+		if qid == "" {
+			continue
+		}
+		// Quotes must stay within the take's visible interval so pre-recording messages cannot leak through replies.
+		if allowedQuoteIDs != nil {
+			if _, ok := allowedQuoteIDs[qid]; !ok {
+				continue
+			}
+		}
+		quoteIDSet[qid] = struct{}{}
 	}
 	quoteByID := map[string]*model.MessageModel{}
 	if len(quoteIDSet) > 0 {

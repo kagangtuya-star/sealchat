@@ -61,6 +61,7 @@ const props = withDefaults(defineProps<{
   reducedMotion?: boolean
   playbackRate?: number
   active?: boolean
+  attachmentResolver?: (value?: string) => string
 }>(), { reducedMotion: false, playbackRate: 1, active: true })
 const emit = defineEmits<{ dimensions: [width: number, height: number] }>()
 
@@ -418,6 +419,7 @@ onBeforeUnmount(() => {
       :media="media"
       :playback-rate="playbackRate"
       :active="active"
+      :attachment-resolver="attachmentResolver"
       :style="mediaStyle"
       @dimensions="(width, height) => emit('dimensions', width, height)"
       @image-load="handleImageLoad"

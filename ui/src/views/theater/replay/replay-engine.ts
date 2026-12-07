@@ -20,7 +20,7 @@ export interface ReplayTakeSummary {
 }
 
 export interface ReplayChannelTakes {
-  channelId: string
+  channelId?: string
   channelName: string
   isRecording: boolean
   takes: ReplayTakeSummary[]
@@ -34,6 +34,12 @@ export interface ReplayArchiveOverview {
   shareEnabled: boolean
   shareSlug?: string
   recordingChannelIds: string[]
+  channels: ReplayChannelTakes[]
+  takes: ReplayTakeSummary[]
+}
+
+export interface ReplayPublicManifest {
+  worldName: string
   channels: ReplayChannelTakes[]
   takes: ReplayTakeSummary[]
 }
@@ -112,6 +118,7 @@ export interface ReplayMessageData {
 export interface ReplayAudioTrack {
   type: 'music' | 'ambience' | 'sfx' | string
   assetId: string | null
+  format?: string
   volume: number
   muted: boolean
   solo: boolean
@@ -169,6 +176,7 @@ export interface ReplayPageResponse {
   pageStartIndex: number
   pageStartState: ReplayEntityMap
   pageStartAudio: ReplayAudioState | null
+  audioFormats?: Record<string, string>
   beats: ReplayBeat[]
 }
 
@@ -232,6 +240,7 @@ export interface ReplayEngineState {
   error: string | null
   finished: boolean
   loadedBeats: ReplayBeat[]
+  audioFormats: Record<string, string>
 }
 
 const defaultScheduler: ReplayScheduler = {
@@ -287,9 +296,11 @@ export function normalizeReplayAudioState(raw: unknown): ReplayAudioState | null
     if (playlistMode && playlistAssetIds && playlistAssetIds.length > 0) {
       loopEnabled = playlistMode === 'single'
     }
+    const format = typeof item.format === 'string' && item.format.trim() ? item.format.trim().toLowerCase() : undefined
     const track: ReplayAudioTrack = {
       type,
       assetId,
+      ...(format ? { format } : {}),
       volume: Math.max(0, Math.min(1, finiteNumber(item.volume, 0.8))),
       muted,
       solo: item.solo === true,
@@ -454,6 +465,48 @@ export function unflattenEntitiesToSnapshot(entities: ReplayEntityMap): ReplayTh
   return snapshot
 }
 
+export function hydrateReplaySnapshotResourceUrls(
+  snapshot: ReplayTheaterSnapshot,
+  resolveResourceUrl: (resourceId: string) => string,
+): ReplayTheaterSnapshot {
+  const walk = (node: unknown): unknown => {
+    if (Array.isArray(node)) {
+      return node.map(walk)
+    }
+    if (!isRecord(node)) {
+      return node
+    }
+    const next: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(node)) {
+      next[k] = walk(v)
+    }
+    const resId = typeof next.resourceId === 'string' ? next.resourceId.trim() : ''
+    const url = typeof next.url === 'string' ? next.url.trim() : ''
+    if (resId && !url) {
+      const resolved = resolveResourceUrl(resId)
+      if (resolved) next.url = resolved
+    }
+    return next
+  }
+
+  return {
+    ...snapshot,
+    liveState: walk(snapshot.liveState) as Record<string, unknown>,
+    scenes: Object.fromEntries(
+      Object.entries(snapshot.scenes || {}).map(([id, scene]) => [
+        id,
+        {
+          ...scene,
+          state: walk(scene.state) as Record<string, unknown>,
+          objects: walk(scene.objects) as Record<string, Record<string, unknown>>,
+        },
+      ]),
+    ),
+    persistentObjects: walk(snapshot.persistentObjects) as Record<string, Record<string, unknown>>,
+    characters: walk(snapshot.characters) as Record<string, Record<string, unknown>>,
+  }
+}
+
 export function extractVisibleText(rawContent: string | null | undefined): string {
   if (!rawContent) return ''
   const trimmed = rawContent.trim()
@@ -577,6 +630,7 @@ export class ReplayEngine {
   private pages = new Map<number, ReplayPageResponse>()
   private beatToPageStart = new Map<number, number>()
   private messageToBeatIndex = new Map<string, number>()
+  private audioFormats: Record<string, string> = {}
 
   private takeId = ''
   private take: ReplayTakeSummary | null = null
@@ -670,6 +724,7 @@ export class ReplayEngine {
       error: this.error,
       finished: this.finished,
       loadedBeats,
+      audioFormats: { ...this.audioFormats },
     }
   }
 
@@ -938,6 +993,7 @@ export class ReplayEngine {
     this.error = null
     this.finished = false
     this.messagePlaybackPending = false
+    this.audioFormats = {}
   }
 
   private storePage(page: ReplayPageResponse): void {
@@ -945,10 +1001,18 @@ export class ReplayEngine {
       this.pages.clear()
       this.beatToPageStart.clear()
       this.messageToBeatIndex.clear()
+      this.audioFormats = {}
     }
     this.take = page.take
     this.version = page.version
     this.totalBeats = page.totalBeats
+    if (page.audioFormats && isRecord(page.audioFormats)) {
+      for (const [assetId, fmt] of Object.entries(page.audioFormats)) {
+        if (typeof fmt === 'string' && fmt.trim()) {
+          this.audioFormats[assetId] = fmt.trim().toLowerCase()
+        }
+      }
+    }
     this.pages.set(page.pageStartIndex, page)
     for (const beat of page.beats) {
       this.beatToPageStart.set(beat.index, page.pageStartIndex)

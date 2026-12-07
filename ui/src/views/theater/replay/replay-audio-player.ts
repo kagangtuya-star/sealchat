@@ -3,6 +3,7 @@ import { api } from '@/stores/_config'
 import { getHowlerAudioFormat, isS3AudioRef, useAudioStudioStore } from '@/stores/audioStudio'
 import type { AudioPlayableStreamResponse } from '@/types/audio'
 import type { ReplayAudioDirective, ReplayAudioTrack } from './replay-engine'
+import { fetchPublicAudioSource } from './public-audio-source'
 
 export interface ReplayAudioResolvedStream {
   src: string
@@ -10,7 +11,7 @@ export interface ReplayAudioResolvedStream {
 }
 
 export interface ReplayAudioResolver {
-  resolve(assetId: string): Promise<ReplayAudioResolvedStream | null>
+  resolve(assetId: string, formatHint: string | undefined, signal: AbortSignal): Promise<ReplayAudioResolvedStream | null>
 }
 
 export interface ReplayHowlLike {
@@ -65,8 +66,10 @@ const clamp01 = (v: number): number => (
 )
 
 interface TrackSlot {
+  controller: AbortController
   type: string
   assetId: string
+  format?: string
   howl: ReplayHowlLike | null
   soundId: number | null
   loadSeq: number
@@ -86,6 +89,7 @@ interface TrackSlot {
 }
 
 interface FadingPlayer {
+  controller: AbortController
   howl: ReplayHowlLike
   timer: unknown
 }
@@ -95,7 +99,7 @@ export function createAudioStudioReplayResolver(
   getWorldId?: () => string,
 ): ReplayAudioResolver {
   return {
-    async resolve(assetId: string): Promise<ReplayAudioResolvedStream | null> {
+    async resolve(assetId: string, formatHint?: string): Promise<ReplayAudioResolvedStream | null> {
       const normalized = String(assetId || '').trim()
       if (!normalized) return null
       try {
@@ -104,20 +108,42 @@ export function createAudioStudioReplayResolver(
           const resp = await api.post('/api/v1/audio/library/play-token', { worldId: wid, ref: normalized })
           const data = resp.data as AudioPlayableStreamResponse
           const src = String(data?.streamUrl || '').trim()
-          return src ? { src } : null
+          return src ? { src, format: formatHint?.trim() || undefined } : null
         }
         const src = await audioStudio.fetchPlayableStreamUrl(normalized)
         if (!src) return null
-        let format: string | undefined
-        try {
-          const asset = await audioStudio.fetchSingleAsset(normalized)
-          format = getHowlerAudioFormat(asset)
-        } catch {
-          // Format lookup is best-effort; stream URL can still play without explicit format.
+        let format: string | undefined = formatHint?.trim() || undefined
+        if (!format) {
+          try {
+            const asset = await audioStudio.fetchSingleAsset(normalized)
+            format = getHowlerAudioFormat(asset)
+          } catch {
+            // Format lookup is best-effort; stream URL can still play without explicit format.
+          }
         }
         return { src, format }
       } catch {
         // Missing asset (404) or network error degrades silently per contract §7.
+        return null
+      }
+    },
+  }
+}
+
+export function createPublicReplayAudioResolver(
+  resolveAssetUrl: (assetId: string) => string,
+  resolveFormat?: (assetId: string) => string | undefined,
+): ReplayAudioResolver {
+  return {
+    async resolve(assetId, formatHint, signal): Promise<ReplayAudioResolvedStream | null> {
+      const normalized = String(assetId || '').trim()
+      if (!normalized) return null
+      const src = resolveAssetUrl(normalized).trim()
+      if (!src) return null
+      const format = (formatHint || resolveFormat?.(normalized) || '').trim().toLowerCase() || undefined
+      try {
+        return { src: await fetchPublicAudioSource(src, signal), format }
+      } catch {
         return null
       }
     },
@@ -298,8 +324,10 @@ export class ReplayAudioPlayer {
       }
 
       const slot: TrackSlot = {
+        controller: new AbortController(),
         type,
         assetId: track.assetId,
+        format: track.format?.trim() || undefined,
         howl: null,
         soundId: null,
         loadSeq: 1,
@@ -333,7 +361,8 @@ export class ReplayAudioPlayer {
   }
 
   private shouldSlotPlay(slot: TrackSlot): boolean {
-    return !this.disposed && !this.userPaused && slot.recordedPlaying && !slot.effectiveMuted
+    // Muting only zeroes gain so multi-track clocks stay synchronized while muted.
+    return !this.disposed && !this.userPaused && slot.recordedPlaying
   }
 
   private effectiveSlotVolume(slot: TrackSlot): number {
@@ -387,7 +416,7 @@ export class ReplayAudioPlayer {
   }
 
   private async loadSlot(slot: TrackSlot): Promise<void> {
-    const resolved = await this.resolver.resolve(slot.assetId)
+    const resolved = await this.resolver.resolve(slot.assetId, slot.format, slot.controller.signal)
     if (this.disposed || slot.disposed || this.slots.get(slot.type) !== slot) return
     if (!resolved || !resolved.src) {
       // Missing asset (404): degrade silently without leaving broken slot state.
@@ -436,6 +465,7 @@ export class ReplayAudioPlayer {
         // Degrade silently on 404 or decode error.
         slot.howl = null
         slot.soundId = null
+        slot.controller.abort()
         try {
           howl.unload()
         } catch {
@@ -472,14 +502,17 @@ export class ReplayAudioPlayer {
     slot.disposed = true
     const howl = slot.howl
     slot.howl = null
-    if (!howl) return
+    if (!howl) {
+      slot.controller.abort()
+      return
+    }
 
     const fadeMs = allowFade ? Math.max(0, slot.fadeOut || 0) : 0
     if (fadeMs > 0 && howl.playing()) {
       const currentVol = typeof howl.volume() === 'number' ? (howl.volume() as number) : this.effectiveSlotVolume(slot)
       if (currentVol > 0) {
         howl.fade(currentVol, 0, fadeMs, slot.soundId ?? undefined)
-        const entry: FadingPlayer = { howl, timer: null }
+        const entry: FadingPlayer = { howl, timer: null, controller: slot.controller }
         entry.timer = this.scheduler.setTimeout(() => {
           this.fadingOut.delete(entry)
           try {
@@ -487,6 +520,8 @@ export class ReplayAudioPlayer {
             howl.unload()
           } catch {
             // ignore
+          } finally {
+            entry.controller.abort()
           }
         }, fadeMs)
         this.fadingOut.add(entry)
@@ -498,6 +533,8 @@ export class ReplayAudioPlayer {
       howl.unload()
     } catch {
       // ignore
+    } finally {
+      slot.controller.abort()
     }
   }
 
@@ -509,6 +546,8 @@ export class ReplayAudioPlayer {
         entry.howl.unload()
       } catch {
         // ignore
+      } finally {
+        entry.controller.abort()
       }
     }
     this.fadingOut.clear()

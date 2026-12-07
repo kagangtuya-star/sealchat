@@ -75,6 +75,7 @@ import { generateInternalSurfaceLink, parseInternalSurfaceLink, resolveInternalS
 import { getUploadTimeoutMs } from '@/utils/uploadTimeout'
 import { uuid } from '@/utils/uuid'
 import { useAudioStudioStore } from '@/stores/audioStudio'
+import { fetchPublicAudioSource } from '../replay/public-audio-source'
 import type { AudioAsset, AudioQuotaSummary } from '@/types/audio'
 import {
   WORLD_UNIT_PX,
@@ -298,6 +299,9 @@ const props = defineProps<{
   replayMode?: boolean
   replayAudioMuted?: boolean
   replayAudioVolume?: number
+  publicReplaySlug?: string
+  replayAttachmentResolver?: (value?: string) => string
+  replayAudioFormats?: Record<string, string>
   fitToViewport?: boolean
   pipCompact?: boolean
   pipMinimal?: boolean
@@ -518,7 +522,6 @@ const TheaterAssetManager = defineAsyncComponent(() => import('../effects/Theate
 const TheaterFloatingManagerPanel = defineAsyncComponent(() => import('./TheaterFloatingManagerPanel.vue'))
 const TheaterReplayRecorderToggle = defineAsyncComponent(() => import('../replay/TheaterReplayRecorderToggle.vue'))
 const effectPlaybacks = ref<TheaterEffectPlayback[]>([])
-const audioStudio = useAudioStudioStore()
 const theaterAudioAssets = ref<AudioAsset[]>([])
 const theaterAudioQuota = ref<AudioQuotaSummary | null>(null)
 const theaterAudioLoading = ref(false)
@@ -533,9 +536,10 @@ let theaterImageUploadGeneration = 0
 const theaterPanelOrganizer = ref<TheaterPanelOrganizerSnapshot>(emptyTheaterPanelOrganizer())
 const duplicatingScene = ref(false)
 const theaterAudioPlayers = new Map<string, Howl>()
+const publicAudioRequests = new Map<string, AbortController>()
 const theaterAudioBaseVolumes = new Map<string, number>()
 const theaterAudioRetryIds = new Map<string, number>()
-const theaterAudioSequences = new Map<string, number>()
+const theaterAudioSequences = new Map<string, symbol>()
 const theaterAudioMasterVolumeKey = 'sealchat:theater-audio-volume:v1'
 const previousHowlerVolumeValue = Howler.volume()
 const previousHowlerVolume = typeof previousHowlerVolumeValue === 'number' ? previousHowlerVolumeValue : 1
@@ -937,7 +941,7 @@ const deleteTheaterImageAssetsBatch = async (assets: TheaterImageAsset[]) => {
 }
 
 const fetchTheaterPanelOrganizer = async () => {
-  if (!props.worldId || (props.scopeType !== 'world' && !props.channelId) || !props.syncReady) {
+  if (props.replayMode || !props.worldId || (props.scopeType !== 'world' && !props.channelId) || !props.syncReady) {
     theaterPanelOrganizer.value = emptyTheaterPanelOrganizer()
     return
   }
@@ -1107,6 +1111,8 @@ const uploadTheaterAudio = async (file: File, targetEffectId = ''): Promise<Audi
 }
 
 const stopTheaterAudioPlayer = (key: string) => {
+  publicAudioRequests.get(key)?.abort()
+  publicAudioRequests.delete(key)
   const player = theaterAudioPlayers.get(key)
   if (!player) return
   player.stop()
@@ -1128,7 +1134,7 @@ const theaterAudioFormat = async (assetId: string) => {
   const currentChannelAsset = theaterAudioAssets.value.find((item) => item.id === assetId)
   if (currentChannelAsset) return theaterAudioFormatFromAsset(currentChannelAsset)
   try {
-    return theaterAudioFormatFromAsset(await audioStudio.fetchSingleAsset(assetId))
+    return theaterAudioFormatFromAsset(await useAudioStudioStore().fetchSingleAsset(assetId))
   } catch {
     return undefined
   }
@@ -1145,13 +1151,27 @@ const effectiveTheaterAudioVolume = () => {
 
 const playTheaterAudioAsset = async (assetId: string, volume: number, key: string) => {
   const unlock = unlockTheaterAudio()
-  const sequence = (theaterAudioSequences.get(key) || 0) + 1
+  const sequence = Symbol()
   theaterAudioSequences.set(key, sequence)
   stopTheaterAudioPlayer(key)
   theaterAudioError.value = ''
   try {
-    const src = await audioStudio.fetchPlayableStreamUrl(assetId)
-    const format = await theaterAudioFormat(assetId)
+    const publicSlug = props.publicReplaySlug?.trim() || ''
+    let src = ''
+    let format: string[] | undefined
+    if (publicSlug) {
+      const base = urlBase.startsWith('//') ? `${window.location.protocol}${urlBase}` : urlBase
+      const controller = new AbortController()
+      publicAudioRequests.set(key, controller)
+      const url = `${base.replace(/\/$/, '')}/api/v1/public/theater-replay/${encodeURIComponent(publicSlug)}/assets/audio_asset/${encodeURIComponent(assetId)}`
+      src = await fetchPublicAudioSource(url, controller.signal)
+      const fmt = props.replayAudioFormats?.[assetId]?.trim().toLowerCase()
+      format = fmt ? [fmt] : undefined
+    } else {
+      src = await useAudioStudioStore().fetchPlayableStreamUrl(assetId)
+      const fmt = await theaterAudioFormat(assetId)
+      format = fmt ? [fmt] : undefined
+    }
     await unlock
     if (theaterAudioSequences.get(key) !== sequence) return
     const baseVolume = Math.max(0, Math.min(1, volume))
@@ -1182,6 +1202,8 @@ const playTheaterAudioAsset = async (assetId: string, volume: number, key: strin
     theaterAudioBaseVolumes.set(key, baseVolume)
     player.play()
   } catch (error) {
+    if (theaterAudioSequences.get(key) !== sequence) return
+    stopTheaterAudioPlayer(key)
     if (!props.replayMode) theaterAudioError.value = theaterAudioErrorMessage(error, '音频播放失败')
   }
 }
@@ -4557,7 +4579,7 @@ watch(() => [...selectedLayerExpansionIds.value].sort().join('\u0000'), () => {
 
 const loadTheaterGroupEditorState = async () => {
   const version = ++editorStateLoadVersion
-  if (!props.worldId || (props.scopeType !== 'world' && !props.channelId) || !canEditAllObjects.value) {
+  if (props.replayMode || !props.worldId || (props.scopeType !== 'world' && !props.channelId) || !canEditAllObjects.value) {
     persistedCollapsedGroupIds.value = new Set()
     return
   }
@@ -5218,6 +5240,7 @@ const theaterMediaScope = (scope = captureTheaterRequestScope()) => ({
   worldId: scope.worldId,
   channelId: scope.channelId,
   scopeType: scope.scopeType,
+  publicReplaySlug: props.publicReplaySlug?.trim() || undefined,
 })
 
 const resolveTheaterResourceUrl = (resourceId: string, variant = 'original') => {
@@ -5278,6 +5301,13 @@ const fetchStageMediaBlob = (url: string, force = false) => {
   }
   const requestUrl = force ? `${url}${url.includes('?') ? '&' : '?'}theaterRetry=${Date.now()}` : url
   const request = (async () => {
+    if (props.publicReplaySlug?.trim()) {
+      const response = await fetch(requestUrl, { credentials: 'omit' })
+      if (!response.ok) throw new Error(`资源请求失败（HTTP ${response.status}）`)
+      const blob = await response.blob()
+      if (blob.size === 0) throw new Error('资源响应为空')
+      return cacheStageMediaBlob(url, blob)
+    }
     const contentURL = new URL(requestUrl, window.location.href)
     contentURL.pathname = contentURL.pathname.replace(/\/content\/?$/, '/content-url')
     contentURL.search = ''
@@ -6389,9 +6419,12 @@ const settleSceneMedia = (key: string, url: string, reveal?: () => void, activat
 const playEffect = (effectId: string, triggerId = '') => effectRuntime.play(effectId, triggerId)
 const stopEffects = (clearHistory = true) => {
   effectRuntime.stopAll({ clearHistory })
-  Array.from(theaterAudioPlayers.keys())
+  Array.from(new Set([...theaterAudioPlayers.keys(), ...publicAudioRequests.keys()]))
     .filter((key) => key.startsWith('effect:'))
-    .forEach(stopTheaterAudioPlayer)
+    .forEach(key => {
+      theaterAudioSequences.delete(key)
+      stopTheaterAudioPlayer(key)
+    })
 }
 
 // Development-only inspection of the main Stage; excludes the temporary morph Stage.
@@ -9831,6 +9864,8 @@ onBeforeUnmount(() => {
   effectRuntime.dispose()
   sequenceRuntime.dispose()
   theaterAudioSequences.clear()
+  publicAudioRequests.forEach(controller => controller.abort())
+  publicAudioRequests.clear()
   scenePreloadPulseTimers.forEach((timer) => window.clearTimeout(timer))
   scenePreloadPulseTimers.clear()
   if (theaterAudioRefreshTimer !== null) window.clearTimeout(theaterAudioRefreshTimer)
@@ -10448,6 +10483,7 @@ onBeforeUnmount(() => {
           <n-tooltip trigger="hover"><template #trigger><n-button :class="{ 'is-active': batchBooleanChecked('interactive'), 'is-mixed': batchBooleanIndeterminate('interactive') }" :disabled="!batchBooleanObjects('interactive').length" aria-label="批量设置可交互" @click.stop="toggleBatchQuickFlag('interactive')"><template #icon><n-icon><component :is="batchBooleanChecked('interactive') ? Bolt : BoltOff" /></n-icon></template></n-button></template>{{ batchBooleanChecked('interactive') ? '取消可交互' : '设为可交互' }}</n-tooltip>
         </div>
         <TheaterCharacterStatsOverlay
+          v-if="!props.replayMode"
           :world-id="worldId"
           :channel-id="channelId"
           :compact="props.pipCompact === true"
@@ -10466,6 +10502,8 @@ onBeforeUnmount(() => {
           :controller-template="dialogueControllerTemplate"
           :can-drag-portraits="canDragPortraits"
           :save-portrait-position="savePortraitPosition"
+          :replay-mode="props.replayMode"
+          :attachment-resolver="props.replayAttachmentResolver"
         />
         <TheaterEffectOverlay
           :playbacks="effectPlaybacks"

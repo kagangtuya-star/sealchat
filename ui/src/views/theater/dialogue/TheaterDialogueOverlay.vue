@@ -38,7 +38,13 @@ const props = defineProps<{
   controllerTemplate?: DialogueControllerTemplate | null
   canDragPortraits?: boolean
   savePortraitPosition?: (key: string, position: DialoguePosition) => Promise<void>
+  replayMode?: boolean
+  attachmentResolver?: (value?: string) => string
 }>()
+
+const resolvedAttachmentUrl = (value?: string) => (
+  props.attachmentResolver ? props.attachmentResolver(value) : resolveAttachmentUrl(value)
+)
 
 const rootRef = ref<HTMLElement | null>(null)
 const bodyRef = ref<HTMLElement | null>(null)
@@ -510,7 +516,7 @@ const refreshLivePresentation = () => {
     livePresentation.value = resolveTheaterDialoguePresentation(targetMessage, props.characterSnapshot)
     livePresentationContextKey = targetContextKey
   }
-  if (!targetActor?.identityId) return
+  if (props.replayMode || !targetActor?.identityId) return
 
   void appearanceCache.resolve(props.worldId, props.channelId, {
     identityId: targetActor.identityId,
@@ -596,7 +602,7 @@ onBeforeUnmount(() => {
   >
     <div v-if="!textOnly && current && narration.enabled" class="theater-dialogue-narration" :style="narrationStyle" />
     <div class="theater-composition">
-      <TheaterDialogueResidents v-if="controller?.enabled && controllerTemplate && savePortraitPosition" :runtime="runtime" :world-id="worldId" :channel-id="channelId" :controller="controller" :template="controllerTemplate" :can-drag="canDragPortraits === true" :save-position="savePortraitPosition" />
+      <TheaterDialogueResidents v-if="controller?.enabled && controllerTemplate && savePortraitPosition" :runtime="runtime" :world-id="worldId" :channel-id="channelId" :controller="controller" :template="controllerTemplate" :can-drag="canDragPortraits === true" :save-position="savePortraitPosition" :replay-mode="replayMode" :attachment-resolver="resolvedAttachmentUrl" />
       <Transition
         name="theater-portrait-fade"
         appear
@@ -613,6 +619,7 @@ onBeforeUnmount(() => {
             :reduced-motion="snapshot.reducedMotion"
             :playback-rate="portrait.playbackRate"
             :active="mediaActive"
+            :attachment-resolver="resolvedAttachmentUrl"
           />
           <div
             v-for="decoration in portraitDecorations"
@@ -626,6 +633,7 @@ onBeforeUnmount(() => {
               :reduced-motion="snapshot.reducedMotion"
               :playback-rate="decoration.playbackRate"
               :active="mediaActive"
+              :attachment-resolver="resolvedAttachmentUrl"
             />
           </div>
         </div>
@@ -640,6 +648,7 @@ onBeforeUnmount(() => {
             :reduced-motion="snapshot.reducedMotion"
             :playback-rate="frame.playbackRate"
             :active="mediaActive"
+            :attachment-resolver="resolvedAttachmentUrl"
           />
         </div>
         <div class="theater-dialogue-content" @click="completeCurrent">
@@ -657,7 +666,7 @@ onBeforeUnmount(() => {
                 :autoplay="useRichPlayback && typing"
                 :debug-playback="isTheaterBridgeDebugEnabled()"
                 :characters-per-second="presentation.dialogue.charactersPerSecond"
-                :attachment-resolver="resolveAttachmentUrl"
+                :attachment-resolver="resolvedAttachmentUrl"
                 @state-change="handleRichPlaybackState"
                 @completed="handleRichPlaybackCompleted"
               />

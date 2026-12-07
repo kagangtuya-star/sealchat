@@ -43,7 +43,7 @@ const pick = (takeId: string) => {
     <n-drawer-content title="选择频道与分段" closable :native-scrollbar="false">
       <n-empty v-if="channels.length === 0" description="该世界尚无回访录制分段" />
       <div v-else class="replay-picker-channels">
-        <section v-for="ch in channels" :key="ch.channelId" class="replay-picker-channel">
+        <section v-for="(ch, chIdx) in channels" :key="ch.channelId || `${ch.channelName}-${chIdx}`" class="replay-picker-channel">
           <header class="replay-picker-channel-head">
             <span class="replay-picker-channel-name"># {{ ch.channelName }}</span>
             <n-tag v-if="ch.isRecording" size="tiny" type="error" :bordered="false">录制中</n-tag>

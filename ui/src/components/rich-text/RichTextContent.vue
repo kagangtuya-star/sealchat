@@ -46,6 +46,7 @@ const html = computed(() => rich.value
       baseUrl: resolvedBaseUrl.value,
       imageClass: props.imageClass,
       linkClass: props.linkClass,
+      attachmentResolver: props.attachmentResolver,
     }))
   : '')
 

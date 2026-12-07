@@ -23,11 +23,15 @@ import (
 )
 
 var (
-	ErrTheaterReplayNotFound       = errors.New("theater replay not found")
-	ErrTheaterReplayInvalidAction  = errors.New("theater replay invalid action")
-	ErrTheaterReplayInvalidChannel = errors.New("theater replay channel invalid or inactive")
-	ErrTheaterReplayStale          = errors.New("theater_replay_stale")
-	ErrTheaterReplayInvalidCursor  = errors.New("theater replay invalid cursor")
+	ErrTheaterReplayNotFound         = errors.New("theater replay not found")
+	ErrTheaterReplayInvalidAction    = errors.New("theater replay invalid action")
+	ErrTheaterReplayInvalidChannel   = errors.New("theater replay channel invalid or inactive")
+	ErrTheaterReplayStale            = errors.New("theater_replay_stale")
+	ErrTheaterReplayInvalidCursor    = errors.New("theater replay invalid cursor")
+	ErrTheaterReplayInvalidSlug      = errors.New("分享链接标识需为 4–64 位字母、数字、- 或 _，且首字符为字母或数字")
+	ErrTheaterReplaySlugConflict     = errors.New("分享链接标识已被占用")
+	ErrTheaterReplayAssetForbidden   = errors.New("无权访问该回访资源")
+	ErrTheaterReplayInvalidAssetKind = errors.New("不支持的回访资源类型")
 )
 
 const (
@@ -1390,6 +1394,11 @@ func captureAnchorsForTakes(db *gorm.DB, takes []theaterReplayActiveTake) (map[s
 }
 
 func recordStageResourceRefsTx(tx *gorm.DB, worldID string, rawJSON []byte, entities map[string]json.RawMessage) error {
+	stageAudio := map[string]struct{}{}
+	collectReplayStageAudioIDs(entities, stageAudio)
+	if err := recordReplayAudioIDsTx(tx, worldID, stageAudio); err != nil {
+		return err
+	}
 	idSet := map[string]struct{}{}
 	counts := map[string]int64{}
 	countResourceIDsInJSON(string(rawJSON), counts)
@@ -1454,8 +1463,56 @@ func recordStageResourceRefsTx(tx *gorm.DB, worldID string, rawJSON []byte, enti
 	return model.TheaterReplayUpsertResourceHolds(tx, holds)
 }
 
-func recordAudioResourceRefsTx(tx *gorm.DB, worldID string, tracks []model.AudioTrackState) error {
-	idSet := map[string]struct{}{}
+func isAudioAssetAccessibleForWorld(asset *model.AudioAsset, worldID string) bool {
+	if asset == nil {
+		return false
+	}
+	scope := strings.TrimSpace(string(asset.Scope))
+	if scope == string(model.AudioScopeCommon) {
+		return true
+	}
+	if scope == string(model.AudioScopeWorld) {
+		return asset.WorldID != nil && strings.TrimSpace(*asset.WorldID) == strings.TrimSpace(worldID)
+	}
+	return false
+}
+
+// Only fields consumed by the stage player count as audio references.
+func collectReplayStageAudioIDs(entities map[string]json.RawMessage, ids map[string]struct{}) {
+	type audioRef struct{ AssetID string }
+	type sceneAudio struct{ SwitchAudio audioRef }
+	for path, raw := range entities {
+		if !bytes.Contains(raw, []byte(`"assetId"`)) {
+			continue
+		}
+		var ref audioRef
+		switch {
+		case path == "root/liveState":
+			var state sceneAudio
+			if json.Unmarshal(raw, &state) == nil {
+				ref = state.SwitchAudio
+			}
+		case strings.HasPrefix(path, "scene/"):
+			var scene struct{ State sceneAudio }
+			if json.Unmarshal(raw, &scene) == nil {
+				ref = scene.State.SwitchAudio
+			}
+		case strings.HasPrefix(path, "persistent/"), strings.HasPrefix(path, "object/"):
+			var object struct {
+				Kind    string
+				Content struct{ Effect struct{ Audio audioRef } }
+			}
+			if json.Unmarshal(raw, &object) == nil && object.Kind == "effect" {
+				ref = object.Content.Effect.Audio
+			}
+		}
+		if id := strings.TrimSpace(ref.AssetID); id != "" {
+			ids[id] = struct{}{}
+		}
+	}
+}
+
+func collectReplayTrackAudioIDs(tracks []model.AudioTrackState, idSet map[string]struct{}) {
 	for _, track := range tracks {
 		if track.AssetID != nil {
 			if trimmed := strings.TrimSpace(*track.AssetID); trimmed != "" {
@@ -1468,20 +1525,42 @@ func recordAudioResourceRefsTx(tx *gorm.DB, worldID string, tracks []model.Audio
 			}
 		}
 	}
+}
+
+func recordAudioResourceRefsTx(tx *gorm.DB, worldID string, tracks []model.AudioTrackState) error {
+	idSet := map[string]struct{}{}
+	collectReplayTrackAudioIDs(tracks, idSet)
+	return recordReplayAudioIDsTx(tx, worldID, idSet)
+}
+
+func recordReplayAudioIDsTx(tx *gorm.DB, worldID string, idSet map[string]struct{}) error {
 	if len(idSet) == 0 {
 		return nil
 	}
-	now := time.Now().UTC()
-	refs := make([]model.TheaterReplayResourceRefModel, 0, len(idSet))
+	ids := make([]string, 0, len(idSet))
 	for id := range idSet {
-		refs = append(refs, model.TheaterReplayResourceRefModel{
-			WorldID:    worldID,
-			Kind:       model.TheaterReplayResourceKindAudio,
-			ResourceID: id,
-			CreatedAt:  now,
-		})
+		ids = append(ids, id)
 	}
-	return model.TheaterReplayUpsertResourceRefs(tx, refs)
+	sort.Strings(ids)
+	now := time.Now().UTC()
+	for start := 0; start < len(ids); start += 200 {
+		var assets []model.AudioAsset
+		if err := tx.Select("id, scope, world_id").Where("id IN ?", ids[start:min(start+200, len(ids))]).Find(&assets).Error; err != nil {
+			return err
+		}
+		var refs []model.TheaterReplayResourceRefModel
+		for i := range assets {
+			if isAudioAssetAccessibleForWorld(&assets[i], worldID) {
+				refs = append(refs, model.TheaterReplayResourceRefModel{
+					WorldID: worldID, Kind: model.TheaterReplayResourceKindAudio, ResourceID: assets[i].ID, CreatedAt: now,
+				})
+			}
+		}
+		if err := model.TheaterReplayUpsertResourceRefs(tx, refs); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 var theaterReplayCompilerInvalidateHook func(worldID string)

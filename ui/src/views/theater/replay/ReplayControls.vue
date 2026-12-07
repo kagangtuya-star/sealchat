@@ -18,7 +18,7 @@ import {
   Volume3,
 } from '@vicons/tabler'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   takeTitle: string
   currentIndex: number
   totalBeats: number
@@ -32,7 +32,10 @@ const props = defineProps<{
   hasAudio?: boolean
   uiHidden: boolean
   loading: boolean
-}>()
+  showExit?: boolean
+}>(), {
+  showExit: true,
+})
 
 const emit = defineEmits<{
   exit: []
@@ -79,7 +82,7 @@ const audioVolumePercent = computed(() => Math.round(Math.max(0, Math.min(1, pro
 
   <div v-else class="replay-controls-bar" @click.stop>
     <div class="replay-controls-group">
-      <n-tooltip trigger="hover">
+      <n-tooltip v-if="showExit" trigger="hover">
         <template #trigger>
           <n-button quaternary size="small" @click="emit('exit')">
             <template #icon><n-icon><ArrowLeft /></n-icon></template>
