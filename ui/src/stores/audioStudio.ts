@@ -452,12 +452,62 @@ function fadeTrackGain(track: TrackRuntime, target: number, duration: number, co
   }
 }
 
-function trackPlaybackPosition(track: TrackRuntime): number {
+interface TrackPlaybackClock {
+  position: number;
+  capturedAtMs: number;
+  rate: number;
+  blocked: boolean;
+}
+
+// 本地自动播放受限不会停止共享时间线；成功播放后重新以播放器位置为准。
+const trackPlaybackClocks = new WeakMap<Howl, TrackPlaybackClock>();
+
+function startTrackPlaybackClock(track: TrackRuntime, position: number): TrackPlaybackClock {
+  const clock = {
+    position: Number.isFinite(position) ? Math.max(0, position) : 0,
+    capturedAtMs: Date.now(),
+    rate: track.playbackRate ?? 1,
+    blocked: false,
+  };
+  if (track.howl) trackPlaybackClocks.set(track.howl, clock);
+  return clock;
+}
+
+function rebaseTrackPlaybackClock(track: TrackRuntime, position: number, rate = track.playbackRate ?? 1) {
+  const clock = track.howl && trackPlaybackClocks.get(track.howl);
+  if (!clock) return;
+  clock.position = position;
+  clock.capturedAtMs = Date.now();
+  clock.rate = rate;
+}
+
+function trackPlaybackPosition(track: TrackRuntime, now = Date.now()): number {
+  const clock = track.howl && trackPlaybackClocks.get(track.howl);
+  if (track.playRequested && clock?.blocked) {
+    return clock.position + Math.max(0, now - clock.capturedAtMs) / 1000 * clock.rate;
+  }
   return track.pausedPosition ?? (track.howl ? track.howl.seek() as number : 0);
+}
+
+function seekPlaybackClock(track: TrackRuntime, position = trackPlaybackPosition(track)) {
+  if (!track.howl) return;
+  const duration = track.howl.duration();
+  track.howl.seek(duration > 0
+    ? (shouldLoopTrack(track) ? position % duration : Math.min(position, duration))
+    : position);
+}
+
+function markTrackPlaybackBlocked(track: TrackRuntime) {
+  if (!track.playRequested || !track.howl) return;
+  const clock = trackPlaybackClocks.get(track.howl) ?? startTrackPlaybackClock(track, trackPlaybackPosition(track));
+  clock.blocked = true;
+  track.autoplayBlocked = true;
+  track.status = 'paused';
 }
 
 function releaseTrackPlayer(track: TrackRuntime) {
   cancelTrackFade(track);
+  if (track.howl) trackPlaybackClocks.delete(track.howl);
   track.loadRequestId += 1;
   track.playRequested = false;
   track.playPending = false;
@@ -1298,11 +1348,13 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       if (this.interactionListenerBound || typeof document === 'undefined') {
         return;
       }
-      const handler = () => {
+      const handler = (event: Event) => {
+        // 按钮的键盘激活由随后的 click 处理，不能先恢复播放再被 toggle 暂停。
+        if (event.type === 'keydown' && ['Enter', ' '].includes((event as KeyboardEvent).key)) return;
         this.tryResumeRemotePlayback();
       };
-      document.addEventListener('pointerdown', handler, { capture: true });
-      document.addEventListener('keydown', handler, { capture: true });
+      document.addEventListener('click', handler);
+      document.addEventListener('keydown', handler);
       this.interactionListenerBound = true;
     },
 
@@ -1506,6 +1558,12 @@ export const useAudioStudioStore = defineStore('audioStudio', {
 
               // 同步播放状态（防止重复播放）
               const isCurrentlyPlaying = isTrackPlaybackActive(current);
+              const clock = trackPlaybackClocks.get(current.howl);
+              if (shouldPlay && clock?.blocked) {
+                rebaseTrackPlaybackClock(current, targetPosition);
+                // 快照只校准受阻时间线，恢复播放仍须等待用户手势。
+                if (current.autoplayBlocked || current.playPending) return;
+              }
               if (shouldPlay && !isCurrentlyPlaying) {
                 current.pendingSeek = targetPosition;
                 current.pausedPosition = null;
@@ -1598,7 +1656,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       }
       DEFAULT_TRACK_TYPES.forEach((type) => {
         const track = this.tracks[type];
-        if (track?.autoplayBlocked && track.howl && track.endedRevision === null) this.startTrackPlayback(track);
+        if (track?.playRequested && track.autoplayBlocked && track.howl && track.endedRevision === null) this.startTrackPlayback(track);
       });
       this.pendingRemotePlay = DEFAULT_TRACK_TYPES.some((type) => this.tracks[type].autoplayBlocked);
     },
@@ -1633,12 +1691,11 @@ export const useAudioStudioStore = defineStore('audioStudio', {
 
     serializePlaybackState(options?: { persist?: boolean; syncReason?: string }): PlaybackSyncPayload | null {
       if (!this.currentChannelId) return null;
-      // 使用实际播放状态而不是 this.isPlaying，避免状态不同步
-      const actuallyPlaying = this.anyTrackPlaying();
       const scopeKey = this.getScopeKey(this.currentChannelId, this.worldPlaybackEnabled);
       const baseRevision = this.lastAppliedRevisionByScope[scopeKey] || 0;
       const capturedAtMs = Date.now();
-      const basePositionSec = this.estimatePlaybackPosition();
+      const tracks = this.buildTrackStatePayload(capturedAtMs);
+      const basePositionSec = this.estimatePlaybackPosition(capturedAtMs);
       const scopeType = this.worldPlaybackEnabled ? 'world' : 'channel';
       const scopeId = this.worldPlaybackEnabled
         ? String(this.currentWorldId || '').trim()
@@ -1646,8 +1703,8 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       return {
         channelId: this.currentChannelId,
         sceneId: this.currentSceneId,
-        tracks: this.buildTrackStatePayload(),
-        isPlaying: actuallyPlaying,
+        tracks,
+        isPlaying: tracks.some((track) => track.isPlaying),
         position: basePositionSec,
         basePositionSec,
         capturedAtMs,
@@ -1662,11 +1719,12 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       };
     },
 
-    buildTrackStatePayload(): AudioTrackStatePayload[] {
+    buildTrackStatePayload(capturedAtMs = Date.now()): AudioTrackStatePayload[] {
       return DEFAULT_TRACK_TYPES.map((type) => {
         const track = this.tracks[type] || createEmptyTrack(type);
-        const trackIsPlaying = Boolean(track.assetId && !track.muted && isTrackPlaybackActive(track));
-        const trackPosition = trackPlaybackPosition(track);
+        // 同步播放意图，不能把本机的自动播放限制广播成暂停。
+        const trackIsPlaying = Boolean(track.assetId && !track.muted && track.playRequested);
+        const trackPosition = trackPlaybackPosition(track, capturedAtMs);
         return {
           type,
           assetId: track.assetId,
@@ -1687,11 +1745,11 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       });
     },
 
-    estimatePlaybackPosition() {
+    estimatePlaybackPosition(capturedAtMs = Date.now()) {
       const candidates = Object.values(this.tracks || {});
       for (const track of candidates) {
         if (track?.howl) {
-          const value = trackPlaybackPosition(track);
+          const value = trackPlaybackPosition(track, capturedAtMs);
           if (typeof value === 'number' && value >= 0) {
             return value;
           }
@@ -2687,6 +2745,9 @@ export const useAudioStudioStore = defineStore('audioStudio', {
           const starting = track.playPending;
           track.soundId = id;
           track.playPending = false;
+          track.autoplayBlocked = false;
+          if (trackPlaybackClocks.get(howl)?.blocked) seekPlaybackClock(track);
+          trackPlaybackClocks.delete(howl);
           if (starting) fadeTrackGain(track, 1, track.fadeIn);
           track.status = 'playing';
           this.isPlaying = true;
@@ -2699,7 +2760,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
           if (!isCurrent(id)) return;
           track.playPending = false;
           if (track.playRequested) {
-            this.startTrackPlayback(track);
+            if (!track.autoplayBlocked) this.startTrackPlayback(track);
             return;
           }
           track.status = 'paused';
@@ -2708,19 +2769,22 @@ export const useAudioStudioStore = defineStore('audioStudio', {
         onstop: (id) => {
           if (!isCurrent(id) || track.playRequested) return;
           cancelTrackFade(track);
+          trackPlaybackClocks.delete(howl);
           track.playPending = false;
           track.status = 'ready';
           this.refreshPlaybackFlags();
         },
         onend: (id) => {
-          if (!isCurrent(id) || shouldLoopTrack(track) || howl.playing()) return;
+          if (!isCurrent(id) || track.autoplayBlocked || shouldLoopTrack(track) || howl.playing()) return;
           cancelTrackFade(track);
+          trackPlaybackClocks.delete(howl);
           if (!track.playRequested) {
             if (track.pausedPosition != null) howl.seek(track.pausedPosition);
             return;
           }
           track.playRequested = false;
           track.playPending = false;
+          track.autoplayBlocked = false;
           track.soundId = null;
           track.status = 'ready';
           // 播放列表模式下自动播放下一曲
@@ -2740,9 +2804,9 @@ export const useAudioStudioStore = defineStore('audioStudio', {
           track.duration = howl.duration();
           const targetSeek = track.pendingSeek ?? 0;
           if (targetSeek && targetSeek > 0 && !Number.isNaN(targetSeek)) {
-            const maxDuration = howl.duration() || targetSeek;
-            howl.seek(Math.min(targetSeek, maxDuration));
+            seekPlaybackClock(track, targetSeek);
           }
+          if (track.playRequested) startTrackPlaybackClock(track, targetSeek);
           track.pendingSeek = null;
           if (track.status !== 'paused') track.status = 'ready';
           if (track.playRequested) this.startTrackPlayback(track);
@@ -2765,12 +2829,12 @@ export const useAudioStudioStore = defineStore('audioStudio', {
           if (failedAutoAdvance) this.markTrackEnded(track);
         },
         onplayerror: (id, err) => {
-          if (!isCurrent(id)) return;
+          if (!isCurrent(id) || howl.playing()) return;
           cancelTrackFade(track);
-          const wasRequested = track.playRequested;
-          track.playRequested = false;
           track.playPending = false;
-          track.autoplayBlocked = wasRequested;
+          // 暂停后的迟到回调不能恢复重试；重复错误也不能清除播放意图。
+          if (!track.playRequested) return;
+          markTrackPlaybackBlocked(track);
           // 自动播放被阻止时，设置为暂停状态而非错误状态
           // 用户可以通过点击播放按钮手动触发
           console.warn('Play error (likely autoplay blocked):', err);
@@ -2782,11 +2846,8 @@ export const useAudioStudioStore = defineStore('audioStudio', {
             status: 'play-error',
             error: String(err),
           });
-          track.status = 'paused';
           this.refreshPlaybackFlags();
-          if (wasRequested) {
-            this.pendingRemotePlay = true;
-          }
+          this.pendingRemotePlay = true;
           // 尝试解锁音频上下文
           if (typeof Howler !== 'undefined' && Howler.ctx?.state === 'suspended') {
             Howler.ctx.resume().catch(() => {});
@@ -2817,6 +2878,11 @@ export const useAudioStudioStore = defineStore('audioStudio', {
         return;
       }
       if (track.playPending || howl.state() !== 'loaded') return;
+      if (trackPlaybackClocks.get(howl)?.blocked) {
+        seekPlaybackClock(track);
+      } else if (!trackPlaybackClocks.has(howl)) {
+        startTrackPlaybackClock(track, trackPlaybackPosition(track));
+      }
       howl.loop(shouldLoopTrack(track));
       howl.rate(track.playbackRate ?? 1);
       fadeTrackGain(track, track.fadeIn > 0 ? 0 : 1, 0);
@@ -2830,6 +2896,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
         if (typeof id === 'number') {
           track.soundId = id;
         } else if (id !== undefined) {
+          trackPlaybackClocks.delete(howl);
           track.playRequested = false;
           track.playPending = false;
           track.status = 'paused';
@@ -2838,10 +2905,8 @@ export const useAudioStudioStore = defineStore('audioStudio', {
         // seek 已到结尾时 Howler 返回 undefined，随后异步派发 end；保留意图供 end 完成同步。
       } catch (err) {
         cancelTrackFade(track);
-        track.playRequested = false;
         track.playPending = false;
-        track.autoplayBlocked = true;
-        track.status = 'paused';
+        markTrackPlaybackBlocked(track);
         this.pendingRemotePlay = true;
         this.refreshPlaybackFlags();
         warnAudioSync('[AudioPlayback] start failed', err);
@@ -2919,6 +2984,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
         if (!track.playRequested) this.pauseTrack(type, { force: true, immediate: true });
         const target = Math.max(0, current + deltaSeconds);
         track.howl.seek(target);
+        rebaseTrackPlaybackClock(track, target);
         if (!track.playRequested) track.pausedPosition = target;
       });
       this.updateProgressFromPlayers();
@@ -2935,6 +3001,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
         if (track.howl) {
           if (!track.playRequested) this.pauseTrack(type, { force: true, immediate: true });
           track.howl.seek(target);
+          rebaseTrackPlaybackClock(track, target);
           if (!track.playRequested) track.pausedPosition = target;
         } else {
           track.pendingSeek = target;
@@ -2953,6 +3020,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       if (track.howl) {
         if (!track.playRequested) this.pauseTrack(type, { force: true, immediate: true });
         track.howl.seek(target);
+        rebaseTrackPlaybackClock(track, target);
         if (!track.playRequested) track.pausedPosition = target;
       } else {
         track.pendingSeek = target;
@@ -2982,12 +3050,14 @@ export const useAudioStudioStore = defineStore('audioStudio', {
     pauseTrack(type: AudioTrackType, options?: { force?: boolean; immediate?: boolean }) {
       const track = this.tracks[type];
       if (!track) return;
+      const pausePosition = trackPlaybackPosition(track);
       track.playRequested = false;
       track.autoplayBlocked = false;
       const howl = track.howl;
       if (howl?.state() === 'loaded' && track.pausedPosition == null) {
-        track.pausedPosition = howl.seek() as number;
+        track.pausedPosition = pausePosition;
       }
+      if (howl) trackPlaybackClocks.delete(howl);
       const finishPause = () => {
         if (this.tracks[type] !== track || track.howl !== howl || track.playRequested || !howl) return;
         howl.pause(track.soundId ?? undefined);
@@ -3061,6 +3131,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
     setTrackPlaybackRate(type: AudioTrackType, rate: number) {
       const track = this.tracks[type];
       if (!track) return;
+      rebaseTrackPlaybackClock(track, trackPlaybackPosition(track), rate);
       track.playbackRate = rate;
       if (track.howl) {
         track.howl.rate(rate);
@@ -3138,6 +3209,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       this.playbackRate = rate;
       DEFAULT_TRACK_TYPES.forEach((type) => {
         const track = this.tracks[type];
+        if (track) rebaseTrackPlaybackClock(track, trackPlaybackPosition(track), rate);
         track?.howl?.rate(rate);
       });
       if (!options?.force) {

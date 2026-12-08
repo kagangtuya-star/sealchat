@@ -8,6 +8,7 @@ type PlayableTrack = {
   status?: PlaybackStatus;
   howl?: PlayableHowl;
   playRequested?: boolean;
+  autoplayBlocked?: boolean;
 } | null | undefined;
 
 function safeHowlPlaying(howl?: PlayableHowl) {
@@ -26,7 +27,7 @@ export function isTrackPlaybackActive(track?: PlayableTrack) {
     return false;
   }
   if (typeof track.playRequested === 'boolean') {
-    return track.playRequested;
+    return track.playRequested && !track.autoplayBlocked;
   }
   return safeHowlPlaying(track.howl) || track.status === 'playing';
 }
@@ -39,6 +40,7 @@ export function normalizeTrackStatus(track?: PlayableTrack): PlaybackStatus {
   if (!track) {
     return 'idle';
   }
+  if (track.autoplayBlocked) return 'paused';
   if (track.playRequested === false && track.status === 'playing') {
     return 'paused';
   }
