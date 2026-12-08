@@ -279,6 +279,13 @@ func updateChannelIForm(user *model.UserModel, form *model.ChannelIFormModel, so
 	if err != nil {
 		return nil, false, newIFormMutationError(fiber.StatusBadRequest, err, err.Error())
 	}
+	if strings.TrimSpace(form.WorldAppID) != "" {
+		// App instance code and capabilities belong to the world app; the
+		// legacy editor may still resend them, so keep only display fields.
+		for _, key := range []string{"url", "embed_code", "bridge_policy", "template_ref", "template_overrides"} {
+			delete(updates, key)
+		}
+	}
 	if len(updates) == 0 {
 		return form, false, nil
 	}
@@ -465,6 +472,11 @@ func ChannelIFormMigrate(c *fiber.Ctx) error {
 	}
 	if len(selected) == 0 {
 		return wrapErrorStatus(c, fiber.StatusBadRequest, nil, "未找到可迁移的控件")
+	}
+	for _, form := range selected {
+		if strings.TrimSpace(form.WorldAppID) != "" {
+			return wrapErrorStatus(c, fiber.StatusBadRequest, nil, "频道应用实例不能复制或迁移，请在目标频道安装世界应用")
+		}
 	}
 	summary := []fiber.Map{}
 	for _, targetID := range targets {
@@ -1193,6 +1205,15 @@ func convertIFormViewToProtocol(item *service.ChannelIFormView) *protocol.Channe
 	protoItem.TemplateName = item.TemplateName
 	protoItem.TemplateMissing = item.TemplateMissing
 	protoItem.TemplateArchived = item.TemplateArchived
+	if app := item.App; app != nil {
+		protoItem.App = &protocol.ChannelIFormApp{
+			WorldAppID: app.WorldAppID, InstanceID: app.InstanceID, AppID: app.AppID, Name: app.Name, Version: app.Version,
+			Scope: app.Scope, WorldID: app.WorldID, OwnerChannelID: app.OwnerChannelID, PublicHash: app.PublicHash,
+			EntryURL: app.EntryURL, Enabled: app.Enabled, Available: app.Available,
+			Capabilities: append([]string{}, app.Capabilities...), MissingCapabilities: app.MissingCapabilities,
+			BackendStatus: app.BackendStatus, Generation: app.Generation,
+		}
+	}
 	return protoItem
 }
 

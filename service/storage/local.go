@@ -16,6 +16,16 @@ type localBackend struct {
 	fontRoot       string
 }
 
+// Embed public trees and private app packages live beside the upload root and
+// are never below an attachment static route.
+func (l *localBackend) embedAssetRoot() string {
+	return filepath.Join(filepath.Dir(l.attachmentRoot), "embed-assets")
+}
+
+func (l *localBackend) embedPackageRoot() string {
+	return filepath.Join(filepath.Dir(l.attachmentRoot), "embed-packages")
+}
+
 func newLocalBackend(uploadDir, audioDir, fontDir string) (*localBackend, error) {
 	if strings.TrimSpace(uploadDir) == "" {
 		uploadDir = "./data/upload"
@@ -51,6 +61,8 @@ func (l *localBackend) resolvePath(objectKey string) (string, error) {
 	case strings.HasPrefix(clean, "tts-private/"):
 		// A sibling of the upload root, never below an attachment static route.
 		return filepath.Join(filepath.Dir(l.attachmentRoot), ".sealchat-tts-private", strings.TrimPrefix(clean, "tts-private/")), nil
+	case strings.HasPrefix(filepath.ToSlash(clean), "embed-assets/"):
+		return filepath.Join(l.embedAssetRoot(), strings.TrimPrefix(filepath.ToSlash(clean), "embed-assets/")), nil
 	case strings.HasPrefix(clean, "attachments/"):
 		return filepath.Join(l.attachmentRoot, strings.TrimPrefix(clean, "attachments/")), nil
 	case strings.HasPrefix(clean, "audio/"):

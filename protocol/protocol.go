@@ -304,6 +304,28 @@ type ChannelIForm struct {
 	TemplateMissing   bool                      `json:"templateMissing,omitempty"`
 	TemplateArchived  bool                      `json:"templateArchived,omitempty"`
 	BridgePolicy      *ChannelIFormBridgePolicy `json:"bridgePolicy,omitempty"`
+	// App marks a Channel App instance; old clients ignore it and see a form
+	// without legacy bridge capabilities.
+	App *ChannelIFormApp `json:"app,omitempty"`
+}
+
+type ChannelIFormApp struct {
+	WorldAppID          string   `json:"worldAppId"`
+	InstanceID          string   `json:"instanceId"`
+	AppID               string   `json:"appId"`
+	Name                string   `json:"name"`
+	Version             string   `json:"version,omitempty"`
+	Scope               string   `json:"scope"`
+	WorldID             string   `json:"worldId"`
+	OwnerChannelID      string   `json:"ownerChannelId,omitempty"`
+	PublicHash          string   `json:"publicHash,omitempty"`
+	EntryURL            string   `json:"entryUrl,omitempty"`
+	Enabled             bool     `json:"enabled"`
+	Available           bool     `json:"available"`
+	Capabilities        []string `json:"capabilities"`
+	MissingCapabilities []string `json:"missingCapabilities,omitempty"`
+	BackendStatus       string   `json:"backendStatus"`
+	Generation          string   `json:"generation,omitempty"`
 }
 
 type ChannelIFormBridgePolicy struct {
@@ -315,17 +337,21 @@ type ChannelIFormBridgePolicy struct {
 type ChannelIFormEmbedEventPayload struct {
 	ScopeType string `json:"scopeType,omitempty"`
 	ScopeID   string `json:"scopeId,omitempty"`
-	EventID   string `json:"eventId"`
-	ChannelID string `json:"channelId"`
-	FormID    string `json:"formId"`
-	Seq       uint64 `json:"seq,omitempty"`
-	Key       string `json:"key,omitempty"`
-	Op        string `json:"op"`
-	Revision  uint64 `json:"revision,omitempty"`
-	Topic     string `json:"topic,omitempty"`
-	Payload   any    `json:"payload,omitempty"`
-	Value     any    `json:"value,omitempty"`
-	At        int64  `json:"at"`
+	// WorldID/OwnerScope are set for world-owned app namespaces; ChannelID is
+	// always the receiving channel.
+	WorldID    string `json:"worldId,omitempty"`
+	OwnerScope string `json:"ownerScope,omitempty"`
+	EventID    string `json:"eventId"`
+	ChannelID  string `json:"channelId"`
+	FormID     string `json:"formId"`
+	Seq        uint64 `json:"seq,omitempty"`
+	Key        string `json:"key,omitempty"`
+	Op         string `json:"op"`
+	Revision   uint64 `json:"revision,omitempty"`
+	Topic      string `json:"topic,omitempty"`
+	Payload    any    `json:"payload,omitempty"`
+	Value      any    `json:"value,omitempty"`
+	At         int64  `json:"at"`
 }
 
 type ChannelIFormMediaOptions struct {

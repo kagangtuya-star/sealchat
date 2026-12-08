@@ -7,6 +7,7 @@ import WorldAgentAccessLinkCard from "./WorldAgentAccessLinkCard.vue"
 import EmailNotificationManager from "@/views/split/components/EmailNotificationManager.vue"
 import UICustomizationManager from '@/components/ui-customization/UICustomizationManager.vue'
 import WorldPresentationSettings from '@/features/presentation/WorldPresentationSettings.vue'
+import WorldChannelApps from '@/features/channel-app/WorldChannelApps.vue'
 
 import { onMounted, ref, computed } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -169,6 +170,9 @@ const handleLeaveWorld = () => {
         <n-collapse-item name="ui-customization" title="界面与扩展">
           <WorldPresentationSettings :key="worldId" :world-id="worldId" />
           <UICustomizationManager :scope="{ type: 'world', worldId }" :export-name="detail.world.name || worldId" />
+        </n-collapse-item>
+        <n-collapse-item name="channel-apps" title="频道应用">
+          <WorldChannelApps :key="worldId" :world-id="worldId" />
         </n-collapse-item>
       </n-collapse>
     </n-card>

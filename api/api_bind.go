@@ -464,6 +464,9 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 		if strings.Contains(requestURI, "/api/v1/worlds/") && strings.Contains(requestURI, "/theater/packages/import") {
 			return fasthttp.RequestConfig{MaxRequestBodySize: service.TheaterPackageRequestBodyLimit()}
 		}
+		if isChannelAppUploadPath(requestURI) && int(channelAppUploadRequestLimit) > bodyLimit {
+			return fasthttp.RequestConfig{MaxRequestBodySize: int(channelAppUploadRequestLimit)}
+		}
 		return fasthttp.RequestConfig{MaxRequestBodySize: bodyLimit}
 	}
 	app.Use(certificateHTTPRedirectMiddleware(config))
@@ -555,6 +558,9 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	// Builtin channel tools stay outside frontend bundle and are opened only on
 	// the browser's explicit iframe request.
 	v1.Get("/channel-embed-tools/builtin/:key/assets/*", ChannelIFormBuiltinAsset)
+	// Channel App public frontend trees, managed documents, pinned libraries
+	// and SDK are read by opaque-origin iframes without cookies.
+	bindEmbedAssetPublicRoutes(v1, uiStatic)
 
 	bindLogProjectRoutes(v1)
 	v1Auth := v1.Group("")
@@ -938,6 +944,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	iform.Post("/migrate", ChannelIFormMigrate)
 	iform.Post("/world-share", ChannelIFormWorldShare)
 	v1Auth.Get("/channel-embed-tools/catalog", ChannelIFormTemplateCatalog)
+	bindChannelAppRoutes(v1Auth)
 
 	v1Auth.Post("/user-role-link", UserRoleLink)
 	v1Auth.Post("/user-role-unlink", UserRoleUnlink)
@@ -986,6 +993,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1AuthAdmin.Post("/admin/channel-embed-tools/templates/:templateId/restore", AdminChannelIFormTemplateRestore)
 	v1AuthAdmin.Get("/admin/channel-embed-tools/templates/:templateId/usage", AdminChannelIFormTemplateUsage)
 	v1AuthAdmin.Delete("/admin/channel-embed-tools/templates/:templateId", AdminChannelIFormTemplateDelete)
+	v1AuthAdmin.Post("/admin/channel-embed-tools/templates/:templateId/package", AdminChannelIFormTemplatePackage)
 	v1AuthAdmin.Get("/admin/character-card-templates", AdminCharacterCardTemplateList)
 	v1AuthAdmin.Get("/admin/character-card-templates/:id", AdminCharacterCardTemplateGet)
 	v1AuthAdmin.Post("/admin/character-card-templates", AdminCharacterCardTemplateCreate)
@@ -1010,6 +1018,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1AuthAdmin.Post("/admin/backup/delete", AdminBackupDelete)
 	v1AuthAdmin.Get("/admin/storage/status", AdminStorageStatus)
 	v1AuthAdmin.Post("/admin/storage/s3/test", AdminStorageS3Test)
+	v1AuthAdmin.Post("/admin/storage/embed-assets/probe", AdminEmbedAssetProbe)
 	v1AuthAdmin.Get("/admin/sqlite/vacuum/status", AdminSQLiteVacuumStatus)
 	v1AuthAdmin.Post("/admin/sqlite/vacuum", AdminSQLiteVacuumExecute)
 	v1AuthAdmin.Get("/admin/message-visible-char-count/status", AdminMessageVisibleCharCountStatus)

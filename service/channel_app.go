@@ -1,0 +1,927 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+
+	"sealchat/model"
+	"sealchat/pm"
+)
+
+var (
+	ErrChannelAppNotFound   = errors.New("频道应用不存在")
+	ErrChannelAppPermission = errors.New("没有权限管理频道应用")
+	ErrChannelAppConflict   = errors.New("世界中已存在同 id 的应用；替换来源请对该应用执行更新")
+	ErrChannelAppInvalid    = errors.New("频道应用参数无效")
+	ErrChannelAppDisabled   = errors.New("世界应用尚未启用")
+)
+
+// Round one stores backend code privately but never runs it.
+const (
+	ChannelAppBackendNone       = "none"
+	ChannelAppBackendNotEnabled = "stored-not-enabled"
+)
+
+type ChannelAppInvalidError struct{ Message string }
+
+func (e *ChannelAppInvalidError) Error() string { return e.Message }
+func (e *ChannelAppInvalidError) Unwrap() error { return ErrChannelAppInvalid }
+
+func channelAppInvalid(format string, args ...any) error {
+	return &ChannelAppInvalidError{Message: fmt.Sprintf(format, args...)}
+}
+
+// ResolvedChannelApp is the authoritative, server-side view of one instance.
+type ResolvedChannelApp struct {
+	Instance             *model.ChannelIFormModel
+	WorldApp             *model.WorldChannelAppModel
+	Package              *model.EmbedPackageModel
+	Manifest             ChannelAppManifest
+	Approved             []string
+	FrontendCapabilities []string
+	MissingCapabilities  []string
+	Generation           string
+}
+
+// ChannelAppView is attached to effective iForm DTOs. ChannelID of the DTO is
+// the viewing channel; OwnerChannelID/WorldID describe persistent ownership.
+type ChannelAppView struct {
+	WorldAppID          string   `json:"worldAppId"`
+	InstanceID          string   `json:"instanceId"`
+	AppID               string   `json:"appId"`
+	Name                string   `json:"name"`
+	Version             string   `json:"version,omitempty"`
+	Scope               string   `json:"scope"`
+	WorldID             string   `json:"worldId"`
+	OwnerChannelID      string   `json:"ownerChannelId,omitempty"`
+	PublicHash          string   `json:"publicHash,omitempty"`
+	EntryURL            string   `json:"entryUrl,omitempty"`
+	Enabled             bool     `json:"enabled"`
+	Available           bool     `json:"available"`
+	Capabilities        []string `json:"capabilities"`
+	MissingCapabilities []string `json:"missingCapabilities,omitempty"`
+	BackendStatus       string   `json:"backendStatus"`
+	Generation          string   `json:"generation,omitempty"`
+}
+
+func stringSetContains(values []string, value string) bool {
+	for _, item := range values {
+		if item == value {
+			return true
+		}
+	}
+	return false
+}
+
+func decodeStringList(raw string) []string {
+	values := []string{}
+	if raw != "" {
+		_ = json.Unmarshal([]byte(raw), &values)
+	}
+	if values == nil {
+		return []string{}
+	}
+	return values
+}
+
+// channelAppFrontendCapabilities intersects the frontend declaration with the
+// world approval. backend.call stays out until server execution exists.
+func channelAppFrontendCapabilities(manifest ChannelAppManifest, approved []string) (effective, missing []string) {
+	effective, missing = []string{}, []string{}
+	if manifest.Frontend == nil {
+		return
+	}
+	for _, capability := range manifest.Frontend.Capabilities {
+		if capability == "backend.call" || !HasChannelExtensionCapability(ChannelExtensionCapabilities, capability) {
+			continue
+		}
+		if stringSetContains(approved, capability) {
+			effective = append(effective, capability)
+		} else {
+			missing = append(missing, capability)
+		}
+	}
+	return
+}
+
+func channelAppRequestedCapabilities(manifest ChannelAppManifest) []string {
+	result := []string{}
+	if manifest.Frontend != nil {
+		result = append(result, manifest.Frontend.Capabilities...)
+	}
+	if manifest.Backend != nil {
+		for _, capability := range manifest.Backend.Capabilities {
+			if !stringSetContains(result, capability) {
+				result = append(result, capability)
+			}
+		}
+	}
+	return result
+}
+
+func channelAppGeneration(packageHash string, policyRevision, appRevision int64) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%d", packageHash, policyRevision, appRevision)))
+	return hex.EncodeToString(sum[:8])
+}
+
+// ChannelAppEntryURL is the SealChat-managed document URL; never a CDN URL.
+func ChannelAppEntryURL(pkg *model.EmbedPackageModel) string {
+	if pkg == nil {
+		return ""
+	}
+	return "/api/v1/embed-runtime/" + pkg.PublicHash + "/" + pkg.Hash + "/" + pkg.FrontendEntry
+}
+
+// resolveWorldAppPackage follows the platform template's current package or
+// the world upload; there is no per-channel code pointer.
+func resolveWorldAppPackage(app *model.WorldChannelAppModel) (*model.EmbedPackageModel, error) {
+	hash := app.PackageHash
+	if ref := strings.TrimSpace(app.TemplateRef); ref != "" {
+		origin, key, err := ParseChannelIFormTemplateRef(ref)
+		if err != nil || origin != "platform" {
+			return nil, ErrChannelAppNotFound
+		}
+		var template model.ChannelIFormTemplateModel
+		if err := model.GetDB().Where("id = ?", key).Limit(1).Find(&template).Error; err != nil {
+			return nil, err
+		}
+		if template.ID == "" || template.PackageHash == "" || template.Archived || !template.Enabled {
+			return nil, ErrChannelAppNotFound
+		}
+		hash = template.PackageHash
+	}
+	pkg, err := model.EmbedPackageGetByHash(hash)
+	if err != nil {
+		return nil, err
+	}
+	if pkg == nil {
+		return nil, ErrChannelAppNotFound
+	}
+	return pkg, nil
+}
+
+func resolveChannelAppWithRoot(instance *model.ChannelIFormModel, app *model.WorldChannelAppModel) (*ResolvedChannelApp, error) {
+	if instance == nil || app == nil || app.WorldID != instance.WorldID || instance.WorldAppID != app.ID {
+		return nil, ErrChannelAppNotFound
+	}
+	pkg, err := resolveWorldAppPackage(app)
+	if err != nil {
+		return nil, err
+	}
+	manifest, err := EmbedPackageManifest(pkg)
+	if err != nil {
+		return nil, err
+	}
+	approved := decodeStringList(app.ApprovedCapabilitiesJSON)
+	effective, missing := channelAppFrontendCapabilities(manifest, approved)
+	return &ResolvedChannelApp{
+		Instance: instance, WorldApp: app, Package: pkg, Manifest: manifest, Approved: approved,
+		FrontendCapabilities: effective, MissingCapabilities: missing,
+		Generation: channelAppGeneration(pkg.Hash, app.PolicyRevision, instance.AppRevision),
+	}, nil
+}
+
+// ResolveChannelAppInstance resolves instance → world app → package.
+func ResolveChannelAppInstance(instanceID string) (*ResolvedChannelApp, error) {
+	instance, err := model.ChannelAppInstanceGet(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	if instance == nil {
+		return nil, ErrChannelAppNotFound
+	}
+	app, err := model.WorldChannelAppGetByID(instance.WorldAppID)
+	if err != nil {
+		return nil, err
+	}
+	return resolveChannelAppWithRoot(instance, app)
+}
+
+// StorageOwner derives the namespace owner from persisted instance data.
+func (r *ResolvedChannelApp) StorageOwner() model.ChannelExtensionStorageOwner {
+	key := model.ChannelExtensionScope{Type: model.ChannelExtensionScopeApp, ID: r.Instance.ID}.StorageNamespaceKey()
+	if r.Instance.AppScope == model.ChannelAppScopeWorld {
+		return model.ChannelExtensionStorageOwner{Kind: model.StorageOwnerAppWorld, WorldID: r.Instance.WorldID, NamespaceKey: key}
+	}
+	return model.ChannelExtensionStorageOwner{Kind: model.StorageOwnerAppChannel, ChannelID: r.Instance.ChannelID, WorldID: r.Instance.WorldID, NamespaceKey: key}
+}
+
+func (r *ResolvedChannelApp) View() *ChannelAppView {
+	backend := ChannelAppBackendNone
+	if r.Manifest.Backend != nil {
+		backend = ChannelAppBackendNotEnabled
+	}
+	return &ChannelAppView{
+		WorldAppID: r.WorldApp.ID, InstanceID: r.Instance.ID, AppID: r.WorldApp.AppID,
+		Name: r.Manifest.Name, Version: r.Manifest.Version, Scope: r.Instance.AppScope,
+		WorldID: r.Instance.WorldID, OwnerChannelID: r.Instance.ChannelID,
+		PublicHash: r.Package.PublicHash, EntryURL: ChannelAppEntryURL(r.Package),
+		Enabled: r.WorldApp.Enabled, Available: true,
+		Capabilities: r.FrontendCapabilities, MissingCapabilities: r.MissingCapabilities,
+		BackendStatus: backend, Generation: r.Generation,
+	}
+}
+
+// applyChannelAppViews replaces code/capability fields of app instance rows
+// with values resolved from their world app. Unavailable apps get no URL.
+func applyChannelAppViews(items []*ChannelIFormView) {
+	roots := map[string]*model.WorldChannelAppModel{}
+	for _, item := range items {
+		if item == nil || item.ChannelIFormModel == nil || item.WorldAppID == "" {
+			continue
+		}
+		root, ok := roots[item.WorldAppID]
+		if !ok {
+			root, _ = model.WorldChannelAppGetByID(item.WorldAppID)
+			roots[item.WorldAppID] = root
+		}
+		form := *item.ChannelIFormModel
+		form.Url, form.EmbedCode = "", ""
+		form.BridgePolicy = model.ChannelIFormBridgePolicy{}
+		resolved, err := resolveChannelAppWithRoot(item.ChannelIFormModel, root)
+		if err != nil {
+			item.App = &ChannelAppView{WorldAppID: item.WorldAppID, InstanceID: item.ID, Scope: item.AppScope, WorldID: item.WorldID, OwnerChannelID: item.ChannelIFormModel.ChannelID, Capabilities: []string{}, BackendStatus: ChannelAppBackendNone}
+			if root != nil {
+				item.App.AppID, item.App.Enabled = root.AppID, root.Enabled
+			}
+			item.ChannelIFormModel = &form
+			continue
+		}
+		view := resolved.View()
+		item.App = view
+		if view.Enabled {
+			form.Url = view.EntryURL
+			// Managed apps only ever handshake from an opaque origin.
+			form.BridgePolicy = model.ChannelIFormBridgePolicy{Enabled: true, Capabilities: append([]string(nil), view.Capabilities...)}
+		}
+		item.ChannelIFormModel = &form
+	}
+}
+
+func canManageWorldChannelApps(actorID, worldID string) bool {
+	return actorID != "" && (IsWorldAdmin(worldID, actorID) || pm.CanWithSystemRole(actorID, pm.PermModAdmin))
+}
+
+// CanManageChannelAppInstances mirrors the iForm management rule.
+func CanManageChannelAppInstances(actorID, channelID string) bool {
+	if actorID == "" || channelID == "" {
+		return false
+	}
+	if pm.CanWithChannelRole(actorID, channelID, pm.PermFuncChannelIFormManage) {
+		return true
+	}
+	channel, err := model.ChannelGet(channelID)
+	return err == nil && channel != nil && channel.UserID == actorID
+}
+
+func requireActiveWorld(worldID string) error {
+	world, err := GetWorldByID(worldID)
+	if err != nil || world == nil || world.Status != "active" {
+		return ErrChannelAppNotFound
+	}
+	return nil
+}
+
+// WorldChannelAppDTO is the management view. Config, schema and secret state
+// are only filled for world managers; secret values are never returned.
+type WorldChannelAppDTO struct {
+	ID                            string                           `json:"id"`
+	WorldID                       string                           `json:"worldId"`
+	AppID                         string                           `json:"appId"`
+	Name                          string                           `json:"name"`
+	Version                       string                           `json:"version,omitempty"`
+	Source                        string                           `json:"source"`
+	TemplateRef                   string                           `json:"templateRef,omitempty"`
+	PackageHash                   string                           `json:"packageHash,omitempty"`
+	PublicHash                    string                           `json:"publicHash,omitempty"`
+	Available                     bool                             `json:"available"`
+	Enabled                       bool                             `json:"enabled"`
+	PolicyRevision                int64                            `json:"policyRevision"`
+	RequestedFrontendCapabilities []string                         `json:"requestedFrontendCapabilities"`
+	RequestedBackendCapabilities  []string                         `json:"requestedBackendCapabilities"`
+	ApprovedCapabilities          []string                         `json:"approvedCapabilities"`
+	EffectiveFrontendCapabilities []string                         `json:"effectiveFrontendCapabilities"`
+	MissingCapabilities           []string                         `json:"missingCapabilities"`
+	HasBackend                    bool                             `json:"hasBackend"`
+	BackendStatus                 string                           `json:"backendStatus"`
+	DefaultScope                  string                           `json:"defaultScope,omitempty"`
+	Builtins                      map[string]string                `json:"builtins,omitempty"`
+	NetworkOrigins                []string                         `json:"networkOrigins,omitempty"`
+	ConfigSchema                  map[string]ChannelAppConfigField `json:"configSchema,omitempty"`
+	Config                        map[string]any                   `json:"config,omitempty"`
+	SecretsConfigured             map[string]bool                  `json:"secretsConfigured,omitempty"`
+	ConfigMissing                 []string                         `json:"configMissing,omitempty"`
+	AssetBackend                  string                           `json:"assetBackend,omitempty"`
+	CDNReady                      bool                             `json:"cdnReady"`
+	CDNReason                     string                           `json:"cdnReason,omitempty"`
+	InstanceCount                 int64                            `json:"instanceCount"`
+	CanManage                     bool                             `json:"canManage"`
+	CreatedAt                     int64                            `json:"createdAt"`
+	UpdatedAt                     int64                            `json:"updatedAt"`
+}
+
+func buildWorldChannelAppDTO(app *model.WorldChannelAppModel, canManage bool) *WorldChannelAppDTO {
+	dto := &WorldChannelAppDTO{
+		ID: app.ID, WorldID: app.WorldID, AppID: app.AppID, TemplateRef: app.TemplateRef, PackageHash: app.PackageHash,
+		Enabled: app.Enabled, PolicyRevision: app.PolicyRevision, Source: "upload",
+		RequestedFrontendCapabilities: []string{}, RequestedBackendCapabilities: []string{},
+		ApprovedCapabilities: decodeStringList(app.ApprovedCapabilitiesJSON), EffectiveFrontendCapabilities: []string{},
+		MissingCapabilities: []string{}, BackendStatus: ChannelAppBackendNone, CanManage: canManage,
+		CreatedAt: app.CreatedAt.UnixMilli(), UpdatedAt: app.UpdatedAt.UnixMilli(),
+	}
+	if app.TemplateRef != "" {
+		dto.Source = "template"
+	}
+	_ = model.GetDB().Model(&model.ChannelIFormModel{}).Where("world_app_id = ?", app.ID).Count(&dto.InstanceCount).Error
+	pkg, err := resolveWorldAppPackage(app)
+	if err != nil {
+		dto.Name = app.AppID
+		return dto
+	}
+	manifest, _ := EmbedPackageManifest(pkg)
+	dto.Available, dto.Name, dto.Version, dto.PublicHash = true, manifest.Name, manifest.Version, pkg.PublicHash
+	if app.TemplateRef != "" {
+		dto.PackageHash = pkg.Hash
+	}
+	if manifest.Frontend != nil {
+		dto.RequestedFrontendCapabilities = append(dto.RequestedFrontendCapabilities, manifest.Frontend.Capabilities...)
+	}
+	if manifest.Backend != nil {
+		dto.HasBackend, dto.BackendStatus, dto.DefaultScope = true, ChannelAppBackendNotEnabled, manifest.Backend.DefaultScope
+		dto.RequestedBackendCapabilities = append(dto.RequestedBackendCapabilities, manifest.Backend.Capabilities...)
+	}
+	dto.EffectiveFrontendCapabilities, dto.MissingCapabilities = channelAppFrontendCapabilities(manifest, dto.ApprovedCapabilities)
+	dto.Builtins = manifest.Builtins
+	if manifest.Network != nil {
+		dto.NetworkOrigins = manifest.Network.Origins
+	}
+	publication := parseEmbedPublication(pkg)
+	dto.AssetBackend, dto.CDNReady, dto.CDNReason = string(publication.Backend), publication.CDN.Ready, publication.CDN.Reason
+	if !canManage {
+		return dto
+	}
+	dto.ConfigSchema = manifest.ConfigSchema
+	config := map[string]any{}
+	if app.ConfigJSON != "" {
+		_ = json.Unmarshal([]byte(app.ConfigJSON), &config)
+	}
+	secrets := map[string]string{}
+	if app.SecretsJSON != "" {
+		_ = json.Unmarshal([]byte(app.SecretsJSON), &secrets)
+	}
+	dto.Config, dto.SecretsConfigured, dto.ConfigMissing = map[string]any{}, map[string]bool{}, []string{}
+	keys := make([]string, 0, len(manifest.ConfigSchema))
+	for key := range manifest.ConfigSchema {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		field := manifest.ConfigSchema[key]
+		if field.Secret {
+			dto.SecretsConfigured[key] = secrets[key] != ""
+			if field.Required && secrets[key] == "" {
+				dto.ConfigMissing = append(dto.ConfigMissing, key)
+			}
+			continue
+		}
+		if value, ok := config[key]; ok {
+			dto.Config[key] = value
+		} else if field.Default != nil {
+			dto.Config[key] = field.Default
+		} else if field.Required {
+			dto.ConfigMissing = append(dto.ConfigMissing, key)
+		}
+	}
+	return dto
+}
+
+// ListWorldChannelApps is readable by world members so channel managers can
+// install approved apps; only world managers receive configuration.
+func ListWorldChannelApps(actorID, worldID string) ([]*WorldChannelAppDTO, error) {
+	if err := requireActiveWorld(worldID); err != nil {
+		return nil, err
+	}
+	canManage := canManageWorldChannelApps(actorID, worldID)
+	if !canManage && !IsWorldMember(worldID, actorID) {
+		return nil, ErrChannelAppPermission
+	}
+	apps, err := model.WorldChannelAppList(worldID)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]*WorldChannelAppDTO, 0, len(apps))
+	for _, app := range apps {
+		result = append(result, buildWorldChannelAppDTO(app, canManage))
+	}
+	return result, nil
+}
+
+func GetWorldChannelApp(actorID, worldID, worldAppID string) (*WorldChannelAppDTO, error) {
+	if err := requireActiveWorld(worldID); err != nil {
+		return nil, err
+	}
+	canManage := canManageWorldChannelApps(actorID, worldID)
+	if !canManage && !IsWorldMember(worldID, actorID) {
+		return nil, ErrChannelAppPermission
+	}
+	app, err := model.WorldChannelAppGet(worldID, worldAppID)
+	if err != nil {
+		return nil, err
+	}
+	if app == nil {
+		return nil, ErrChannelAppNotFound
+	}
+	return buildWorldChannelAppDTO(app, canManage), nil
+}
+
+// ChannelAppImportSource is either an uploaded ZIP path or a platform template.
+type ChannelAppImportSource struct {
+	ZipPath     string
+	TemplateRef string
+}
+
+func channelAppPackageFromSource(ctx context.Context, actorID string, source ChannelAppImportSource) (*model.EmbedPackageModel, string, error) {
+	if ref := strings.TrimSpace(source.TemplateRef); ref != "" {
+		origin, key, err := ParseChannelIFormTemplateRef(ref)
+		if err != nil || origin != "platform" {
+			return nil, "", channelAppInvalid("只能从平台应用模板导入")
+		}
+		app := &model.WorldChannelAppModel{TemplateRef: "platform:" + key}
+		pkg, err := resolveWorldAppPackage(app)
+		if err != nil {
+			return nil, "", channelAppInvalid("平台模板不可用或不是应用包模板")
+		}
+		return pkg, app.TemplateRef, nil
+	}
+	if strings.TrimSpace(source.ZipPath) == "" {
+		return nil, "", channelAppInvalid("缺少应用包")
+	}
+	validated, err := ValidateEmbedPackageZip(source.ZipPath)
+	if err != nil {
+		return nil, "", err
+	}
+	defer validated.Cleanup()
+	pkg, err := StoreEmbedPackage(ctx, validated, source.ZipPath, actorID)
+	return pkg, "", err
+}
+
+// ImportWorldChannelApp creates a disabled world app. Importing an id that
+// already exists never silently replaces its source.
+func ImportWorldChannelApp(ctx context.Context, actorID, worldID string, source ChannelAppImportSource) (*WorldChannelAppDTO, error) {
+	if err := requireActiveWorld(worldID); err != nil {
+		return nil, err
+	}
+	if !canManageWorldChannelApps(actorID, worldID) {
+		return nil, ErrChannelAppPermission
+	}
+	pkg, templateRef, err := channelAppPackageFromSource(ctx, actorID, source)
+	if err != nil {
+		return nil, err
+	}
+	if existing, err := model.WorldChannelAppGetByAppID(worldID, pkg.AppID); err != nil {
+		return nil, err
+	} else if existing != nil {
+		return nil, ErrChannelAppConflict
+	}
+	app := &model.WorldChannelAppModel{WorldID: worldID, AppID: pkg.AppID, TemplateRef: templateRef, ApprovedCapabilitiesJSON: "[]", CreatedBy: actorID, UpdatedBy: actorID}
+	if templateRef == "" {
+		app.PackageHash = pkg.Hash
+	}
+	if err := model.GetDB().Create(app).Error; err != nil {
+		if existing, _ := model.WorldChannelAppGetByAppID(worldID, pkg.AppID); existing != nil {
+			return nil, ErrChannelAppConflict
+		}
+		return nil, err
+	}
+	return buildWorldChannelAppDTO(app, true), nil
+}
+
+// UpdateWorldChannelAppSource is the explicit source replacement: code changes
+// automatically, while id, instances, config, secrets, approvals and storage
+// stay. New capabilities are never auto-approved.
+func UpdateWorldChannelAppSource(ctx context.Context, actorID, worldID, worldAppID string, source ChannelAppImportSource) (*WorldChannelAppDTO, error) {
+	if err := requireActiveWorld(worldID); err != nil {
+		return nil, err
+	}
+	if !canManageWorldChannelApps(actorID, worldID) {
+		return nil, ErrChannelAppPermission
+	}
+	app, err := model.WorldChannelAppGet(worldID, worldAppID)
+	if err != nil {
+		return nil, err
+	}
+	if app == nil {
+		return nil, ErrChannelAppNotFound
+	}
+	pkg, templateRef, err := channelAppPackageFromSource(ctx, actorID, source)
+	if err != nil {
+		return nil, err
+	}
+	if pkg.AppID != app.AppID {
+		return nil, channelAppInvalid("新包的 manifest id（%s）与当前应用（%s）不一致", pkg.AppID, app.AppID)
+	}
+	packageHash := ""
+	if templateRef == "" {
+		packageHash = pkg.Hash
+	}
+	if err := model.WorldChannelAppUpdate(worldID, worldAppID, map[string]any{"template_ref": templateRef, "package_hash": packageHash, "updated_by": actorID}); err != nil {
+		return nil, err
+	}
+	app, err = model.WorldChannelAppGet(worldID, worldAppID)
+	if err != nil || app == nil {
+		return nil, ErrChannelAppNotFound
+	}
+	return buildWorldChannelAppDTO(app, true), nil
+}
+
+// WorldChannelAppPatch changes only world-level policy. Secrets map nil to
+// "clear"; omitted keys stay unchanged.
+type WorldChannelAppPatch struct {
+	Enabled              *bool              `json:"enabled"`
+	ApprovedCapabilities *[]string          `json:"approvedCapabilities"`
+	Config               map[string]any     `json:"config"`
+	Secrets              map[string]*string `json:"secrets"`
+}
+
+func PatchWorldChannelApp(actorID, worldID, worldAppID string, patch WorldChannelAppPatch) (*WorldChannelAppDTO, error) {
+	if err := requireActiveWorld(worldID); err != nil {
+		return nil, err
+	}
+	if !canManageWorldChannelApps(actorID, worldID) {
+		return nil, ErrChannelAppPermission
+	}
+	app, err := model.WorldChannelAppGet(worldID, worldAppID)
+	if err != nil {
+		return nil, err
+	}
+	if app == nil {
+		return nil, ErrChannelAppNotFound
+	}
+	pkg, err := resolveWorldAppPackage(app)
+	if err != nil {
+		return nil, channelAppInvalid("应用代码来源不可用")
+	}
+	manifest, err := EmbedPackageManifest(pkg)
+	if err != nil {
+		return nil, err
+	}
+	updates := map[string]any{"updated_by": actorID}
+	if patch.Enabled != nil {
+		updates["enabled"] = *patch.Enabled
+	}
+	if patch.ApprovedCapabilities != nil {
+		requested := channelAppRequestedCapabilities(manifest)
+		approved := []string{}
+		for _, capability := range *patch.ApprovedCapabilities {
+			capability = strings.TrimSpace(capability)
+			if !stringSetContains(requested, capability) {
+				return nil, channelAppInvalid("只能批准应用声明的能力：%s", capability)
+			}
+			if !stringSetContains(approved, capability) {
+				approved = append(approved, capability)
+			}
+		}
+		sort.Strings(approved)
+		current := decodeStringList(app.ApprovedCapabilitiesJSON)
+		sort.Strings(current)
+		if strings.Join(current, "\x00") != strings.Join(approved, "\x00") {
+			data, _ := json.Marshal(approved)
+			updates["approved_capabilities_json"] = string(data)
+			updates["policy_revision"] = gorm.Expr("policy_revision + 1")
+		}
+	}
+	if patch.Config != nil {
+		config := map[string]any{}
+		if app.ConfigJSON != "" {
+			_ = json.Unmarshal([]byte(app.ConfigJSON), &config)
+		}
+		for key, value := range patch.Config {
+			field, ok := manifest.ConfigSchema[key]
+			if !ok || field.Secret {
+				return nil, channelAppInvalid("未知或机密配置项：%s", key)
+			}
+			if value == nil {
+				delete(config, key)
+				continue
+			}
+			if !channelAppConfigValueMatches(field.Type, value) {
+				return nil, channelAppInvalid("配置项 %s 类型应为 %s", key, field.Type)
+			}
+			if text, ok := value.(string); ok && len(text) > 4096 {
+				return nil, channelAppInvalid("配置项 %s 过长", key)
+			}
+			config[key] = value
+		}
+		data, _ := json.Marshal(config)
+		updates["config_json"] = string(data)
+	}
+	if patch.Secrets != nil {
+		secrets := map[string]string{}
+		if app.SecretsJSON != "" {
+			_ = json.Unmarshal([]byte(app.SecretsJSON), &secrets)
+		}
+		for key, value := range patch.Secrets {
+			field, ok := manifest.ConfigSchema[key]
+			if !ok || !field.Secret {
+				return nil, channelAppInvalid("未知机密配置项：%s", key)
+			}
+			if value == nil || *value == "" {
+				delete(secrets, key)
+				continue
+			}
+			if len(*value) > 4096 {
+				return nil, channelAppInvalid("机密配置 %s 过长", key)
+			}
+			secrets[key] = *value
+		}
+		data, _ := json.Marshal(secrets)
+		updates["secrets_json"] = string(data)
+	}
+	if err := model.WorldChannelAppUpdate(worldID, worldAppID, updates); err != nil {
+		return nil, err
+	}
+	app, err = model.WorldChannelAppGet(worldID, worldAppID)
+	if err != nil || app == nil {
+		return nil, ErrChannelAppNotFound
+	}
+	return buildWorldChannelAppDTO(app, true), nil
+}
+
+// ChannelAppAffectedChannels lists channels whose effective iForm list shows
+// instances of this world app.
+func ChannelAppAffectedChannels(worldID, worldAppID string) ([]string, error) {
+	instances, err := model.ChannelAppInstanceList(worldAppID)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]struct{}{}
+	result := []string{}
+	add := func(id string) {
+		if _, ok := seen[id]; !ok && id != "" {
+			seen[id] = struct{}{}
+			result = append(result, id)
+		}
+	}
+	worldWide := false
+	for _, instance := range instances {
+		if instance.AppScope == model.ChannelAppScopeWorld {
+			worldWide = true
+		}
+		add(instance.ChannelID)
+	}
+	if worldWide {
+		channels, err := ChannelAppWorldChannelIDs(worldID)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range channels {
+			add(id)
+		}
+	}
+	return result, nil
+}
+
+// ChannelAppWorldChannelIDs lists active channels of a world in stable order.
+func ChannelAppWorldChannelIDs(worldID string) ([]string, error) {
+	var ids []string
+	err := model.GetDB().Model(&model.ChannelModel{}).Where("world_id = ? AND status = ?", worldID, model.ChannelStatusActive).
+		Order("created_at ASC").Order("id ASC").Pluck("id", &ids).Error
+	return ids, err
+}
+
+// DeleteWorldChannelApp is the explicit uninstall; world archive never calls it.
+func DeleteWorldChannelApp(actorID, worldID, worldAppID string) ([]string, error) {
+	if !canManageWorldChannelApps(actorID, worldID) {
+		return nil, ErrChannelAppPermission
+	}
+	app, err := model.WorldChannelAppGet(worldID, worldAppID)
+	if err != nil {
+		return nil, err
+	}
+	if app == nil {
+		return nil, ErrChannelAppNotFound
+	}
+	affected, err := ChannelAppAffectedChannels(worldID, worldAppID)
+	if err != nil {
+		return nil, err
+	}
+	err = model.GetDB().Transaction(func(tx *gorm.DB) error {
+		return model.WorldChannelAppDeleteTx(tx, worldID, worldAppID)
+	})
+	return affected, err
+}
+
+// ChannelAppInstanceRequest describes a new instance. Display fields only;
+// capabilities and configuration are inherited from the world app.
+type ChannelAppInstanceRequest struct {
+	Scope         string `json:"scope"`
+	ChannelID     string `json:"channelId"`
+	Name          string `json:"name"`
+	DefaultWidth  int    `json:"defaultWidth"`
+	DefaultHeight int    `json:"defaultHeight"`
+}
+
+type ChannelAppInstanceDTO struct {
+	ID             string `json:"id"`
+	WorldAppID     string `json:"worldAppId"`
+	Scope          string `json:"scope"`
+	WorldID        string `json:"worldId"`
+	OwnerChannelID string `json:"ownerChannelId,omitempty"`
+	Name           string `json:"name"`
+	DefaultWidth   int    `json:"defaultWidth"`
+	DefaultHeight  int    `json:"defaultHeight"`
+	CreatedAt      int64  `json:"createdAt"`
+}
+
+func channelAppInstanceDTO(instance *model.ChannelIFormModel) *ChannelAppInstanceDTO {
+	return &ChannelAppInstanceDTO{ID: instance.ID, WorldAppID: instance.WorldAppID, Scope: instance.AppScope, WorldID: instance.WorldID, OwnerChannelID: instance.ChannelID, Name: instance.Name, DefaultWidth: instance.DefaultWidth, DefaultHeight: instance.DefaultHeight, CreatedAt: instance.CreatedAt.UnixMilli()}
+}
+
+func ListChannelAppInstances(actorID, worldID, worldAppID string) ([]*ChannelAppInstanceDTO, error) {
+	if !canManageWorldChannelApps(actorID, worldID) && !IsWorldMember(worldID, actorID) {
+		return nil, ErrChannelAppPermission
+	}
+	app, err := model.WorldChannelAppGet(worldID, worldAppID)
+	if err != nil {
+		return nil, err
+	}
+	if app == nil {
+		return nil, ErrChannelAppNotFound
+	}
+	instances, err := model.ChannelAppInstanceList(worldAppID)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]*ChannelAppInstanceDTO, 0, len(instances))
+	for _, instance := range instances {
+		result = append(result, channelAppInstanceDTO(instance))
+	}
+	return result, nil
+}
+
+// CreateChannelAppInstance installs an approved world app as a world instance
+// (world managers) or as an instance owned by one channel (channel iForm
+// managers). It never copies code, configuration or capabilities.
+func CreateChannelAppInstance(actorID, worldID, worldAppID string, request ChannelAppInstanceRequest) (*ChannelAppInstanceDTO, error) {
+	if err := requireActiveWorld(worldID); err != nil {
+		return nil, err
+	}
+	app, err := model.WorldChannelAppGet(worldID, worldAppID)
+	if err != nil {
+		return nil, err
+	}
+	if app == nil {
+		return nil, ErrChannelAppNotFound
+	}
+	if !app.Enabled {
+		return nil, ErrChannelAppDisabled
+	}
+	pkg, err := resolveWorldAppPackage(app)
+	if err != nil {
+		return nil, channelAppInvalid("应用代码来源不可用")
+	}
+	instance := &model.ChannelIFormModel{WorldAppID: app.ID, WorldID: worldID, AppScope: request.Scope, CreatedBy: actorID, UpdatedBy: actorID, AllowPopout: true}
+	switch request.Scope {
+	case model.ChannelAppScopeWorld:
+		if !canManageWorldChannelApps(actorID, worldID) {
+			return nil, ErrChannelAppPermission
+		}
+	case model.ChannelAppScopeChannel:
+		channelID := strings.TrimSpace(request.ChannelID)
+		channel, err := model.ChannelGet(channelID)
+		if err != nil || channel == nil || channel.ID == "" || channel.WorldID != worldID || channel.Status != model.ChannelStatusActive {
+			return nil, ErrChannelAppNotFound
+		}
+		if !CanManageChannelAppInstances(actorID, channelID) && !canManageWorldChannelApps(actorID, worldID) {
+			return nil, ErrChannelAppPermission
+		}
+		instance.ChannelID = channelID
+	default:
+		return nil, channelAppInvalid("scope 只能是 world 或 channel")
+	}
+	instance.Name = strings.TrimSpace(request.Name)
+	if instance.Name == "" {
+		instance.Name = pkg.Name
+	}
+	if len([]rune(instance.Name)) > 100 {
+		return nil, channelAppInvalid("名称过长")
+	}
+	instance.DefaultWidth, instance.DefaultHeight = request.DefaultWidth, request.DefaultHeight
+	if instance.DefaultWidth <= 0 {
+		instance.DefaultWidth = 720
+	}
+	if instance.DefaultHeight <= 0 {
+		instance.DefaultHeight = 520
+	}
+	instance.OrderIndex = int(time.Now().Unix())
+	if err := model.ChannelAppInstanceCreate(instance); err != nil {
+		return nil, err
+	}
+	return channelAppInstanceDTO(instance), nil
+}
+
+// DeleteChannelAppInstance removes one instance and only its own namespace.
+func DeleteChannelAppInstance(actorID, worldID, worldAppID, instanceID string) ([]string, error) {
+	instance, err := model.ChannelAppInstanceGet(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	if instance == nil || instance.WorldID != worldID || instance.WorldAppID != worldAppID {
+		return nil, ErrChannelAppNotFound
+	}
+	affected := []string{}
+	if instance.AppScope == model.ChannelAppScopeWorld {
+		if !canManageWorldChannelApps(actorID, worldID) {
+			return nil, ErrChannelAppPermission
+		}
+		if affected, err = ChannelAppWorldChannelIDs(worldID); err != nil {
+			return nil, err
+		}
+	} else {
+		if !CanManageChannelAppInstances(actorID, instance.ChannelID) && !canManageWorldChannelApps(actorID, worldID) {
+			return nil, ErrChannelAppPermission
+		}
+		affected = append(affected, instance.ChannelID)
+	}
+	err = model.GetDB().Transaction(func(tx *gorm.DB) error {
+		return model.ChannelAppInstanceDeleteTx(tx, instanceID)
+	})
+	return affected, err
+}
+
+// ExportWorldChannelApp returns the private validated archive. It contains the
+// manifest and code only; config, secrets and tokens live in the database.
+func ExportWorldChannelApp(actorID, worldID, worldAppID string) (string, string, error) {
+	if !canManageWorldChannelApps(actorID, worldID) {
+		return "", "", ErrChannelAppPermission
+	}
+	app, err := model.WorldChannelAppGet(worldID, worldAppID)
+	if err != nil {
+		return "", "", err
+	}
+	if app == nil {
+		return "", "", ErrChannelAppNotFound
+	}
+	pkg, err := resolveWorldAppPackage(app)
+	if err != nil {
+		return "", "", err
+	}
+	name := pkg.AppID
+	if pkg.Version != "" {
+		name += "-" + pkg.Version
+	}
+	return pkg.PrivateArchivePath, sanitizeChannelAppFilename(name) + ".zip", nil
+}
+
+func sanitizeChannelAppFilename(value string) string {
+	var builder strings.Builder
+	for _, r := range value {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_' {
+			builder.WriteRune(r)
+		} else {
+			builder.WriteRune('_')
+		}
+	}
+	if builder.Len() == 0 {
+		return "channel-app"
+	}
+	return builder.String()
+}
+
+// SetChannelIFormTemplatePackage turns a platform template into an app
+// template. World apps following it switch code automatically.
+func SetChannelIFormTemplatePackage(ctx context.Context, actorID, templateID, zipPath string) (*model.EmbedPackageModel, error) {
+	var template model.ChannelIFormTemplateModel
+	if err := model.GetDB().Where("id = ?", templateID).Limit(1).Find(&template).Error; err != nil {
+		return nil, err
+	}
+	if template.ID == "" {
+		return nil, ErrChannelIFormTemplateMissing
+	}
+	validated, err := ValidateEmbedPackageZip(zipPath)
+	if err != nil {
+		return nil, err
+	}
+	defer validated.Cleanup()
+	pkg, err := StoreEmbedPackage(ctx, validated, zipPath, actorID)
+	if err != nil {
+		return nil, err
+	}
+	if template.PackageHash != "" {
+		if previous, _ := model.EmbedPackageGetByHash(template.PackageHash); previous != nil && previous.AppID != pkg.AppID {
+			return nil, channelAppInvalid("模板已绑定应用 %s，不能替换为 %s", previous.AppID, pkg.AppID)
+		}
+	}
+	err = model.GetDB().Model(&model.ChannelIFormTemplateModel{}).Where("id = ?", template.ID).
+		Updates(map[string]any{"package_hash": pkg.Hash, "updated_by": actorID, "updated_at": time.Now()}).Error
+	return pkg, err
+}

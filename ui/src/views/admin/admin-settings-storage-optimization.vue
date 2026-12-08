@@ -102,10 +102,12 @@ const s3ModuleOptions = [
   { key: 'ttsEnabled', label: 'TTS 结果' },
   { key: 'theaterEnabled', label: '小剧场资源' },
   { key: 'fontsEnabled', label: '字体资源' },
+  { key: 'embedAssetsEnabled', label: '频道应用公共资源' },
 ] as const
 type S3ModuleKey = typeof s3ModuleOptions[number]['key']
 const moduleChecked = (key: S3ModuleKey) => {
   if (key === 'ttsEnabled') return s3Config.value.ttsEnabled ?? false
+  if (key === 'embedAssetsEnabled') return s3Config.value.embedAssetsEnabled ?? false
   if (key === 'theaterEnabled' && s3Config.value.theaterEnabled == null) {
     return (s3Config.value.attachmentsEnabled ?? true) && (s3Config.value.audioEnabled ?? true)
   }
@@ -114,6 +116,20 @@ const moduleChecked = (key: S3ModuleKey) => {
 const moduleIndeterminate = (key: S3ModuleKey) => {
   if (key !== 'theaterEnabled' || s3Config.value.theaterEnabled != null) return false
   return (s3Config.value.attachmentsEnabled ?? true) !== (s3Config.value.audioEnabled ?? true)
+}
+const embedProbe = ref<{ remoteReady: boolean; uploadOk: boolean; gatewayInUse: boolean; message: string; cdn?: { ready: boolean; reason?: string } } | null>(null)
+const embedProbing = ref(false)
+const probeEmbedAssets = async () => {
+  if (embedProbing.value) return
+  embedProbing.value = true
+  try {
+    const resp = await api.post('/api/v1/admin/storage/embed-assets/probe', {}, { timeout: 60000 })
+    embedProbe.value = resp.data
+  } catch (error: any) {
+    embedProbe.value = { remoteReady: false, uploadOk: false, gatewayInUse: true, message: error?.response?.data?.message || '探测失败' }
+  } finally {
+    embedProbing.value = false
+  }
 }
 const backendLabel = (backend?: string) => backend === 's3' ? 'S3' : backend === 'local' ? '本地' : '未知'
 
@@ -770,6 +786,11 @@ onMounted(async () => {
               {{ option.label }}
               <span v-if="option.key === 'theaterEnabled' && s3Config.theaterEnabled == null" class="s3-inherit-label">（继承附件/音频）</span>
             </n-checkbox>
+          </div>
+          <div class="s3-test-row">
+            <n-button size="small" :loading="embedProbing" @click="probeEmbedAssets">探测频道应用 CDN 直读</n-button>
+            <n-text v-if="embedProbe" :type="embedProbe.gatewayInUse ? 'warning' : 'success'">{{ embedProbe.message }}<template v-if="embedProbe.cdn?.reason">（{{ embedProbe.cdn.reason }}）</template></n-text>
+            <span v-else class="s3-hint">频道应用资源只在公开读取、CORS 与 MIME 均通过时走 CDN，否则自动由 SealChat 网关提供，无需为 Bucket 配置 CORS。使用已保存的运行配置。</span>
           </div>
           <div class="s3-test-row">
             <n-button size="small" :loading="s3Testing" @click="testS3Connection">测试连接</n-button>

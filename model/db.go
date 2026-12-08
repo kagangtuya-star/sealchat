@@ -238,6 +238,7 @@ func DBInit(cfg *utils.AppConfig) {
 	db.AutoMigrate(&ChannelIFormTemplateModel{})
 	db.AutoMigrate(&WorldIFormBindingModel{})
 	db.AutoMigrate(&ChannelIFormStorageNamespaceModel{}, &ChannelIFormStorageDocumentModel{})
+	db.AutoMigrate(&EmbedPackageModel{}, &WorldChannelAppModel{})
 	db.AutoMigrate(&WorldModel{}, &WorldMemberModel{}, &WorldMemberDice3DProfileModel{}, &WorldInviteModel{}, &WorldFavoriteModel{}, &WorldArchiveModel{}, &WorldKeywordModel{}, &WorldKeywordCategoryModel{})
 	db.AutoMigrate(&ExternalGlossaryLibraryModel{}, &ExternalGlossaryTermModel{}, &ExternalGlossaryCategoryModel{}, &WorldExternalGlossaryBindingModel{})
 	db.AutoMigrate(&AnnouncementModel{}, &AnnouncementUserStateModel{})

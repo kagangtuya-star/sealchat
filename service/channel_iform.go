@@ -34,6 +34,9 @@ type ChannelIFormView struct {
 	TemplateName     string
 	TemplateMissing  bool
 	TemplateArchived bool
+	// App is set for Channel App instances; code and capabilities come from
+	// the world app, not from the row.
+	App *ChannelAppView
 }
 
 func normalizeIFormIDs(ids []string) []string {
@@ -94,6 +97,27 @@ func ListEffectiveChannelIForms(channelID string) ([]*ChannelIFormView, error) {
 	worldID := strings.TrimSpace(channel.WorldID)
 	if worldID == "" {
 		return resolveChannelIFormViews(result)
+	}
+
+	// World-scope app instances belong to the world and are projected into
+	// every channel of it; channel managers cannot edit them here.
+	worldAppInstances, err := model.ChannelAppWorldInstances(worldID)
+	if err != nil {
+		return nil, err
+	}
+	for _, form := range worldAppInstances {
+		if form == nil || form.ID == "" {
+			continue
+		}
+		if _, ok := seen[form.ID]; ok {
+			continue
+		}
+		seen[form.ID] = struct{}{}
+		result = append(result, &ChannelIFormView{
+			ChannelIFormModel: form,
+			SharedWorldID:     worldID,
+			Readonly:          true,
+		})
 	}
 
 	var bindings []model.WorldIFormBindingModel
@@ -191,6 +215,7 @@ func resolveChannelIFormViews(items []*ChannelIFormView) ([]*ChannelIFormView, e
 		item.TemplateMissing = value.Metadata.TemplateMissing
 		item.TemplateArchived = value.Metadata.Archived
 	}
+	applyChannelAppViews(items)
 	return items, nil
 }
 
@@ -234,8 +259,12 @@ func SetWorldSharedChannelIForms(channelID, actorID string, formIDs []string, en
 	}
 
 	for _, formID := range normalizedIDs {
-		if _, ok := localMap[formID]; !ok {
+		form, ok := localMap[formID]
+		if !ok {
 			return errors.New("仅支持共享当前频道源控件")
+		}
+		if form.WorldAppID != "" {
+			return errors.New("频道应用请在世界应用中安装为世界实例")
 		}
 	}
 

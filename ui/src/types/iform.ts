@@ -35,6 +35,27 @@ export interface ChannelIForm {
   templateArchived?: boolean;
   mediaOptions?: ChannelIFormMediaOptions;
   bridgePolicy?: ChannelIFormBridgePolicy;
+  /** Set for managed Channel App instances; code/capabilities come from the world app. */
+  app?: ChannelIFormApp;
+}
+
+export interface ChannelIFormApp {
+  worldAppId: string;
+  instanceId: string;
+  appId: string;
+  name: string;
+  version?: string;
+  scope: 'world' | 'channel';
+  worldId: string;
+  ownerChannelId?: string;
+  publicHash?: string;
+  entryUrl?: string;
+  enabled: boolean;
+  available: boolean;
+  capabilities: string[];
+  missingCapabilities?: string[];
+  backendStatus: 'none' | 'stored-not-enabled' | string;
+  generation?: string;
 }
 
 export interface ChannelIFormTemplateOverrides {
@@ -58,6 +79,8 @@ export interface ChannelIFormTemplateCatalogItem {
   enabled?: boolean;
   editable?: boolean;
   readOnly?: boolean;
+  appPackage?: boolean;
+  appId?: string;
 }
 
 export interface ChannelIFormBridgePolicy {

@@ -10,9 +10,10 @@ import type { ChatCharactersSnapshotPayload } from '@/views/theater/bridge/theat
 import { randomEmbedId } from './channelEmbedProtocol'
 
 import { CHANNEL_EXTENSION_CAPABILITIES, isChannelExtensionWriteCapability, requiresChannelTextSendPermission } from './channelExtensionCapabilities'
-const publicErrorCodes = new Set(['ORIGIN_DENIED', 'HANDSHAKE_FAILED', 'SESSION_EXPIRED', 'CONTEXT_CHANGED', 'CAPABILITY_DENIED', 'PERMISSION_DENIED', 'INVALID_PARAMS', 'NOT_FOUND', 'REVISION_CONFLICT', 'QUOTA_EXCEEDED', 'PAYLOAD_TOO_LARGE', 'RATE_LIMITED', 'WS_OFFLINE', 'TIMEOUT', 'INTERNAL_ERROR'])
+const publicErrorCodes = new Set(['ORIGIN_DENIED', 'HANDSHAKE_FAILED', 'SESSION_EXPIRED', 'CONTEXT_CHANGED', 'CAPABILITY_DENIED', 'PERMISSION_DENIED', 'INVALID_PARAMS', 'NOT_FOUND', 'REVISION_CONFLICT', 'QUOTA_EXCEEDED', 'PAYLOAD_TOO_LARGE', 'RATE_LIMITED', 'WS_OFFLINE', 'TIMEOUT', 'INTERNAL_ERROR', 'NOT_SUPPORTED'])
 
-export type ChannelExtensionScope = { type: 'iform' | 'ui-customization'; id: string }
+// 'app' is a managed Channel App instance; its id is the instance id.
+export type ChannelExtensionScope = { type: 'iform' | 'ui-customization' | 'app'; id: string }
 export type ChannelExtensionEvent = { topic: string; payload: unknown; seq?: number; contextVersion: number; at: number }
 type ExtensionRequest = { sessionId: string; method: string; params?: unknown; contextVersion: number }
 type ExtensionSession = { emit: (event: ChannelExtensionEvent) => void; disposeDialogue?: () => void; theaterCharacterIdentityId?: string; topics: Set<string> }
@@ -355,7 +356,7 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
         return
       }
       const eventChannelId = safeString(event?.channel?.id, 100)
-      if (deps.scope.type === 'iform' && name === 'channel-iform-updated' && (!eventChannelId || eventChannelId === deps.channelId)) {
+      if ((deps.scope.type === 'iform' || deps.scope.type === 'app') && name === 'channel-iform-updated' && (!eventChannelId || eventChannelId === deps.channelId)) {
         const forms = event?.iform?.forms
         const changedForm = Array.isArray(forms) ? forms.find((item: any) => item.id === deps.scope.id) : event?.iform?.form?.id === deps.scope.id ? event.iform.form : undefined
         if ((Array.isArray(forms) && !changedForm) || (changedForm && JSON.stringify(normalizedPolicy(changedForm.bridgePolicy)) !== JSON.stringify(policy))) { stop(); return }
@@ -584,6 +585,8 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
         requireContext(request, true)
         return result
       }
+      // App backends are stored but not executed in this release.
+      case 'backend.call': throw new Error('NOT_SUPPORTED: app backend is not enabled')
       default: throw new Error('NOT_FOUND: method')
     }
   }

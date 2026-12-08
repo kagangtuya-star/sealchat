@@ -212,6 +212,7 @@ type S3StorageConfig struct {
 	TTSEnabled         bool   `json:"ttsEnabled" yaml:"ttsEnabled"`
 	FontsEnabled       *bool  `json:"fontsEnabled" yaml:"fontsEnabled"`
 	TheaterEnabled     *bool  `json:"theaterEnabled" yaml:"theaterEnabled"`
+	EmbedAssetsEnabled *bool  `json:"embedAssetsEnabled" yaml:"embedAssetsEnabled"`
 	Endpoint           string `json:"endpoint" yaml:"endpoint"`
 	Region             string `json:"region" yaml:"region"`
 	Bucket             string `json:"bucket" yaml:"bucket"`
@@ -2192,6 +2193,9 @@ func WriteConfigChecked(config *AppConfig) error {
 		}
 		if config.Storage.S3.TheaterEnabled != nil {
 			_ = candidateK.Set("storage.s3.theaterEnabled", *config.Storage.S3.TheaterEnabled)
+		}
+		if config.Storage.S3.EmbedAssetsEnabled != nil {
+			_ = candidateK.Set("storage.s3.embedAssetsEnabled", *config.Storage.S3.EmbedAssetsEnabled)
 		}
 		_ = candidateK.Set("storage.s3.endpoint", config.Storage.S3.Endpoint)
 		_ = candidateK.Set("storage.s3.region", config.Storage.S3.Region)

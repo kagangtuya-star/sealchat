@@ -1,0 +1,309 @@
+/* SealChat Channel Embed SDK v1. Generated from tools/channel-app/packages/sdk; do not edit or vendor this file. */
+var __defProp = Object.defineProperty;
+var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
+var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
+
+// tools/channel-app/packages/sdk/src/protocol.ts
+var CHANNEL_EMBED_VERSION = 1;
+var CHANNEL_EMBED_HANDSHAKE = "sealchat.embed.handshake";
+var CHANNEL_EMBED_HANDSHAKE_ACK = "sealchat.embed.handshake.ack";
+var CHANNEL_EMBED_REQUEST = "sealchat.embed.request";
+var CHANNEL_EMBED_RESPONSE = "sealchat.embed.response";
+var CHANNEL_EMBED_EVENT = "sealchat.embed.event";
+var isEmbedHandshakeRequest = (value) => {
+  if (!value || typeof value !== "object") return false;
+  const data = value;
+  return data.type === CHANNEL_EMBED_HANDSHAKE && data.version === 1 && typeof data.nonce === "string" && data.nonce.length >= 16 && data.nonce.length <= 256;
+};
+var isEmbedRequest = (value) => {
+  if (!value || typeof value !== "object") return false;
+  const data = value;
+  return data.type === CHANNEL_EMBED_REQUEST && data.version === 1 && typeof data.sessionId === "string" && data.sessionId.length >= 1 && data.sessionId.length <= 256 && typeof data.requestId === "string" && data.requestId.length >= 1 && data.requestId.length <= 128 && typeof data.method === "string" && data.method.length > 0 && data.method.length <= 80 && Number.isInteger(data.contextVersion) && data.contextVersion >= 0;
+};
+var randomEmbedId = (prefix) => {
+  const cryptoObj = typeof globalThis !== "undefined" ? globalThis.crypto : void 0;
+  if (cryptoObj?.randomUUID) return `${prefix}_${cryptoObj.randomUUID()}`;
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
+};
+
+// tools/channel-app/packages/sdk/src/frontend.ts
+var SealChatEmbedError = class extends Error {
+  constructor(error) {
+    super(error.message);
+    __publicField(this, "code");
+    __publicField(this, "details");
+    this.name = "SealChatEmbedError";
+    this.code = error.code;
+    this.details = error.details;
+  }
+};
+var readAppRuntime = () => {
+  if (typeof window === "undefined") return null;
+  const value = window.__SEALCHAT_APP__;
+  if (!value || typeof value !== "object" || typeof value.resourceBase !== "string") return null;
+  return value;
+};
+var resolveAppAssetURL = (relative, runtime = readAppRuntime()) => {
+  const value = String(relative || "").replace(/^\.\//, "");
+  if (!value || value.startsWith("/") || value.includes("\\") || /^[a-z][a-z0-9+.-]*:/i.test(value) || value.split(/[?#]/, 1)[0].split("/").some((part) => part === ".." || part === "." || part === "")) {
+    throw new SealChatEmbedError({ code: "INVALID_PARAMS", message: "Asset path must be package-relative" });
+  }
+  if (runtime) return runtime.resourceBase + value;
+  if (typeof document !== "undefined" && document.baseURI) return new URL(value, document.baseURI).toString();
+  return value;
+};
+var ChannelEmbedClient = class {
+  constructor(port, sessionId, contextVersion, capabilities = []) {
+    __publicField(this, "port");
+    __publicField(this, "sessionId");
+    __publicField(this, "contextVersion");
+    __publicField(this, "requestCounter", 0);
+    __publicField(this, "pending", /* @__PURE__ */ new Map());
+    __publicField(this, "handlers", /* @__PURE__ */ new Map());
+    __publicField(this, "closedHandlers", /* @__PURE__ */ new Set());
+    __publicField(this, "storageSeq", 0);
+    __publicField(this, "storageResyncing", false);
+    __publicField(this, "closed", false);
+    __publicField(this, "currentCapabilities");
+    __publicField(this, "context", { get: () => this.request("context.get"), onChanged: (handler) => this.on("context.changed", handler) });
+    __publicField(this, "theater", {
+      dialogue: {
+        subscribe: (params) => this.request("theater.dialogue.subscribe", params),
+        unsubscribe: () => this.request("theater.dialogue.unsubscribe"),
+        onCreated: (handler) => this.on("theater.dialogue.created", handler),
+        onUpdated: (handler) => this.on("theater.dialogue.updated", handler),
+        onRemoved: (handler) => this.on("theater.dialogue.removed", handler)
+      },
+      character: {
+        get: (params) => this.request("theater.character.get", params),
+        subscribe: (params) => this.request("theater.character.subscribe", params),
+        unsubscribe: () => this.request("theater.character.unsubscribe"),
+        onChanged: (handler) => this.on("theater.character.changed", handler)
+      }
+    });
+    __publicField(this, "user", { getCurrent: () => this.request("user.getCurrent") });
+    __publicField(this, "member", { getCurrent: () => this.request("member.getCurrent") });
+    __publicField(this, "members", { list: (params) => this.request("members.list", params), onChanged: (handler) => this.on("members.changed", handler) });
+    __publicField(this, "characters", { list: () => this.request("characters.list"), getCurrent: () => this.request("characters.getCurrent"), onChanged: (handler) => this.on("characters.changed", handler) });
+    __publicField(this, "characterCard", {
+      getStatus: () => this.request("characterCard.getStatus"),
+      getCurrent: () => this.request("characterCard.getCurrent"),
+      listSnapshots: () => this.request("characterCard.listSnapshots"),
+      getSnapshot: (params) => this.request("characterCard.getSnapshot", params),
+      updateAttrs: (attrsPatch) => this.request("characterCard.updateAttrs", { attrs: attrsPatch })
+    });
+    __publicField(this, "permissions", { getCurrent: () => this.request("permissions.getCurrent"), onChanged: (handler) => this.on("permissions.changed", handler) });
+    __publicField(this, "channel", { getState: () => this.request("channel.getState") });
+    __publicField(this, "connection", { getState: () => this.request("connection.getState"), onChanged: (handler) => this.on("connection.changed", handler) });
+    __publicField(this, "session", { onClosed: (handler) => this.onClosed(handler) });
+    __publicField(this, "storage", {
+      get: (key) => this.request("storage.get", { key }),
+      set: (key, value, options) => this.request("storage.set", { key, value, ifRevision: options?.ifRevision }),
+      delete: (key, options) => this.request("storage.delete", { key, ifRevision: options?.ifRevision }),
+      list: (options) => this.request("storage.list", options || {}),
+      snapshot: () => this.request("storage.snapshot"),
+      onChanged: (handler) => this.on("storage.changed", handler)
+    });
+    __publicField(this, "events", {
+      publish: (topic, payload) => this.request("events.publish", { topic, payload }),
+      on: (topic, handler) => {
+        void this.request("events.subscribe", { topic }).catch(() => void 0);
+        return this.on(`event:${topic}`, handler);
+      },
+      off: (topic, handler) => this.off(`event:${topic}`, handler)
+    });
+    __publicField(this, "attachments", {
+      uploadImage: (file, options) => this.request("attachments.uploadImage", {
+        file,
+        filename: options?.filename
+      }, 6e4)
+    });
+    __publicField(this, "messages", { send: (params) => this.request("messages.send", params) });
+    // Managed Channel App helpers. `app` is null in legacy iForms.
+    __publicField(this, "app", readAppRuntime());
+    __publicField(this, "assets", { url: (relative) => resolveAppAssetURL(relative, this.app) });
+    // Server-side app backends are not enabled yet: hosts answer NOT_SUPPORTED.
+    __publicField(this, "backend", { call: (method, params) => this.request("backend.call", { method, params }) });
+    this.port = port;
+    this.sessionId = sessionId;
+    this.contextVersion = contextVersion;
+    this.currentCapabilities = [...capabilities];
+    port.onmessage = (message) => this.handleMessage(message.data);
+    port.start?.();
+  }
+  get capabilities() {
+    return this.currentCapabilities;
+  }
+  handleMessage(value) {
+    if (!value || typeof value !== "object") return;
+    const data = value;
+    if (data.version !== 1) return;
+    if (data.type === CHANNEL_EMBED_RESPONSE && data.sessionId === this.sessionId && typeof data.requestId === "string") {
+      const pending = this.pending.get(data.requestId);
+      if (!pending) return;
+      this.pending.delete(data.requestId);
+      clearTimeout(pending.timer);
+      if (data.ok) pending.resolve(data.result);
+      else pending.reject(new SealChatEmbedError(data.error || { code: "INTERNAL_ERROR", message: "Embed request failed" }));
+      return;
+    }
+    if (data.type === CHANNEL_EMBED_EVENT && data.sessionId === this.sessionId && typeof data.topic === "string") {
+      if (data.topic === "context.changed" && Array.isArray(data.payload?.capabilities)) this.currentCapabilities = [...data.payload.capabilities];
+      if (data.topic === "capabilities.changed" && Array.isArray(data.payload)) this.currentCapabilities = [...data.payload];
+      if (typeof data.contextVersion === "number") this.contextVersion = data.contextVersion;
+      if (data.topic === "session.closed") {
+        this.close(data);
+        return;
+      }
+      if (data.topic === "storage.changed" && Number.isInteger(data.seq)) {
+        const seq = Number(data.seq);
+        const payload = data.payload;
+        if (seq <= this.storageSeq) return;
+        if (payload?.snapshot) {
+          this.storageSeq = seq;
+          this.emit("storage.changed", { kind: "resynced", seq, snapshot: payload.snapshot }, data);
+          return;
+        }
+        if (seq > this.storageSeq + 1) {
+          if (!this.storageResyncing) {
+            this.storageResyncing = true;
+            void this.request("storage.snapshot").then((snapshot) => {
+              const snapshotSeq = Number(snapshot?.seq || seq);
+              const nextSeq = Number.isFinite(snapshotSeq) ? snapshotSeq : seq;
+              if (nextSeq < this.storageSeq) return;
+              this.storageSeq = nextSeq;
+              this.emit("storage.changed", { kind: "resynced", seq: this.storageSeq, snapshot }, data);
+            }).catch(() => {
+            }).finally(() => {
+              this.storageResyncing = false;
+            });
+          }
+          return;
+        }
+        this.storageSeq = seq;
+        const kind = payload?.op === "delete" ? "delete" : "set";
+        this.emit("storage.changed", { kind, seq, ...payload }, data);
+        return;
+      }
+      if (typeof window !== "undefined" && typeof CustomEvent !== "undefined") window.dispatchEvent(new CustomEvent("sealchat:embed:event", { detail: data }));
+      this.emit(data.topic, data.payload, data);
+    }
+  }
+  emit(topic, payload, event) {
+    this.handlers.get(topic)?.forEach((handler) => handler(payload, event));
+    this.handlers.get("*")?.forEach((handler) => handler(payload, event));
+  }
+  request(method, params, timeoutMs = 1e4) {
+    if (this.closed) return Promise.reject(new SealChatEmbedError({ code: "SESSION_EXPIRED", message: "Embed session closed" }));
+    const requestId = randomEmbedId(`r${++this.requestCounter}`);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(requestId);
+        reject(new SealChatEmbedError({ code: "TIMEOUT", message: `${method} timeout` }));
+      }, timeoutMs);
+      this.pending.set(requestId, { resolve, reject, timer });
+      try {
+        this.port.postMessage({ type: CHANNEL_EMBED_REQUEST, version: 1, sessionId: this.sessionId, requestId, method, contextVersion: this.contextVersion, params });
+      } catch {
+        clearTimeout(timer);
+        this.pending.delete(requestId);
+        reject(new SealChatEmbedError({ code: "INVALID_PARAMS", message: "Request cannot be cloned" }));
+      }
+    });
+  }
+  on(topic, handler) {
+    const set = this.handlers.get(topic) || /* @__PURE__ */ new Set();
+    set.add(handler);
+    this.handlers.set(topic, set);
+    return () => this.off(topic, handler);
+  }
+  off(topic, handler) {
+    this.handlers.get(topic)?.delete(handler);
+  }
+  onClosed(handler) {
+    if (this.closed) {
+      queueMicrotask(() => handler());
+      return () => void 0;
+    }
+    this.closedHandlers.add(handler);
+    return () => this.closedHandlers.delete(handler);
+  }
+  close(event) {
+    if (this.closed) return;
+    if (!event) {
+      try {
+        this.port.postMessage({ type: CHANNEL_EMBED_REQUEST, version: 1, sessionId: this.sessionId, requestId: randomEmbedId("close"), method: "session.close", contextVersion: this.contextVersion });
+      } catch {
+      }
+    }
+    this.closed = true;
+    this.pending.forEach((pending) => {
+      clearTimeout(pending.timer);
+      pending.reject(new SealChatEmbedError({ code: "SESSION_EXPIRED", message: "Embed session closed" }));
+    });
+    this.pending.clear();
+    this.closedHandlers.forEach((handler) => {
+      try {
+        handler(event);
+      } catch {
+      }
+    });
+    this.closedHandlers.clear();
+    this.handlers.clear();
+    this.port.close();
+  }
+};
+var SealChatEmbed = {
+  connect(options) {
+    if (typeof window === "undefined" || window.parent === window) return Promise.reject(new SealChatEmbedError({ code: "HANDSHAKE_FAILED", message: "Embed must run inside iframe" }));
+    const nonce = randomEmbedId("nonce");
+    const targetOrigin = options?.targetOrigin || "*";
+    const timeoutMs = Math.max(1, options?.timeoutMs || 1e4);
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        window.removeEventListener("message", onMessage);
+        clearTimeout(timer);
+        clearInterval(retryTimer);
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new SealChatEmbedError({ code: "HANDSHAKE_FAILED", message: "Embed handshake timeout" }));
+      }, timeoutMs);
+      const retryTimer = setInterval(() => {
+        if (!settled) window.parent.postMessage({ type: CHANNEL_EMBED_HANDSHAKE, version: 1, nonce }, targetOrigin);
+      }, 500);
+      const onMessage = (event) => {
+        if (event.source !== window.parent || targetOrigin !== "*" && event.origin !== targetOrigin || !event.data || event.data.type !== CHANNEL_EMBED_HANDSHAKE_ACK || event.data.version !== 1 || event.data.nonce !== nonce) return;
+        const ack = event.data;
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (!ack.ok || !event.ports[0] || !ack.sessionId) {
+          reject(new SealChatEmbedError(ack.error || { code: "HANDSHAKE_FAILED", message: "Embed handshake rejected" }));
+          return;
+        }
+        resolve(new ChannelEmbedClient(event.ports[0], ack.sessionId, ack.contextVersion || 0, ack.capabilities || []));
+      };
+      window.addEventListener("message", onMessage);
+      window.parent.postMessage({ type: CHANNEL_EMBED_HANDSHAKE, version: 1, nonce }, targetOrigin);
+    });
+  }
+};
+export {
+  CHANNEL_EMBED_EVENT,
+  CHANNEL_EMBED_HANDSHAKE,
+  CHANNEL_EMBED_HANDSHAKE_ACK,
+  CHANNEL_EMBED_REQUEST,
+  CHANNEL_EMBED_RESPONSE,
+  CHANNEL_EMBED_VERSION,
+  ChannelEmbedClient,
+  SealChatEmbed,
+  SealChatEmbedError,
+  isEmbedHandshakeRequest,
+  isEmbedRequest,
+  randomEmbedId,
+  resolveAppAssetURL
+};

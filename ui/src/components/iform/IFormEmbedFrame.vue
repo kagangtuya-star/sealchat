@@ -7,9 +7,26 @@
       'has-inline-embed': isSingleIframeEmbed,
       'has-srcdoc-embed': isSrcDocEmbed,
       'has-url': !hasEmbed && !!form?.url,
+      'has-app': !!form?.app,
     }"
   >
-    <div v-if="isSingleIframeEmbed" class="iform-frame__html" v-html="sanitizedIframeEmbed"></div>
+    <template v-if="form?.app">
+      <!-- Managed Channel App: opaque origin, never allow-same-origin. -->
+      <iframe
+        v-if="appEntryUrl"
+        :key="form.app.generation || form.app.instanceId"
+        class="iform-frame__iframe"
+        :src="appEntryUrl"
+        allow="autoplay; fullscreen; clipboard-write"
+        sandbox="allow-scripts allow-forms allow-pointer-lock allow-popups allow-modals allow-downloads"
+        referrerpolicy="no-referrer"
+        loading="lazy"
+      ></iframe>
+      <div v-else class="iform-frame__empty">
+        <n-empty :description="appUnavailableText" size="small" />
+      </div>
+    </template>
+    <div v-else-if="isSingleIframeEmbed" class="iform-frame__html" v-html="sanitizedIframeEmbed"></div>
     <iframe
       v-else-if="hasEmbed"
       class="iform-frame__iframe iform-frame__iframe--embed"
@@ -55,7 +72,25 @@ const characterCard = useCharacterCardStore();
 const characterSnapshot = useChannelCharacterSnapshotStore();
 let embedHost: ReturnType<typeof createChannelEmbedHost> | null = null;
 
-const embedCode = computed(() => props.form?.embedCode?.trim() || '');
+const embedCode = computed(() => (props.form?.app ? '' : props.form?.embedCode?.trim() || ''));
+
+const appEntryUrl = computed(() => {
+  const app = props.form?.app;
+  if (!app?.enabled || !app.available || !app.entryUrl?.startsWith('/api/v1/embed-runtime/')) return '';
+  try {
+    const base = new URL(urlBase || '/', window.location.href);
+    return `${base.origin}${base.pathname.replace(/\/+$/, '')}${app.entryUrl}`;
+  } catch {
+    return app.entryUrl;
+  }
+});
+
+const appUnavailableText = computed(() => {
+  const app = props.form?.app;
+  if (!app?.available) return '应用代码来源不可用，请联系世界管理员';
+  if (!app.enabled) return '世界应用尚未启用';
+  return '应用暂不可用';
+});
 const hasEmbed = computed(() => embedCode.value.length > 0);
 
 const getEmbedConfig = () => {
@@ -184,7 +219,7 @@ const setupChannelEmbed = async () => {
 };
 
 onMounted(() => { void setupChannelEmbed(); });
-watch(() => [props.form?.id, props.form?.url, props.form?.embedCode, props.form?.bridgePolicy, props.channelId, props.theaterCharacterSource, props.theaterEventSink, props.theaterContext] as const, () => { void setupChannelEmbed(); });
+watch(() => [props.form?.id, props.form?.url, props.form?.embedCode, props.form?.bridgePolicy, props.form?.app?.generation, props.channelId, props.theaterCharacterSource, props.theaterEventSink, props.theaterContext] as const, () => { void setupChannelEmbed(); });
 watch(() => user.info.id, (userId, previousUserId) => {
   if (!userId) {
     embedHost?.stop();

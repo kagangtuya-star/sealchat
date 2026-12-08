@@ -46,6 +46,7 @@ func (m *Manager) Status() Status {
 		Modules: map[string]BackendType{
 			"attachments": BackendLocal, "audio": BackendLocal, "tts": BackendLocal,
 			"theaterAttachments": BackendLocal, "theaterAudio": BackendLocal, "fonts": BackendLocal,
+			"embedAssets": BackendLocal,
 		},
 	}
 	if m == nil {
@@ -74,6 +75,7 @@ func (m *Manager) Status() Status {
 	status.Modules["theaterAttachments"] = m.ActiveBackendForTheaterAttachment()
 	status.Modules["theaterAudio"] = m.ActiveBackendForTheaterAudio()
 	status.Modules["fonts"] = m.ActiveBackendForFont()
+	status.Modules["embedAssets"] = m.ActiveBackendForEmbedAssets()
 	if m.RemoteInitError() != nil {
 		// SDK errors may contain URLs or credentials; never serialize the raw error.
 		status.LastError = "S3 初始化失败，当前回退到本地；请检查配置并测试连接"
@@ -176,6 +178,22 @@ func (m *Manager) ActiveBackendForFont() BackendType {
 		}
 		return *s3.FontsEnabled
 	})
+}
+
+// ActiveBackendForEmbedAssets is opt-in: a missing toggle keeps channel app
+// public trees local, so existing buckets receive no new objects unasked.
+func (m *Manager) ActiveBackendForEmbedAssets() BackendType {
+	return m.activeBackendWithToggle(func(s3 utils.S3StorageConfig) bool {
+		return s3.EmbedAssetsEnabled != nil && *s3.EmbedAssetsEnabled
+	})
+}
+
+// EmbedPackagePrivateRoot is the non-public directory for original app ZIPs.
+func (m *Manager) EmbedPackagePrivateRoot() (string, error) {
+	if m == nil || m.local == nil {
+		return "", fmt.Errorf("本地存储未初始化")
+	}
+	return m.local.embedPackageRoot(), nil
 }
 
 func (m *Manager) ActiveBackendForTheaterAttachment() BackendType {

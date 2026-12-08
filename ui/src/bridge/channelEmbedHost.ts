@@ -7,13 +7,18 @@ type HostDeps = Omit<ChannelExtensionDeps, 'scope' | 'capabilities' | 'form'> & 
 
 /** Iframe security and transport only. All channel behavior belongs to Context. */
 export const createChannelEmbedHost = (deps: HostDeps) => {
-  const context = createChannelExtensionContext({ ...deps, scope: { type: 'iform', id: deps.form.id }, capabilities: deps.form.bridgePolicy?.capabilities || [], onDispose: () => { closeTransport(); window.removeEventListener('message', handleHandshake) } })
+  // Managed Channel Apps use their instance scope and server-resolved caps.
+  const app = deps.form.app
+  const scope = app ? { type: 'app' as const, id: app.instanceId } : { type: 'iform' as const, id: deps.form.id }
+  const capabilities = app ? app.capabilities || [] : deps.form.bridgePolicy?.capabilities || []
+  const context = createChannelExtensionContext({ ...deps, scope, capabilities, onDispose: () => { closeTransport(); window.removeEventListener('message', handleHandshake) } })
   let sessionId = randomEmbedId('session')
   let session: ReturnType<typeof context.openSession> | null = null
   let port: MessagePort | null = null
   const nonceSeen = new Set<string>()
   const expectedOrigin = (() => { try { const src = deps.iframe.src || deps.form.url; return src ? new URL(src, window.location.href).origin : '' } catch { return '' } })()
   const allowedOrigin = (origin: string) => {
+    if (app) return origin === 'null'
     const allowed = (deps.form.bridgePolicy?.allowedOrigins || []).map(origin => String(origin).trim()).filter(Boolean)
     return origin === 'null' || (allowed.length ? allowed.includes(origin) : !!expectedOrigin && expectedOrigin !== 'null' && expectedOrigin === origin)
   }

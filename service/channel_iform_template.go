@@ -269,7 +269,8 @@ func ResolveChannelIFormTemplate(ref string) (*ChannelIFormTemplate, error) {
 			DefaultHeight: item.DefaultHeight, DefaultCollapsed: item.DefaultCollapsed,
 			DefaultFloating: item.DefaultFloating, AllowPopout: item.AllowPopout,
 			MediaOptions: item.MediaOptions, BridgePolicy: item.BridgePolicy,
-			Installable: item.Enabled && !item.Archived, Archived: item.Archived,
+			// App package templates are imported as world apps, not new iForms.
+			Installable: item.Enabled && !item.Archived && item.PackageHash == "", Archived: item.Archived,
 			Enabled: item.Enabled, Editable: true, ReadOnly: false,
 		}, nil
 	default:
@@ -393,7 +394,7 @@ func ResolveChannelIForms(raw []*model.ChannelIFormModel) ([]*ResolvedChannelIFo
 				URL: item.Url, EmbedCode: item.EmbedCode, DefaultWidth: item.DefaultWidth, DefaultHeight: item.DefaultHeight,
 				DefaultCollapsed: item.DefaultCollapsed, DefaultFloating: item.DefaultFloating, AllowPopout: item.AllowPopout,
 				MediaOptions: item.MediaOptions, BridgePolicy: item.BridgePolicy,
-				Installable: item.Enabled && !item.Archived, Archived: item.Archived, Enabled: item.Enabled,
+				Installable: item.Enabled && !item.Archived && item.PackageHash == "", Archived: item.Archived, Enabled: item.Enabled,
 				Editable: true,
 			}
 		}

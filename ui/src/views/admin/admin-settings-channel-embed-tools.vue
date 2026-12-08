@@ -18,6 +18,8 @@ interface TemplateItem {
   readOnly?: boolean
   references?: number
   updatedAt?: string
+  appPackage?: boolean
+  appId?: string
 }
 
 const message = useMessage()
@@ -41,7 +43,7 @@ const filteredItems = computed(() => {
 const columns = [
   { title: '名称', key: 'name' },
   { title: '描述', key: 'description' },
-  { title: '来源', key: 'origin', render: (row: TemplateItem) => row.origin === 'builtin' ? '内置' : '平台' },
+  { title: '来源', key: 'origin', render: (row: TemplateItem) => row.origin === 'builtin' ? '内置' : row.appPackage ? `平台应用包（${row.appId || '?'}）` : '平台' },
   { title: '状态', key: 'status', render: (row: TemplateItem) => row.archived ? '已归档' : (row.installable ? '可用' : '停用') },
   { title: '引用数', key: 'references', render: (row: TemplateItem) => row.origin === 'platform' ? (row.references || 0) : '—' },
   { title: '上次更新时间', key: 'updatedAt', render: (row: TemplateItem) => row.origin === 'platform' && row.updatedAt ? dayjs(row.updatedAt).format('YYYY-MM-DD HH:mm') : '—' },
@@ -50,6 +52,7 @@ const columns = [
     : h(NSpace, { size: 'small' }, { default: () => [
       h(NButton, { size: 'small', tertiary: true, onClick: () => exportTemplate(row) }, { default: () => '导出' }),
       h(NButton, { size: 'small', tertiary: true, onClick: () => openEdit(row) }, { default: () => '编辑' }),
+      h(NButton, { size: 'small', tertiary: true, onClick: () => triggerPackageUpload(row) }, { default: () => row.appPackage ? '更新应用包' : '上传应用包' }),
       h(NButton, { size: 'small', tertiary: true, onClick: () => setArchived(row, !row.archived) }, { default: () => row.archived ? '恢复' : '归档' }),
       h(NButton, { size: 'small', tertiary: true, type: 'error', onClick: () => deleteTemplate(row) }, { default: () => '删除' }),
     ] }) },
@@ -283,6 +286,32 @@ const handleImportFile = async (event: Event) => {
   }
 }
 
+// Attaching a Channel App ZIP turns a platform template into an app template:
+// worlds import it as a world app and follow later package updates.
+const packageFileInputRef = ref<HTMLInputElement | null>(null)
+let packageTarget: TemplateItem | null = null
+const triggerPackageUpload = (item: TemplateItem) => {
+  packageTarget = item
+  if (packageFileInputRef.value) {
+    packageFileInputRef.value.value = ''
+    packageFileInputRef.value.click()
+  }
+}
+const handlePackageUpload = async (event: Event) => {
+  const file = (event.target as HTMLInputElement).files?.[0]
+  const target = packageTarget
+  if (!file || !target) return
+  const body = new FormData()
+  body.append('file', file)
+  try {
+    const resp = await api.post(`api/v1/admin/channel-embed-tools/templates/${target.ref.replace(/^platform:/, '')}/package`, body, { timeout: 120000 })
+    await load()
+    message.success(`已绑定应用包 ${resp.data?.appId || ''} ${resp.data?.version || ''}`.trim())
+  } catch (error: any) {
+    message.error(error?.response?.data?.message || '上传应用包失败')
+  }
+}
+
 const setArchived = (item: TemplateItem, archived: boolean) => {
   const id = item.ref.replace(/^platform:/, '')
   dialog.warning({ title: archived ? '归档模板' : '恢复模板', content: `确认${archived ? '归档' : '恢复'}「${item.name}」？`, positiveText: '确认', negativeText: '取消', async onPositiveClick() {
@@ -331,6 +360,7 @@ onMounted(load)
       </n-space>
     </n-space>
     <input ref="importFileInputRef" type="file" accept=".json,application/json" class="template-import-input" @change="handleImportFile">
+    <input ref="packageFileInputRef" type="file" accept=".zip,application/zip" class="template-import-input" @change="handlePackageUpload">
     <n-spin :show="loading">
       <n-data-table :columns="columns" :data="filteredItems" :bordered="false" />
     </n-spin>

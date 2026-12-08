@@ -94,6 +94,8 @@ type ChannelIFormTemplateModel struct {
 	Archived         bool                     `json:"archived"`
 	CreatedBy        string                   `json:"createdBy"`
 	UpdatedBy        string                   `json:"updatedBy"`
+	// PackageHash marks a channel app template; URL/EmbedCode templates keep it empty.
+	PackageHash string `json:"packageHash,omitempty" gorm:"size:64;index"`
 }
 
 func (*ChannelIFormTemplateModel) TableName() string { return "channel_iform_templates" }
@@ -204,6 +206,13 @@ type ChannelIFormModel struct {
 	BridgePolicy      ChannelIFormBridgePolicy      `json:"bridgePolicy" gorm:"type:json"`
 	TemplateRef       string                        `json:"templateRef,omitempty" gorm:"size:160;index"`
 	TemplateOverrides ChannelIFormTemplateOverrides `json:"templateOverrides,omitempty" gorm:"type:json"`
+	// A non-empty WorldAppID makes this row a channel app instance. World
+	// instances keep ChannelID empty and own data through WorldID; code and
+	// capabilities always come from the world app, never from this row.
+	WorldAppID  string `json:"worldAppId,omitempty" gorm:"size:100;index"`
+	WorldID     string `json:"worldId,omitempty" gorm:"size:100;index"`
+	AppScope    string `json:"appScope,omitempty" gorm:"size:16"`
+	AppRevision int64  `json:"appRevision,omitempty" gorm:"not null;default:0"`
 }
 
 func (*ChannelIFormModel) TableName() string {
@@ -288,7 +297,13 @@ func ChannelIFormUpdate(channelID, formID string, updates map[string]interface{}
 		return nil
 	}
 	var current ChannelIFormModel
-	if err := db.Where("channel_id = ? AND id = ?", channelID, formID).First(&current).Error; err == nil && strings.TrimSpace(current.TemplateRef) != "" {
+	if err := db.Where("channel_id = ? AND id = ?", channelID, formID).First(&current).Error; err == nil && strings.TrimSpace(current.WorldAppID) != "" {
+		for _, key := range []string{"url", "embed_code", "template_ref", "templateRef", "template_overrides", "bridge_policy", "world_app_id", "world_id", "app_scope", "channel_id"} {
+			if _, ok := updates[key]; ok {
+				return errors.New("频道应用实例的代码与权限由世界应用管理")
+			}
+		}
+	} else if err == nil && strings.TrimSpace(current.TemplateRef) != "" {
 		if _, ok := updates["url"]; ok {
 			return errors.New("模板引用控件的 URL 由模板管理")
 		}
@@ -321,12 +336,19 @@ func ChannelIFormDeleteTx(tx *gorm.DB, channelID, formID string) error {
 	if err := tx.Unscoped().Where("channel_id = ? AND id = ?", channelID, formID).Delete(&ChannelIFormModel{}).Error; err != nil {
 		return err
 	}
-	return ChannelExtensionStorageCleanupTx(tx, "", ChannelExtensionScope{Type: "iform", ID: formID})
+	if err := ChannelExtensionStorageCleanupTx(tx, "", ChannelExtensionScope{Type: "iform", ID: formID}); err != nil {
+		return err
+	}
+	// A channel app instance owns an app_ namespace instead; absent for legacy forms.
+	return ChannelExtensionStorageCleanupTx(tx, "", ChannelExtensionScope{Type: ChannelExtensionScopeApp, ID: formID})
 }
 
 func ChannelIFormCloneToChannel(source *ChannelIFormModel, targetChannelID, actor string) (*ChannelIFormModel, error) {
 	if source == nil {
 		return nil, errors.New("source is nil")
+	}
+	if strings.TrimSpace(source.WorldAppID) != "" {
+		return nil, errors.New("频道应用实例不能复制迁移，请在世界应用中安装新实例")
 	}
 	clone := *source
 	clone.StringPKBaseModel = StringPKBaseModel{}

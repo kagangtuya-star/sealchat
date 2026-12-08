@@ -1,12 +1,13 @@
 import { fileURLToPath, URL } from 'node:url'
 
-import { defineConfig, loadEnv } from 'vite'
+import { defineConfig, loadEnv, searchForWorkspaceRoot } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import vueJsx from '@vitejs/plugin-vue-jsx'
 
 import AutoImport from 'unplugin-auto-import/vite'
 import Components from 'unplugin-vue-components/vite'
 import { NaiveUiResolver } from 'unplugin-vue-components/resolvers'
+import { channelAppLibraries } from './build/channelAppLibraries'
 
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
@@ -53,7 +54,8 @@ export default defineConfig(({ mode }) => {
       }),
       Components({
         resolvers: [NaiveUiResolver()]
-      })
+      }),
+      channelAppLibraries(fileURLToPath(new URL('.', import.meta.url))),
     ],
     resolve: {
       alias: {
@@ -63,6 +65,10 @@ export default defineConfig(({ mode }) => {
     server: {
       port: 13211,
       strictPort: true,
+      fs: {
+        // The Embed SDK source is shared with tools/channel-app.
+        allow: [searchForWorkspaceRoot(process.cwd()), fileURLToPath(new URL('../tools/channel-app/packages/sdk', import.meta.url))],
+      },
       proxy: {
         '/api': {
           target: devBackend,

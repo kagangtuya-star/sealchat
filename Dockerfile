@@ -5,6 +5,9 @@ ENV NODE_OPTIONS=--max-old-space-size=6144
 WORKDIR /src/ui
 COPY ui/ ./
 COPY doc/template/ /src/doc/template/
+# build-only verifies the generated Embed SDK against its canonical source.
+COPY tools/channel-app/ /src/tools/channel-app/
+COPY api/embed/ /src/api/embed/
 RUN --mount=type=cache,target=/root/.cache/yarn \
   if [ -f dist/index.html ]; then echo "Using prebuilt ui/dist from build context"; else corepack enable && yarn install --network-timeout 600000 && yarn build-only; fi
 

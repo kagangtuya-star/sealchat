@@ -12,6 +12,7 @@ import WorldDetailHero from './WorldDetailHero.vue';
 import WorldDetailAccessPanel from './WorldDetailAccessPanel.vue';
 import UICustomizationManager from '@/components/ui-customization/UICustomizationManager.vue';
 import WorldPresentationSettings from '@/features/presentation/WorldPresentationSettings.vue';
+import WorldChannelApps from '@/features/channel-app/WorldChannelApps.vue';
 import WorldActionRibbonLayoutPanel from '@/features/action-ribbon-layout/components/WorldActionRibbonLayoutPanel.vue';
 import { getUICustomizationTrustStore, useUICustomizationTrustPrompt } from '@/services/ui-customization/runtime';
 
@@ -24,7 +25,7 @@ const router = useRouter();
 const message = useMessage();
 const dialog = useDialog();
 
-type SectionKey = 'overview' | 'access' | 'notify' | 'manage' | 'ui' | 'ribbon' | 'more';
+type SectionKey = 'overview' | 'access' | 'notify' | 'manage' | 'ui' | 'channel-apps' | 'ribbon' | 'more';
 type AccessDrawerKind = 'observer' | 'agent' | 'log' | 'replay';
 
 const detail = ref<any>(null);
@@ -81,6 +82,7 @@ const sections = computed(() => {
       { key: 'notify', label: '通知' },
       { key: 'manage', label: '管理' },
       { key: 'ui', label: '界面与扩展' },
+      { key: 'channel-apps', label: '频道应用' },
       { key: 'ribbon', label: '更多跑团功能' },
     );
   }
@@ -543,6 +545,10 @@ const handleLeaveWorld = () => {
             <WorldPresentationSettings :key="`presentation:${worldId}`" :world-id="worldId" />
             <UICustomizationManager :key="worldId" :scope="{ type: 'world', worldId }" :export-name="world.name || worldId" />
           </div>
+        </section>
+
+        <section v-else-if="activeSection === 'channel-apps' && canManageWorld" class="world-console-panel world-console-embed">
+          <WorldChannelApps :key="worldId" :world-id="worldId" />
         </section>
 
         <section v-else-if="activeSection === 'ribbon' && canManageWorld" class="world-console-panel">

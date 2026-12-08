@@ -33,6 +33,10 @@ type channelIFormTemplateCatalogItem struct {
 	Editable    bool   `json:"editable"`
 	ReadOnly    bool   `json:"readOnly"`
 	References  int64  `json:"references,omitempty"`
+	// AppPackage marks a platform Channel App template: worlds import it as
+	// a world app instead of installing it as a plain iForm.
+	AppPackage bool   `json:"appPackage,omitempty"`
+	AppID      string `json:"appId,omitempty"`
 }
 
 func ChannelIFormTemplateCatalog(c *fiber.Ctx) error {
@@ -120,14 +124,24 @@ func listChannelIFormTemplateCatalog(search, originFilter string, isAdmin bool) 
 			}
 			items = append(items, channelIFormTemplateCatalogItem{
 				Ref: "platform:" + template.ID, Origin: "platform", Name: template.Name,
-				Description: template.Description, Installable: template.Enabled && !template.Archived,
-				UpdatedAt: updatedAt,
-				Archived:  template.Archived, Enabled: template.Enabled, Editable: isAdmin,
+				Description: template.Description, Installable: template.Enabled && !template.Archived && template.PackageHash == "",
+				UpdatedAt: updatedAt, AppPackage: template.PackageHash != "", AppID: catalogTemplateAppID(template.PackageHash),
+				Archived: template.Archived, Enabled: template.Enabled, Editable: isAdmin,
 				References: referenceCounts["platform:"+template.ID],
 			})
 		}
 	}
 	return items, nil
+}
+
+func catalogTemplateAppID(packageHash string) string {
+	if packageHash == "" {
+		return ""
+	}
+	if pkg, err := model.EmbedPackageGetByHash(packageHash); err == nil && pkg != nil {
+		return pkg.AppID
+	}
+	return ""
 }
 
 func catalogSearchMatch(search string, values ...string) bool {
@@ -392,6 +406,15 @@ func AdminChannelIFormTemplateDelete(c *fiber.Ctx) error {
 	}
 	if references > 0 {
 		return wrapErrorStatus(c, fiber.StatusConflict, nil, fmt.Sprintf("模板仍被 %d 个频道引用，请先解除引用", references))
+	}
+	var appReferences int64
+	if err := model.GetDB().Model(&model.WorldChannelAppModel{}).
+		Where("template_ref = ?", "platform:"+id).
+		Count(&appReferences).Error; err != nil {
+		return wrapErrorStatus(c, fiber.StatusInternalServerError, err, "读取模板引用数量失败")
+	}
+	if appReferences > 0 {
+		return wrapErrorStatus(c, fiber.StatusConflict, nil, fmt.Sprintf("模板仍被 %d 个世界应用引用，请先卸载", appReferences))
 	}
 
 	result := model.GetDB().Unscoped().Where("id = ?", id).Delete(&template)

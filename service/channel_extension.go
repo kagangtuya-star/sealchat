@@ -52,11 +52,17 @@ type ResolvedChannelExtensionScope struct {
 	WorldID      string
 	Capabilities []string
 	Form         *model.ChannelIFormModel
+	// App is set for "app" scopes; StorageOwner is always derived server-side.
+	App          *ResolvedChannelApp
+	StorageOwner model.ChannelExtensionStorageOwner
 }
 
 // GC notifications start with a physical key; only package IDs with a matching
 // hash may recover a customization scope. The key itself is never a public ID.
 func ChannelExtensionScopeForNamespace(key string) (ChannelExtensionScope, bool) {
+	if strings.HasPrefix(key, model.ChannelAppNamespacePrefix) {
+		return ChannelExtensionScope{Type: model.ChannelExtensionScopeApp, ID: strings.TrimPrefix(key, model.ChannelAppNamespacePrefix)}, true
+	}
 	if !strings.HasPrefix(key, "uic_") {
 		return ChannelExtensionScope{Type: "iform", ID: key}, true
 	}
@@ -127,7 +133,8 @@ func ResolveChannelExtensionScope(actorID, channelID string, scope ChannelExtens
 				}
 			}
 		}
-		if result.Form == nil {
+		// App instances never answer through the legacy iform scope.
+		if result.Form == nil || result.Form.WorldAppID != "" {
 			return nil, errors.New("NOT_FOUND: form")
 		}
 		if !result.Form.BridgePolicy.Enabled {
@@ -179,6 +186,37 @@ func ResolveChannelExtensionScope(actorID, channelID string, scope ChannelExtens
 			return nil, errors.New("NOT_FOUND: world")
 		}
 		result.Capabilities = uiCustomizationChannelCapabilities(&pkg)
+	case model.ChannelExtensionScopeApp:
+		app, err := ResolveChannelAppInstance(scope.ID)
+		if err != nil {
+			if errors.Is(err, ErrChannelAppNotFound) {
+				return nil, errors.New("NOT_FOUND: app")
+			}
+			return nil, err
+		}
+		instance := app.Instance
+		if channel.WorldID == "" || instance.WorldID != channel.WorldID {
+			return nil, errors.New("NOT_FOUND: app")
+		}
+		if instance.AppScope == model.ChannelAppScopeChannel && instance.ChannelID != channelID {
+			return nil, errors.New("NOT_FOUND: app")
+		}
+		if instance.AppScope == model.ChannelAppScopeWorld && instance.ChannelID != "" {
+			return nil, errors.New("NOT_FOUND: app")
+		}
+		if !app.WorldApp.Enabled {
+			return nil, errors.New("CAPABILITY_DENIED: app is not enabled in this world")
+		}
+		world, err := GetWorldByID(channel.WorldID)
+		if err != nil || world.Status != "active" {
+			return nil, errors.New("NOT_FOUND: world")
+		}
+		result.App = app
+		result.Capabilities = app.FrontendCapabilities
+		result.StorageOwner = app.StorageOwner()
+	}
+	if result.StorageOwner.Kind == "" {
+		result.StorageOwner = model.LegacyChannelStorageOwner(channelID, scope.StorageNamespaceKey())
 	}
 	if !HasChannelExtensionCapability(result.Capabilities, capability) {
 		if scope.Type == "ui-customization" {

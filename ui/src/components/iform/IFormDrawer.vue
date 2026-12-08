@@ -36,6 +36,10 @@
           <n-button size="small" :disabled="!iform.canManage" @click="openTemplateModal">
             安装内置工具
           </n-button>
+          <n-button v-if="chat.currentWorldId && iform.canManageWorldShared" size="small" :loading="importingApp" @click="openAppImport">
+            导入应用包
+          </n-button>
+          <input ref="appImportInput" type="file" accept=".zip,application/zip" hidden @change="importAppPackage" />
           <n-button size="small" :disabled="!iform.canBroadcast || !iform.selectedFormIds.length" @click="pushSelected">
             推送选中
           </n-button>
@@ -51,7 +55,7 @@
             迁移/复制
           </n-button>
           <n-button size="small" tertiary :disabled="!forms.length" @click="exportForms">导出</n-button>
-          <n-button size="small" tertiary :disabled="!iform.canManage" @click="openImport">导入</n-button>
+          <n-button size="small" tertiary :disabled="!iform.canManage" @click="openImport">导入控件 JSON</n-button>
           <input ref="importInput" type="file" accept="application/json,.json" hidden @change="handleImportFile" />
         </div>
 
@@ -77,7 +81,8 @@
                         {{ form.defaultFloating ? '弹出' : '面板' }}
                       </p>
                       <div class="iform-card__tags">
-                        <n-tag v-if="form.templateMissing" size="small" type="error">模板不可用</n-tag>
+                        <n-tag v-if="form.app" size="small" type="success">{{ form.app.scope === 'world' ? '世界应用' : '频道应用' }}</n-tag>
+                        <n-tag v-else-if="form.templateMissing" size="small" type="error">模板不可用</n-tag>
                         <n-tag v-else-if="form.templateArchived" size="small" type="warning">模板已归档</n-tag>
                         <n-tag v-else-if="form.templateOrigin === 'builtin'" size="small" type="info">内置模板</n-tag>
                         <n-tag v-else-if="form.templateOrigin === 'platform'" size="small" type="info">平台模板</n-tag>
@@ -164,7 +169,7 @@
             <n-input v-model:value="formModel.name" placeholder="示例：战斗地图" maxlength="64" />
           </n-form-item>
           <n-form-item label="URL">
-            <n-input v-model:value="formModel.url" placeholder="https://example.com" :disabled="!!editingForm?.templateRef" />
+            <n-input v-model:value="formModel.url" placeholder="https://example.com" :disabled="!!editingForm?.templateRef || !!editingForm?.app" />
           </n-form-item>
           <n-form-item label="嵌入代码">
             <n-space vertical size="small" style="width: 100%;">
@@ -175,8 +180,8 @@
                 hidden
                 @change="handleHtmlUpload"
               />
-              <n-button size="small" secondary :disabled="!!editingForm?.templateRef" @click="triggerHtmlUpload">上传HTML文件</n-button>
-              <n-input type="textarea" v-model:value="formModel.embedCode" placeholder="支持粘贴 HTML / iframe 代码（可含 script）" :rows="3" :disabled="!!editingForm?.templateRef" />
+              <n-button size="small" secondary :disabled="!!editingForm?.templateRef || !!editingForm?.app" @click="triggerHtmlUpload">上传HTML文件</n-button>
+              <n-input type="textarea" v-model:value="formModel.embedCode" placeholder="支持粘贴 HTML / iframe 代码（可含 script）" :rows="3" :disabled="!!editingForm?.templateRef || !!editingForm?.app" />
             </n-space>
           </n-form-item>
           <n-form-item label="默认尺寸">
@@ -242,6 +247,16 @@
       <n-modal v-model:show="templateModalVisible" preset="card" title="安装内置工具" style="width: min(620px, 92vw);">
         <n-space vertical>
           <n-input v-model:value="templateSearch" placeholder="搜索模板" clearable @keyup.enter="loadTemplateCatalog(1)" />
+          <template v-if="worldApps.length">
+            <div class="iform-drawer__subtitle">世界频道应用（由世界管理员导入并批准）</div>
+            <n-list bordered>
+              <n-list-item v-for="app in worldApps" :key="app.id">
+                <n-thing :title="app.name || app.appId" :description="`${app.appId}${app.version ? ` · ${app.version}` : ''}`">
+                  <template #footer><n-button size="small" type="primary" @click="installWorldApp(app.id)">安装到本频道</n-button></template>
+                </n-thing>
+              </n-list-item>
+            </n-list>
+          </template>
           <n-spin :show="templateLoading">
             <n-list bordered>
               <n-list-item v-for="item in templateCatalog" :key="item.ref">
@@ -307,6 +322,7 @@ import {
 import { api } from '@/stores/_config';
 import type { ChannelIFormTemplateCatalogItem } from '@/types/iform';
 import { readHtmlFile } from '@/utils/htmlFile';
+import { channelAppApi, channelAppErrorMessage, type WorldChannelApp } from '@/features/channel-app/channelAppApi';
 
 const iform = useIFormStore();
 const chat = useChatStore();
@@ -362,6 +378,30 @@ const templatePage = ref(1);
 const templatePageSize = 30;
 const templateTotal = ref(0);
 const importInput = ref<HTMLInputElement | null>(null);
+const appImportInput = ref<HTMLInputElement | null>(null);
+const importingApp = ref(false);
+let importWorldId = '';
+const openAppImport = () => {
+  if (!iform.canManageWorldShared || !chat.currentWorldId || importingApp.value) return;
+  importWorldId = chat.currentWorldId;
+  appImportInput.value?.click();
+};
+const importAppPackage = async (event: Event) => {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  const worldId = importWorldId;
+  if (!file || !worldId || worldId !== chat.currentWorldId || !iform.canManageWorldShared || importingApp.value) return;
+  importingApp.value = true;
+  try {
+    const app = await channelAppApi.importZip(worldId, file);
+    if (worldId === chat.currentWorldId) message.success(`已导入「${app.name}」。请到世界管理的「频道应用」中批准能力并启用。`);
+  } catch (error) {
+    if (worldId === chat.currentWorldId) message.error(channelAppErrorMessage(error, '导入应用包失败'));
+  } finally {
+    importingApp.value = false;
+  }
+};
 const htmlFileInput = ref<HTMLInputElement | null>(null);
 
 const hasBridgeCapability = (capability: string) => formModel.bridgePolicy.capabilities
@@ -749,9 +789,34 @@ const loadTemplateCatalog = async (page = templatePage.value) => {
   }
 };
 
+const worldApps = ref<WorldChannelApp[]>([]);
+const loadWorldApps = async () => {
+  const worldId = String(chat.currentWorldId || '');
+  worldApps.value = [];
+  if (!worldId) return;
+  try {
+    worldApps.value = (await channelAppApi.list(worldId)).filter((app) => app.enabled && app.available);
+  } catch {
+    worldApps.value = [];
+  }
+};
+
+const installWorldApp = async (worldAppId: string) => {
+  const channelId = iform.visibleChannelId || iform.currentChannelId || '';
+  try {
+    await channelAppApi.createInstance(String(chat.currentWorldId || ''), worldAppId, { scope: 'channel', channelId });
+    await iform.ensureForms(channelId, true);
+    message.success('应用已安装到本频道');
+    templateModalVisible.value = false;
+  } catch (error) {
+    message.error(channelAppErrorMessage(error, '安装失败'));
+  }
+};
+
 const openTemplateModal = async () => {
   templateModalVisible.value = true;
   templatePage.value = 1;
+  void loadWorldApps();
   await loadTemplateCatalog(1);
 };
 
@@ -779,7 +844,8 @@ const resetTemplateOverrides = async () => {
 };
 
 const exportForms = () => {
-  const items = forms.value.map((form) => form.templateRef
+  // App instances are reinstalled from the world app, never exported as iForms.
+  const items = forms.value.filter((form) => !form.app).map((form) => form.templateRef
     ? { mode: 'reference', templateRef: form.templateRef, overrides: form.templateOverrides || {}, local: { orderIndex: form.orderIndex } }
     : { mode: 'standalone', config: {
       name: form.name, url: form.url || '', embedCode: form.embedCode || '', defaultWidth: form.defaultWidth,

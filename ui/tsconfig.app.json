@@ -1,6 +1,6 @@
 {
   "extends": "@vue/tsconfig/tsconfig.dom.json",
-  "include": ["env.d.ts", "src/**/*", "src/**/*.vue"],
+  "include": ["env.d.ts", "src/**/*", "src/**/*.vue", "../tools/channel-app/packages/sdk/src/**/*.ts"],
   "exclude": ["src/**/__tests__/*", "src/services/font/platformFontSplitWorker.ts"],
   "compilerOptions": {
     "composite": true,

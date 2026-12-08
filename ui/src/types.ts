@@ -430,6 +430,8 @@ export interface S3StorageConfig {
   ttsEnabled?: boolean;
   fontsEnabled?: boolean | null;
   theaterEnabled?: boolean | null;
+  /** Channel App public trees; opt-in, unset means local + gateway. */
+  embedAssetsEnabled?: boolean | null;
   endpoint?: string;
   region?: string;
   bucket?: string;
