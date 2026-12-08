@@ -8,15 +8,17 @@ COPY doc/template/ /src/doc/template/
 RUN --mount=type=cache,target=/root/.cache/yarn \
   if [ -f dist/index.html ]; then echo "Using prebuilt ui/dist from build context"; else corepack enable && yarn install --network-timeout 600000 && yarn build-only; fi
 
-FROM --platform=$BUILDPLATFORM golang:1.25-bookworm AS go-builder
+FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm AS go-builder
 WORKDIR /src
 
 ENV GOMODCACHE=/go/pkg/mod \
-  GOCACHE=/root/.cache/go-build
+  GOCACHE=/root/.cache/go-build \
+  GOTOOLCHAIN=local
 
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod \
   --mount=type=cache,target=/root/.cache/go-build \
+  test "$(go env GOVERSION)" = "go$(awk '$1 == "go" { print $2; exit }' go.mod)" && \
   go mod download
 
 COPY . ./
