@@ -1,0 +1,53 @@
+# SealChat 频道应用调试工具
+
+不启动 SealChat，也能在本地用三个用户调试同一个频道应用。调试页为每个用户打开独立 iframe，三个 iframe 通过真实 SDK 协议连接同一个内存运行时。刷新客户端可以测试重连；停止工具后，调试数据不会写入 SealChat。
+
+## 先跑通示例
+
+以下命令在 **SealChat 仓库根目录**执行。工具复用 `ui/node_modules`，不需要在 `tools/channel-app` 单独安装依赖。请使用与 UI 依赖相同的系统环境：例如在 Windows 安装的依赖，就在 PowerShell 运行；若 PowerShell 拦截 `npm.ps1`，将 `npm` 换成 `npm.cmd`。
+
+```sh
+npm --prefix tools/channel-app run dev -- --static
+```
+
+打开终端打印的 `Dev Host` 地址，默认是 `http://127.0.0.1:5180/`。`--static` 会先构建示例，再用隔离 iframe 加载产物，适合打包前验收。日常修改代码时去掉 `--static` 即可使用热更新。端口被占用可追加 `--port 5181`，按 `Ctrl+C` 停止。
+
+| 在调试页操作 | 应该看到 |
+| --- | --- |
+| Alice 点 `+1` | Alice、Bob 和另一频道的 Carol 的计数一起增加。 |
+| Bob 点 `ping` | Alice 的“最近 ping”显示 `bob`。 |
+| Carol 点 `+1` | 提示 `PERMISSION_DENIED`，所有人的计数不变。 |
+
+示例的角色、频道和实例由 [dev/scenario.json](templates/basic/dev/scenario.json) 定义。三人能看到同一个计数，是因为他们打开的是同一个**世界实例**；单独安装的频道实例不会共享这份数据。
+
+## 开发自己的应用
+
+调试页默认每行一个客户端。拖动应用视口右下角可调整宽高；“缩放”改变应用内容比例，`1:1` 恢复原比例，两者都不会重载 iframe。“弹出窗口”在独立页打开同一个客户端和实例：新页有自己的 iframe 会话，共享运行时和业务数据，不复制尚未保存的界面状态。
+
+自动化可以直接访问 `/?client=alice`，或使用弹出链接中的 `instance` 参数指定实例。Playwright 可用 `page.locator('[data-client="alice"]').frameLocator('iframe')` 定位应用，不必依赖窗口顺序或坐标。
+
+以 [templates/basic](templates/basic/) 为起点。修改 `manifest.json` 中的应用 ID、名称和所需能力，在 `src/` 编写界面。npm 快捷命令固定操作内置示例；调试自己的目录请直接传给 CLI。下面的 `./my-app` 代表你的应用目录：
+
+```sh
+node tools/channel-app/scripts/channel-app.mjs validate ./my-app
+node tools/channel-app/scripts/channel-app.mjs dev ./my-app
+node tools/channel-app/scripts/channel-app.mjs pack ./my-app
+```
+
+`validate` 检查 manifest，不等于验证整个 ZIP。`pack` 默认先构建，再把 ZIP 放到应用目录的 `dist/pack/`，终端会打印文件路径和 SHA-256。构建会清空输出目录，不要把源码放进 `dist/`。
+
+## 导入真实 SealChat
+
+1. 要打包内置示例，运行 `npm --prefix tools/channel-app run pack`。
+2. 用世界管理员账号打开 **世界详情 → 频道应用 → 导入应用包**，选择 ZIP。也可以从 **频道嵌入窗 → 导入应用包** 上传；“导入控件 JSON”是旧表单入口，不接收 ZIP。
+3. 在世界的“频道应用”中批准所需能力并启用。要跨频道共享状态，点 **安装为世界实例**；要给当前频道独立的数据，在频道嵌入窗点 **安装内置工具 → 安装到本频道**。
+
+本阶段运行的是前端应用。可选的 `backend/worker.js` 仅私有保存，不会执行。`frontend/` 是公开资源，不要把密钥放进前端代码或构建产物。
+
+## 测试与 SDK
+
+| 命令（仓库根目录） | 用途 |
+| --- | --- |
+| `npm --prefix tools/channel-app test` | 检查 SDK 产物是否与源码一致，并运行协议、多人同步和打包测试。 |
+| `npm --prefix tools/channel-app run test:browser` | 用真实 Chrome/Chromium 测试三个 iframe、权限、重连和资源加载。可用 `CHROME_PATH` 指定浏览器；浏览器缺失时会跳过，不算通过。 |
+| `npm --prefix tools/channel-app run build:sdk` | 修改 `packages/sdk/src/` 后，重新生成供 SealChat 使用的 IIFE 和 ESM 两份 SDK；仅开发应用时无需运行。 |

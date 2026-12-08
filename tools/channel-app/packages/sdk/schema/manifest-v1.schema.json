@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sealchat.dev/schema/channel-app/manifest-v1.json",
+  "title": "SealChat Channel App manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "kind", "id", "name", "frontend"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "kind": { "const": "sealchat-channel-app" },
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,100}$" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+    "version": { "type": "string", "minLength": 1, "maxLength": 100 },
+    "frontend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entry"],
+      "properties": {
+        "entry": { "type": "string", "pattern": "^frontend/.+\\.html?$" },
+        "capabilities": { "$ref": "#/$defs/frontendCapabilities" }
+      }
+    },
+    "backend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entry"],
+      "properties": {
+        "entry": { "const": "backend/worker.js" },
+        "defaultScope": { "enum": ["world", "channel"] },
+        "activation": { "enum": ["on-demand", "startup"] },
+        "subscriptions": { "type": "array", "maxItems": 64, "items": { "type": "string" } },
+        "capabilities": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": { "enum": ["storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send", "secrets.read", "net.fetch", "net.websocket", "external.rest", "external.ws"] }
+        }
+      }
+    },
+    "configSchema": {
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": { "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type"],
+        "properties": {
+          "type": { "enum": ["string", "number", "boolean"] },
+          "default": { "type": ["string", "number", "boolean"] },
+          "required": { "type": "boolean" },
+          "secret": { "type": "boolean" }
+        }
+      }
+    },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "origins": { "type": "array", "maxItems": 32, "items": { "type": "string", "pattern": "^https?://[^/?#@ \\\\]+$" } }
+      }
+    },
+    "builtins": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "three": { "const": "0.185.1" }
+      }
+    }
+  },
+  "$defs": {
+    "frontendCapabilities": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {
+        "enum": ["context.read", "user.read", "members.read", "world.admins.read", "characters.read", "characterCard.read", "characterCard.write", "permissions.read", "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send", "attachments.upload", "theater.dialogue.subscribe", "theater.character.read", "backend.call"]
+      }
+    }
+  }
+}

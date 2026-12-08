@@ -1,0 +1,7 @@
+:root { color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; }
+body { margin: 0; padding: 12px; }
+button { margin-right: 6px; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 8px 0; }
+dt { opacity: .7; }
+dd { margin: 0; font-variant-numeric: tabular-nums; }
+.error { color: #c0392b; }

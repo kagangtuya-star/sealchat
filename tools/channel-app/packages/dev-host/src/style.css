@@ -1,0 +1,27 @@
+:root { color-scheme: light dark; --bg: #f6f7f9; --panel: #fff; --line: #d9dde3; --muted: #687080; --accent: #2f6fde; --bad: #c0392b; font: 13px/1.45 system-ui, sans-serif; }
+@media (prefers-color-scheme: dark) { :root { --bg: #15171b; --panel: #1e2127; --line: #333842; --muted: #9aa3b2; --accent: #6d9cf2; } }
+body { margin: 0; background: var(--bg); }
+header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+header h1 { font-size: 15px; margin: 0 12px 0 0; }
+main { padding: 12px 16px; display: grid; gap: 12px; }
+.panes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+main { grid-template-columns: minmax(0, 1fr); }
+.card { overflow-x: auto; }
+.pane, .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; min-width: 0; }
+.pane header { padding: 0; border: 0; gap: 6px; }
+.viewport-tools { margin-inline-start: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.viewport-tools input { width: 96px; vertical-align: middle; }
+.viewport-tools output { min-width: 4ch; font-variant-numeric: tabular-nums; }
+.viewport-tools a { color: var(--accent); }
+.frame-viewport { width: 100%; max-width: 100%; height: max(440px, 72vh); min-height: 200px; min-width: min(240px, 100%); box-sizing: border-box; overflow: hidden; resize: both; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.frame-viewport iframe { display: block; width: calc(100% / var(--scale)); height: calc(100% / var(--scale)); transform: scale(var(--scale)); transform-origin: top left; border: 0; background: #fff; }
+.row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+.muted { color: var(--muted); }
+.bad { color: var(--bad); }
+.tag { border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; }
+input, select, button { font: inherit; }
+input[type=number] { width: 64px; }
+table { width: 100%; border-collapse: collapse; font-family: ui-monospace, monospace; font-size: 12px; }
+td, th { border-bottom: 1px solid var(--line); padding: 2px 6px; text-align: left; white-space: nowrap; }
+.inspector { max-height: 320px; overflow: auto; }
+.chat { max-height: 180px; overflow: auto; }

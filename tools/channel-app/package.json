@@ -1,0 +1,18 @@
+{
+  "name": "@sealchat/channel-app-tools",
+  "private": true,
+  "version": "0.1.0",
+  "description": "SealChat Channel App SDK sources, Dev Runtime, Dev Host and build/pack CLI. Uses the dependencies locked in ../../ui; no separate install.",
+  "type": "module",
+  "bin": { "channel-app": "./scripts/channel-app.mjs" },
+  "scripts": {
+    "build:sdk": "node scripts/build-sdk.mjs",
+    "check:sdk": "node scripts/build-sdk.mjs --check",
+    "test": "node scripts/build-sdk.mjs --check && node scripts/run-tests.mjs",
+    "test:browser": "node scripts/run-tests.mjs --browser",
+    "dev": "node scripts/channel-app.mjs dev templates/basic",
+    "build": "node scripts/channel-app.mjs build templates/basic",
+    "pack": "node scripts/channel-app.mjs pack templates/basic"
+  },
+  "engines": { "node": ">=20.11" }
+}

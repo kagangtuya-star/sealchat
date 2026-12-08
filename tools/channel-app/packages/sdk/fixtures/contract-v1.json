@@ -1,0 +1,52 @@
+{
+  "comment": "Shared Channel App v1 contract fixture. Read by tools/channel-app/tests/contract.test.ts and by Go tests in service/ and api/; change both sides together.",
+  "errorCodes": [
+    "ORIGIN_DENIED", "HANDSHAKE_FAILED", "SESSION_EXPIRED", "CONTEXT_CHANGED",
+    "CAPABILITY_DENIED", "PERMISSION_DENIED", "INVALID_PARAMS", "NOT_FOUND",
+    "REVISION_CONFLICT", "QUOTA_EXCEEDED", "PAYLOAD_TOO_LARGE", "RATE_LIMITED",
+    "WS_OFFLINE", "TIMEOUT", "INTERNAL_ERROR", "NOT_SUPPORTED"
+  ],
+  "frontendCapabilities": [
+    "context.read", "user.read", "members.read", "world.admins.read", "characters.read", "characterCard.read", "characterCard.write",
+    "permissions.read", "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send", "attachments.upload",
+    "theater.dialogue.subscribe", "theater.character.read", "backend.call"
+  ],
+  "backendCapabilities": [
+    "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send",
+    "secrets.read", "net.fetch", "net.websocket", "external.rest", "external.ws"
+  ],
+  "threeVersion": "0.185.1",
+  "manifests": {
+    "valid": [
+      { "name": "minimal", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "hello", "name": "Hello", "frontend": { "entry": "frontend/index.html" } } },
+      { "name": "full", "manifest": {
+        "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "com.example.board_1", "name": "Board", "version": "1.2.3",
+        "frontend": { "entry": "frontend/index.html", "capabilities": ["context.read", "storage.read", "storage.write", "events.publish", "events.subscribe", "backend.call"] },
+        "backend": { "entry": "backend/worker.js", "defaultScope": "world", "activation": "on-demand", "subscriptions": ["turn:end"], "capabilities": ["storage.read", "secrets.read"] },
+        "configSchema": { "apiBase": { "type": "string", "default": "https://example.com" }, "token": { "type": "string", "secret": true, "required": true }, "rounds": { "type": "number", "default": 3 }, "debug": { "type": "boolean" } },
+        "network": { "origins": ["https://api.example.com", "http://127.0.0.1:8080"] },
+        "builtins": { "three": "0.185.1" }
+      } }
+    ],
+    "invalid": [
+      { "name": "unknown top-level field", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "permissions": [] } },
+      { "name": "schema version", "manifest": { "schemaVersion": 2, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" } } },
+      { "name": "kind", "manifest": { "schemaVersion": 1, "kind": "iform", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" } } },
+      { "name": "id characters", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "a/b", "name": "X", "frontend": { "entry": "frontend/index.html" } } },
+      { "name": "empty name", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "  ", "frontend": { "entry": "frontend/index.html" } } },
+      { "name": "missing frontend", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X" } },
+      { "name": "unknown frontend capability", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html", "capabilities": ["root.shell"] } } },
+      { "name": "duplicate capability", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html", "capabilities": ["storage.read", "storage.read"] } } },
+      { "name": "backend-only capability on frontend", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html", "capabilities": ["secrets.read"] } } },
+      { "name": "backend entry", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "backend": { "entry": "backend/main.js" } } },
+      { "name": "backend scope", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "backend": { "entry": "backend/worker.js", "defaultScope": "user" } } },
+      { "name": "backend topic", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "backend": { "entry": "backend/worker.js", "subscriptions": ["bad topic"] } } },
+      { "name": "config type", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "configSchema": { "a": { "type": "object" } } } },
+      { "name": "secret default", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "configSchema": { "token": { "type": "string", "secret": true, "default": "leak" } } } },
+      { "name": "config default mismatch", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "configSchema": { "n": { "type": "number", "default": "3" } } } },
+      { "name": "network origin path", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "network": { "origins": ["https://api.example.com/v1"] } } },
+      { "name": "builtin version", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "builtins": { "three": "0.150.0" } } },
+      { "name": "unknown builtin", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "builtins": { "react": "18" } } }
+    ]
+  }
+}

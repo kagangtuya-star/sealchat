@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "kind": "sealchat-channel-app",
+  "id": "sealchat.example.basic",
+  "name": "Basic shared counter",
+  "version": "0.1.0",
+  "frontend": {
+    "entry": "frontend/index.html",
+    "capabilities": ["context.read", "storage.read", "storage.write", "events.publish", "events.subscribe"]
+  },
+  "builtins": { "three": "0.185.1" }
+}

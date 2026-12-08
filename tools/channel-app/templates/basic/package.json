@@ -1,0 +1,11 @@
+{
+  "name": "sealchat-channel-app-basic",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node ../../scripts/channel-app.mjs dev .",
+    "build": "node ../../scripts/channel-app.mjs build .",
+    "pack": "node ../../scripts/channel-app.mjs pack ."
+  }
+}
