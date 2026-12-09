@@ -11,7 +11,7 @@ export interface ScenarioFile {
     name?: string
     channels: Array<{ id: string; name?: string }>
     roles?: Record<string, WorldRole>
-    apps?: Array<{ manifest: string | ChannelAppManifestV1; approve?: string[] | 'all'; enabled?: boolean; instances?: Array<{ id?: string; scope?: 'world' | 'channel'; channelId?: string; name?: string }> }>
+    apps?: Array<{ manifest: string | ChannelAppManifestV1; approve?: string[] | 'all'; enabled?: boolean; config?: Record<string, unknown>; secrets?: Record<string, string>; instances?: Array<{ id?: string; scope?: 'world' | 'channel'; channelId?: string; name?: string }> }>
   }>
   users?: Record<string, string>
   clients?: Array<{ id?: string; userId: string; worldId: string; channelId: string }>
@@ -27,7 +27,7 @@ export function loadScenario(server: DevServer, scenario: ScenarioFile, baseDir:
       const manifest = typeof appSpec.manifest === 'string'
         ? JSON.parse(fs.readFileSync(path.resolve(baseDir, appSpec.manifest), 'utf8'))
         : appSpec.manifest
-      const app = world.installApp(manifest, { approve: appSpec.approve ?? 'all', enabled: appSpec.enabled })
+      const app = world.installApp(manifest, { approve: appSpec.approve ?? 'all', enabled: appSpec.enabled, config: appSpec.config, secrets: appSpec.secrets })
       for (const instance of appSpec.instances || [{ scope: 'world' as const }]) {
         const channel = world.channels.get(instance.channelId || spec.channels[0].id)
         if (!channel) throw new Error(`scenario: unknown channel ${instance.channelId}`)

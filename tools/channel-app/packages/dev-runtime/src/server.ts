@@ -8,6 +8,7 @@ import { effectiveFrontendCapabilities, validateManifest } from '../../sdk/src/m
 import { Scheduler, type ClockMode } from './scheduler'
 import { DevRuntimeError, DevStorage, type StorageMutation, type StorageOwner } from './storage'
 import { type GatewayNotification, type HostSession, VirtualClient } from './session'
+import { BackendError, type BackendExecution, type BackendHost, type BackendInvocation, type BackendLimits, normalizeBackendLimits, NodeBackendRuntime, validateBackend } from './backend'
 
 export type WorldRole = 'owner' | 'admin' | 'member' | 'spectator'
 
@@ -28,8 +29,10 @@ export interface DevMessage {
 export interface InspectorRecord {
   id?: number
   at?: number
-  dir: 'request' | 'response' | 'event' | 'resync' | 'dropped' | 'gateway' | 'message'
+  dir: 'request' | 'response' | 'event' | 'resync' | 'dropped' | 'gateway' | 'message' | 'backend'
   clientId?: string
+  executionId?: string
+  message?: string
   sessionId?: string
   instanceId?: string
   requestId?: string
@@ -42,14 +45,21 @@ export interface InspectorRecord {
   durationMs?: number
 }
 
+// Topics only the platform may emit; apps cannot publish them.
+export const RESERVED_TOPICS = new Set(['message.created', 'message.updated', 'message.deleted', 'permissions.changed', 'session.closed', 'session.opened', 'application.updated'])
+
 export class DevApp {
   readonly id: string
   readonly world: DevWorld
   readonly manifest: ChannelAppManifestV1
   approved: string[]
   enabled: boolean
-  // Round one stores backend code but never runs it.
-  readonly backendStatus: 'none' | 'stored-not-enabled'
+  // Built backend/worker.js run by the Node adapter; null until loaded.
+  backendSource: string | null = null
+  config: Record<string, unknown> = {}
+  secrets: Record<string, string> = {}
+  // Bumped by approval and code changes, like SealChat's generation.
+  private revision = 1
 
   constructor(world: DevWorld, manifest: ChannelAppManifestV1, approved: string[], enabled: boolean) {
     this.id = randomEmbedId('wapp')
@@ -57,25 +67,82 @@ export class DevApp {
     this.manifest = manifest
     this.approved = [...approved]
     this.enabled = enabled
-    this.backendStatus = manifest.backend ? 'stored-not-enabled' : 'none'
   }
 
   get appId() { return this.manifest.id }
+  get generation() { return `dev-${this.revision}` }
   effectiveCapabilities() { return effectiveFrontendCapabilities(this.manifest, this.approved) }
+  // Backend capabilities are the backend declaration ∩ world approval.
+  backendCapabilities() { return (this.manifest.backend?.capabilities || []).filter((capability) => this.approved.includes(capability)) }
 
-  // approve changes the world approval; open sessions see a new context.
+  get backendStatus(): 'none' | 'enabled' | 'config-required' {
+    if (!this.manifest.backend) return 'none'
+    return this.missingConfig().length ? 'config-required' : 'enabled'
+  }
+
+  effectiveConfig() {
+    const result: Record<string, unknown> = {}
+    for (const [key, field] of Object.entries(this.manifest.configSchema || {})) {
+      if (field.secret) continue
+      if (key in this.config) result[key] = this.config[key]
+      else if (field.default !== undefined && field.default !== null) result[key] = field.default
+    }
+    return result
+  }
+
+  missingConfig() {
+    const config = this.effectiveConfig()
+    return Object.entries(this.manifest.configSchema || {}).filter(([key, field]) => field.required && (field.secret ? !this.secrets[key] : !(key in config))).map(([key]) => key)
+  }
+
+  // approve changes the world approval; open sessions see a new context and
+  // backends restart in a new generation.
   approve(capabilities: string[]) {
-    const requested = this.manifest.frontend.capabilities || []
+    const requested = [...(this.manifest.frontend.capabilities || []), ...(this.manifest.backend?.capabilities || [])]
     for (const capability of capabilities) if (!requested.includes(capability)) throw new DevRuntimeError('INVALID_PARAMS', `capability ${capability} was not requested`)
     this.approved = [...capabilities]
     this.world.server.sessionsOfApp(this).forEach((session) => session.contextChanged())
-    this.world.server.notify()
+    this.refreshBackend()
   }
 
   setEnabled(enabled: boolean) {
     this.enabled = enabled
     if (!enabled) this.world.server.sessionsOfApp(this).forEach((session) => session.close(true))
+    this.refreshBackend()
+  }
+
+  // setBackend loads a built worker.js (initial load or backend HMR). The
+  // code is validated first; running instances move to the new generation.
+  setBackend(source: string) {
+    if (!this.manifest.backend) throw new DevRuntimeError('INVALID_PARAMS', 'manifest.backend is not declared')
+    validateBackend(source, this.world.server.backendLimits)
+    this.backendSource = source
+    this.refreshBackend()
+  }
+
+  // configure changes config/secrets; running code reads them live.
+  configure(input: { config?: Record<string, unknown>; secrets?: Record<string, string> }) {
+    if (input.config) this.config = { ...input.config }
+    if (input.secrets) this.secrets = { ...input.secrets }
+    this.startBackends()
     this.world.server.notify()
+  }
+
+  refreshBackend() {
+    this.revision++
+    for (const instance of this.instances()) instance.stopBackend(new BackendError('CONTEXT_CHANGED', 'app generation changed'))
+    this.startBackends()
+    this.world.server.notify()
+  }
+
+  instances() { return [...this.world.instances.values()].filter((instance) => instance.app === this) }
+
+  // startBackends starts startup-activated instances that can run.
+  startBackends() {
+    if (this.manifest.backend?.activation !== 'startup' || !this.enabled || !this.backendSource || this.backendStatus !== 'enabled') return
+    for (const instance of this.instances()) {
+      try { instance.backend() } catch (error) { this.world.server.record({ dir: 'backend', instanceId: instance.id, error: (error as BackendError).code || 'INTERNAL_ERROR' }) }
+    }
   }
 }
 
@@ -112,6 +179,135 @@ export class DevInstance {
     const world = this.app.world
     return this.scope === 'world' ? [...world.channels.values()] : [world.channels.get(this.channelId!)!].filter(Boolean)
   }
+
+  private runtime: NodeBackendRuntime | null = null
+
+  // backend returns the running Node runtime of the current generation,
+  // starting it on demand like SealChat's runtime manager.
+  backend(): NodeBackendRuntime {
+    const app = this.app
+    if (!app.manifest.backend) throw new BackendError('NOT_SUPPORTED', 'this app has no backend')
+    if (!app.enabled || !app.world.instances.has(this.id)) throw new BackendError('CONTEXT_CHANGED', 'app is disabled')
+    if (!app.backendSource) throw new BackendError('NOT_SUPPORTED', 'backend/worker.js is not loaded in the Dev Runtime')
+    const missing = app.missingConfig()
+    if (missing.length) throw new BackendError('CONFIG_REQUIRED', 'required configuration is missing', { missing })
+    if (this.runtime && this.runtime.state === 'running' && this.runtime.instance.generation === app.generation) return this.runtime
+    this.stopBackend(new BackendError('CONTEXT_CHANGED', 'app generation changed'))
+    const runtime = new NodeBackendRuntime(app.backendSource, new DevBackendHost(this, app.generation), {
+      id: this.id, appId: app.appId, scope: this.scope, worldId: this.worldId, ownerChannelId: this.channelId, generation: app.generation,
+    }, { limits: app.world.server.backendLimits })
+    runtime.onClose((error) => {
+      if (this.runtime === runtime) this.runtime = null
+      app.world.server.record({ dir: 'backend', instanceId: this.id, error: error.code, message: error.message })
+    })
+    this.runtime = runtime
+    return runtime
+  }
+
+  backendState() { return this.runtime?.state || 'stopped' }
+
+  stopBackend(cause?: BackendError) {
+    const runtime = this.runtime
+    this.runtime = null
+    runtime?.close(cause)
+  }
+
+  invokeBackend(invocation: BackendInvocation, signal?: AbortSignal) {
+    return this.backend().invoke(invocation, { signal })
+  }
+}
+
+const DEV_OP_CAPABILITY: Record<string, string> = {
+  'storage.get': 'storage.read', 'storage.list': 'storage.read', 'storage.snapshot': 'storage.read',
+  'storage.set': 'storage.write', 'storage.delete': 'storage.write',
+  'events.publish': 'events.publish', 'secrets.get': 'secrets.read', 'messages.send': 'messages.send', 'net.fetch': 'net.fetch',
+}
+
+// DevBackendHost binds one Node runtime generation to the shared Dev
+// Runtime state, mirroring service/channel_app_host.go: every call
+// re-reads the app, so disabling and approval changes apply immediately.
+class DevBackendHost implements BackendHost {
+  constructor(private readonly instance: DevInstance, private readonly generation: string) {}
+
+  private get server() { return this.instance.app.world.server }
+
+  log(exec: BackendExecution | null, level: string, message: string) {
+    this.server.record({ dir: 'backend', instanceId: this.instance.id, executionId: exec?.info.id, method: level, message: message.replace(/[\r\n]+/g, ' ') })
+  }
+
+  call(exec: BackendExecution, op: string, args: unknown): unknown {
+    if (!exec.alive()) throw new BackendError('SESSION_EXPIRED', 'execution has ended')
+    const app = this.instance.app
+    if (!app.enabled || app.generation !== this.generation || !app.world.instances.has(this.instance.id)) throw new BackendError('CONTEXT_CHANGED', 'app changed')
+    const capability = DEV_OP_CAPABILITY[op]
+    if (capability && !app.backendCapabilities().includes(capability)) throw new BackendError('CAPABILITY_DENIED', `${capability} is not approved for this app`)
+    if (args === null || typeof args !== 'object' || Array.isArray(args)) throw new BackendError('INVALID_PARAMS', 'arguments must be an object')
+    const input = args as Record<string, any>
+    const text = (name: string) => (typeof input[name] === 'string' ? input[name].trim() : '')
+    const info = exec.info
+    const server = this.server
+    const owner = this.instance.owner()
+    const actor = info.kind === 'foreground' && info.userId ? info.userId : `channel_app:${this.instance.id}`
+    switch (op) {
+      case 'storage.get': return server.storage.get(owner, text('key'))
+      case 'storage.list': return server.storage.list(owner, text('prefix'), text('cursor'), Number(input.limit) || 256)
+      case 'storage.snapshot': return server.storage.snapshot(owner)
+      case 'storage.set': {
+        let ttl: number | undefined
+        if (input.expiresAt !== undefined && input.expiresAt !== null) {
+          ttl = Number(input.expiresAt) - server.scheduler.now()
+          if (!Number.isFinite(ttl) || ttl <= 0) throw new BackendError('INVALID_PARAMS', 'expiresAt must be in the future')
+        }
+        const mutation = server.storage.set(owner, text('key'), input.value, input.ifRevision ?? undefined, actor, ttl)
+        server.broadcastStorage(this.instance, mutation)
+        return mutation.item
+      }
+      case 'storage.delete': {
+        const mutation = server.storage.delete(owner, text('key'), input.ifRevision ?? undefined, actor)
+        if (mutation.changed) server.broadcastStorage(this.instance, mutation)
+        return { key: mutation.item.key, seq: mutation.seq, deleted: mutation.changed, revision: mutation.item.revision }
+      }
+      case 'events.publish': {
+        const topic = text('topic')
+        if (!/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/.test(topic) || RESERVED_TOPICS.has(topic)) throw new BackendError('INVALID_PARAMS', 'invalid or reserved topic')
+        const payload = input.payload === undefined ? null : input.payload
+        if (JSON.stringify(payload).length > 16 * 1024) throw new BackendError('PAYLOAD_TOO_LARGE', 'event payload is too large')
+        return { eventId: server.broadcastEvent(this.instance, info.channelId || '', topic, payload) }
+      }
+      case 'config.get': {
+        const config = app.effectiveConfig()
+        const key = text('key')
+        return key ? (key in config ? config[key] : null) : config
+      }
+      case 'secrets.get': {
+        const key = text('key')
+        if (!app.manifest.configSchema?.[key]?.secret) throw new BackendError('INVALID_PARAMS', `unknown secret "${key}"`)
+        return app.secrets[key] || null
+      }
+      case 'channel.get': {
+        if (!info.channelId) throw new BackendError('CHANNEL_CONTEXT_REQUIRED', 'this execution has no channel')
+        const channel = app.world.channels.get(info.channelId)
+        if (!channel) throw new BackendError('CONTEXT_CHANGED', 'channel is not available')
+        return { id: channel.id, name: channel.name, worldId: app.world.id }
+      }
+      case 'messages.send': {
+        if (info.kind !== 'foreground' || !info.userId || !info.lease) throw new BackendError('USER_CONTEXT_REQUIRED', 'messages.send requires a foreground execution')
+        // The lease must still name a live session of the same user, channel,
+        // instance and generation; the message is sent as that real user.
+        const session = server.backendLeases.get(info.lease)
+        if (!session || session.closed || !session.client.connected || session.client.user.id !== info.userId
+          || session.channelId !== info.channelId || session.client.channelId !== session.channelId || session.instance !== this.instance) {
+          throw new BackendError('SESSION_EXPIRED', 'foreground session is no longer valid')
+        }
+        const clientId = `channel_app:${this.instance.id}:${info.id}:${exec.nextActionSeq()}`
+        const result = server.sendMessage(session.client, { text: input.text, icMode: input.icMode || undefined, identityId: input.identityId || undefined, viaInstanceId: this.instance.id })
+        return { id: result.messageId, channelId: session.channelId, userId: info.userId, clientId, createdAt: server.scheduler.now() }
+      }
+      case 'net.fetch':
+        throw new BackendError('NOT_SUPPORTED', 'net.fetch is not emulated by the Dev Runtime')
+    }
+    throw new BackendError('NOT_SUPPORTED', `${op} is not available`)
+  }
 }
 
 export class DevChannel {
@@ -142,6 +338,7 @@ export class DevChannel {
     const scope = options.scope || 'channel'
     const instance = new DevInstance(app, scope, scope === 'channel' ? this.id : undefined, options.name, options.id)
     this.world.instances.set(instance.id, instance)
+    app.startBackends()
     this.world.server.notify()
     return instance
   }
@@ -199,13 +396,20 @@ export class DevWorld {
 
   // installApp is the world approval step. A fresh import is disabled and
   // unapproved unless the caller opts in, as in SealChat.
-  installApp(input: ChannelAppManifestV1 | { manifest: unknown }, options: { approve?: string[] | 'all'; enabled?: boolean } = {}) {
+  installApp(input: ChannelAppManifestV1 | { manifest: unknown }, options: { approve?: string[] | 'all'; enabled?: boolean; backend?: string; config?: Record<string, unknown>; secrets?: Record<string, string> } = {}) {
     const manifest = validateManifest('manifest' in input && !('schemaVersion' in input) ? input.manifest : input)
     for (const app of this.apps.values()) if (app.appId === manifest.id) throw new DevRuntimeError('INVALID_PARAMS', `app ${manifest.id} is already installed`)
-    const requested = manifest.frontend.capabilities || []
-    const approved = options.approve === 'all' ? requested.filter((capability) => capability !== 'backend.call') : options.approve || []
+    const requested = [...(manifest.frontend.capabilities || []), ...(manifest.backend?.capabilities || [])]
+    const approved = options.approve === 'all' ? requested : options.approve || []
     const app = new DevApp(this, manifest, [], options.enabled ?? approved.length > 0)
-    app.approved = approved.filter((capability) => requested.includes(capability))
+    app.approved = [...new Set(approved.filter((capability) => requested.includes(capability)))]
+    if (options.config) app.config = { ...options.config }
+    if (options.secrets) app.secrets = { ...options.secrets }
+    if (options.backend !== undefined) {
+      if (!manifest.backend) throw new DevRuntimeError('INVALID_PARAMS', 'manifest.backend is not declared')
+      validateBackend(options.backend, this.server.backendLimits)
+      app.backendSource = options.backend
+    }
     this.apps.set(app.id, app)
     this.server.notify()
     return app
@@ -215,6 +419,7 @@ export class DevWorld {
     app.setEnabled(false)
     for (const instance of [...this.instances.values()]) {
       if (instance.app !== app) continue
+      instance.stopBackend()
       this.instances.delete(instance.id)
       this.server.storage.dropOwner(instance.owner())
     }
@@ -235,9 +440,10 @@ export class DevWorld {
   }
 }
 
-export interface DevServerOptions { seed?: number; clock?: ClockMode; inspectorLimit?: number }
+export interface DevServerOptions { seed?: number; clock?: ClockMode; inspectorLimit?: number; backendLimits?: Partial<BackendLimits> }
 
 export class DevServer {
+  readonly backendLimits: BackendLimits
   readonly scheduler: Scheduler
   readonly storage: DevStorage
   readonly worlds = new Map<string, DevWorld>()
@@ -245,6 +451,8 @@ export class DevServer {
   readonly clients = new Set<VirtualClient>()
   readonly messages: DevMessage[] = []
   readonly inspector: InspectorRecord[] = []
+  // Call leases of in-flight backend.call executions -> their real session.
+  readonly backendLeases = new Map<string, HostSession>()
   private recordId = 0
   private readonly inspectorLimit: number
   private readonly recordListeners = new Set<(record: InspectorRecord) => void>()
@@ -252,6 +460,7 @@ export class DevServer {
   private ttlTimer: ReturnType<typeof setInterval> | null = null
 
   constructor(options: DevServerOptions = {}) {
+    this.backendLimits = normalizeBackendLimits(options.backendLimits)
     this.scheduler = new Scheduler({ seed: options.seed, clock: options.clock })
     this.storage = new DevStorage(this.scheduler)
     this.inspectorLimit = options.inspectorLimit ?? 2000
@@ -319,6 +528,23 @@ export class DevServer {
     return note.eventId
   }
 
+  // dispatchBackendEvent delivers a frontend event or platform topic to every
+  // backend subscribed to it, as one background execution per instance.
+  dispatchBackendEvent(world: DevWorld, channelId: string, topic: string, payload: unknown) {
+    for (const instance of world.instances.values()) {
+      const app = instance.app
+      if (instance.scope === 'channel' && instance.channelId !== channelId) continue
+      if (!app.enabled || !app.backendSource || app.backendStatus !== 'enabled') continue
+      if (!(app.manifest.backend?.subscriptions || []).includes(topic) || !app.backendCapabilities().includes('events.subscribe')) continue
+      let runtime: NodeBackendRuntime
+      try { runtime = instance.backend() } catch { continue }
+      if (!runtime.registrations.events.includes(topic)) continue
+      runtime.invoke({ kind: 'background', target: { type: 'event', name: topic }, channelId, input: payload }).catch((error: BackendError) => {
+        this.record({ dir: 'backend', instanceId: instance.id, topic, error: error.code, message: error.message })
+      })
+    }
+  }
+
   private deliver(instance: DevInstance, note: GatewayNotification, accept: (session: HostSession) => boolean) {
     const channels = new Set(instance.targetChannels().map((channel) => channel.id))
     this.record({ dir: 'gateway', instanceId: instance.id, seq: note.seq, topic: note.topic })
@@ -360,6 +586,10 @@ export class DevServer {
     this.messages.push(message)
     this.record({ dir: 'message', clientId: client.id, instanceId: input.viaInstanceId })
     this.notify()
+    this.dispatchBackendEvent(client.world, message.channelId, 'message.created', {
+      message: { id: message.id, channelId: message.channelId, content: message.text.slice(0, 8 * 1024), icMode: message.icMode, createdAt: message.at, fromApp: !!input.viaInstanceId },
+      actor: { id: client.user.id, name: client.user.displayName },
+    })
     return { messageId: message.id }
   }
 
@@ -391,8 +621,8 @@ export class DevServer {
         id: world.id, name: world.name,
         channels: [...world.channels.values()].map((channel) => ({ id: channel.id, name: channel.name })),
         roles: Object.fromEntries(world.roles),
-        apps: [...world.apps.values()].map((app) => ({ id: app.id, appId: app.appId, name: app.manifest.name, enabled: app.enabled, approved: app.approved, capabilities: app.effectiveCapabilities(), backendStatus: app.backendStatus })),
-        instances: [...world.instances.values()].map((instance) => ({ id: instance.id, appId: instance.app.appId, scope: instance.scope, channelId: instance.channelId, name: instance.name })),
+        apps: [...world.apps.values()].map((app) => ({ id: app.id, appId: app.appId, name: app.manifest.name, enabled: app.enabled, approved: app.approved, capabilities: app.effectiveCapabilities(), backendStatus: app.backendStatus, backendLoaded: !!app.backendSource, generation: app.generation })),
+        instances: [...world.instances.values()].map((instance) => ({ id: instance.id, appId: instance.app.appId, scope: instance.scope, channelId: instance.channelId, name: instance.name, backend: instance.backendState() })),
       })),
       clients: [...this.clients].map((client) => ({
         id: client.id, userId: client.user.id, displayName: client.user.displayName, worldId: client.world.id, channelId: client.channelId,
@@ -407,6 +637,7 @@ export class DevServer {
   close() {
     if (this.ttlTimer) clearInterval(this.ttlTimer)
     ;[...this.clients].forEach((client) => client.close())
+    for (const world of this.worlds.values()) for (const instance of world.instances.values()) instance.stopBackend()
   }
 }
 

@@ -17,7 +17,8 @@ import {
 import { ChannelEmbedClient, type ChannelClientTransport } from '../../sdk/src/frontend'
 import { type ClientFaults, defaultFaults } from './scheduler'
 import { DevRuntimeError, type StorageMutation } from './storage'
-import type { DevChannel, DevInstance, DevServer, DevUser, DevWorld } from './server'
+import { type DevChannel, type DevInstance, type DevServer, type DevUser, type DevWorld, RESERVED_TOPICS } from './server'
+import { BackendError } from './backend'
 
 export type HostMessage = EmbedResponse | EmbedEvent
 export type HostSink = (message: HostMessage) => void
@@ -36,6 +37,7 @@ const EVENT_TOPIC = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/
 const CONTEXT_SENSITIVE = (method: string) => method.startsWith('storage.') || method === 'members.list' || method === 'member.getCurrent'
   || method.startsWith('characters.') || method.startsWith('characterCard.') || method.startsWith('theater.character.')
   || method === 'permissions.getCurrent' || method === 'events.publish' || method === 'events.subscribe' || method === 'messages.send' || method === 'attachments.uploadImage'
+  || method === 'backend.call'
 // Production methods the Dev Runtime does not emulate answer NOT_SUPPORTED,
 // never a fake success.
 const NOT_EMULATED = (method: string) => method.startsWith('characterCard.') || method.startsWith('theater.') || method === 'attachments.uploadImage'
@@ -46,6 +48,7 @@ const jsonSize = (value: unknown) => {
 }
 
 const errorPayload = (error: unknown) => {
+  if (error instanceof BackendError) return { code: error.code, message: error.message, ...(error.details !== undefined ? { details: error.details } : {}) }
   if (error instanceof DevRuntimeError) return { code: error.code, message: error.message }
   const message = error instanceof Error ? error.message : String(error)
   const code = /^[A-Z_]+/.exec(message)?.[0] || 'INTERNAL_ERROR'
@@ -63,6 +66,8 @@ export class HostSession {
   readonly topics = new Set<string>()
   private readonly seenEvents = new Set<string>()
   private readonly sink: HostSink
+  // In-flight backend.call executions, cancelled when the session closes.
+  private readonly backendCalls = new Set<AbortController>()
 
   constructor(client: VirtualClient, instance: DevInstance, sink: HostSink) {
     this.client = client
@@ -101,6 +106,14 @@ export class HostSession {
     const started = this.server.scheduler.now()
     this.server.record({ dir: 'request', clientId: this.client.id, sessionId: this.id, instanceId: this.instance.id, requestId: message.requestId, method: message.method, contextVersion: message.contextVersion })
     this.server.scheduler.schedule(this.server.scheduler.delay(this.client.faults), () => {
+      const respond = (response: EmbedResponse) => this.respond(message, response, started)
+      if (message.method === 'backend.call') {
+        this.backendCall(message).then(
+          (result) => respond({ type: CHANNEL_EMBED_RESPONSE, version: 1, sessionId: this.id, requestId: message.requestId, ok: true, result: result === undefined ? null : result }),
+          (error) => respond({ type: CHANNEL_EMBED_RESPONSE, version: 1, sessionId: this.id, requestId: message.requestId, ok: false, error: errorPayload(error) }),
+        )
+        return
+      }
       let response: EmbedResponse
       try {
         const result = this.execute(message)
@@ -108,18 +121,48 @@ export class HostSession {
       } catch (error) {
         response = { type: CHANNEL_EMBED_RESPONSE, version: 1, sessionId: this.id, requestId: message.requestId, ok: false, error: errorPayload(error) }
       }
-      const delay = this.server.scheduler.delay(this.client.faults) + (this.client.faults.responseDelayMs[message.method] || 0)
-      this.server.scheduler.schedule(delay, () => {
-        if (this.closed) return
-        // A context-sensitive result computed for an older context is not
-        // delivered as a success after the context moved on.
-        if (response.ok && CONTEXT_SENSITIVE(message.method) && message.contextVersion !== this.contextVersion) {
-          response = { ...response, ok: false, result: undefined, error: { code: 'CONTEXT_CHANGED', message: 'context changed before response' } }
-        }
-        this.server.record({ dir: 'response', clientId: this.client.id, sessionId: this.id, instanceId: this.instance.id, requestId: message.requestId, method: message.method, error: response.error?.code, durationMs: this.server.scheduler.now() - started, seq: (response.result as any)?.seq, revision: (response.result as any)?.revision })
-        this.sink(response)
-      })
+      respond(response)
     })
+  }
+
+  private respond(message: EmbedRequest, initial: EmbedResponse, started: number) {
+    let response = initial
+    const delay = this.server.scheduler.delay(this.client.faults) + (this.client.faults.responseDelayMs[message.method] || 0)
+    this.server.scheduler.schedule(delay, () => {
+      if (this.closed) return
+      // A context-sensitive result computed for an older context is not
+      // delivered as a success after the context moved on.
+      if (response.ok && CONTEXT_SENSITIVE(message.method) && message.contextVersion !== this.contextVersion) {
+        response = { ...response, ok: false, result: undefined, error: { code: 'CONTEXT_CHANGED', message: 'context changed before response' } }
+      }
+      this.server.record({ dir: 'response', clientId: this.client.id, sessionId: this.id, instanceId: this.instance.id, requestId: message.requestId, method: message.method, error: response.error?.code, durationMs: this.server.scheduler.now() - started, seq: (response.result as any)?.seq, revision: (response.result as any)?.revision })
+      this.sink(response)
+    })
+  }
+
+  // backendCall runs one foreground execution for this session's real user.
+  // The lease lives only while the call runs and is checked again by the
+  // host before any user action.
+  private async backendCall(request: EmbedRequest) {
+    if (this.closed) throw new DevRuntimeError('SESSION_EXPIRED')
+    if (!this.client.connected) throw new DevRuntimeError('WS_OFFLINE')
+    const params = (request.params || {}) as Record<string, unknown>
+    if (typeof params !== 'object' || Array.isArray(params) || typeof params.method !== 'string' || !params.method) throw new DevRuntimeError('INVALID_PARAMS', 'method is required')
+    if (!this.instance.app.manifest.backend) throw new DevRuntimeError('NOT_SUPPORTED', 'this app has no backend')
+    this.need('backend.call')
+    if (request.contextVersion !== this.contextVersion) throw new DevRuntimeError('CONTEXT_CHANGED')
+    const lease = randomEmbedId('lease')
+    const controller = new AbortController()
+    this.backendCalls.add(controller)
+    this.server.backendLeases.set(lease, this)
+    try {
+      return await this.instance.invokeBackend({
+        kind: 'foreground', target: { type: 'rpc', name: params.method }, userId: this.client.user.id, channelId: this.channelId, lease, input: params.params,
+      }, controller.signal)
+    } finally {
+      this.server.backendLeases.delete(lease)
+      this.backendCalls.delete(controller)
+    }
   }
 
   private execute(request: EmbedRequest): unknown {
@@ -180,9 +223,11 @@ export class HostSession {
       }
       case 'events.publish': {
         this.requireSend()
-        if (typeof p.topic !== 'string' || !EVENT_TOPIC.test(p.topic) || p.payload === undefined) throw new DevRuntimeError('INVALID_PARAMS')
+        if (typeof p.topic !== 'string' || !EVENT_TOPIC.test(p.topic) || RESERVED_TOPICS.has(p.topic) || p.payload === undefined) throw new DevRuntimeError('INVALID_PARAMS')
         if (jsonSize(p.payload) > 16 * 1024) throw new DevRuntimeError('PAYLOAD_TOO_LARGE')
-        return { eventId: server.broadcastEvent(this.instance, this.channelId, p.topic, p.payload) }
+        const eventId = server.broadcastEvent(this.instance, this.channelId, p.topic, p.payload)
+        server.dispatchBackendEvent(this.client.world, this.channelId, p.topic, p.payload)
+        return { eventId }
       }
       case 'events.subscribe': {
         if (typeof p.topic !== 'string' || !EVENT_TOPIC.test(p.topic)) throw new DevRuntimeError('INVALID_PARAMS')
@@ -193,8 +238,6 @@ export class HostSession {
         this.requireSend()
         return server.sendMessage(this.client, { text: p.text, icMode: p.icMode, identityId: p.identityId, viaInstanceId: this.instance.id })
       }
-      case 'backend.call':
-        throw new DevRuntimeError('NOT_SUPPORTED', 'app backend is not enabled')
       default:
         if (NOT_EMULATED(method)) throw new DevRuntimeError('NOT_SUPPORTED', `${method} is not emulated by the Dev Runtime`)
         throw new DevRuntimeError('INVALID_PARAMS', `unknown method ${method}`)
@@ -283,6 +326,7 @@ export class HostSession {
     if (notify) this.emit('session.closed', null)
     this.closed = true
     this.topics.clear()
+    this.backendCalls.forEach((controller) => controller.abort())
     this.client.sessions.delete(this)
   }
 }
