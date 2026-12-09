@@ -302,6 +302,27 @@ type ProxyConfig struct {
 	ProxyHeader    string   `json:"-" yaml:"proxyHeader"`
 }
 
+// ChannelAppConfig 频道应用后端运行时的部署配置。NetworkAllow 是应用出站网络的
+// 精确私网例外（host:port 或 CIDR:port）；应用仍只能访问自己声明且获准的 origin。
+type ChannelAppConfig struct {
+	MaxActiveRuntimes   int      `json:"-" yaml:"maxActiveRuntimes"`
+	MaxRuntimesPerWorld int      `json:"-" yaml:"maxRuntimesPerWorld"`
+	NetworkAllow        []string `json:"-" yaml:"networkAllow"`
+	MaxSourceBytes      int      `json:"-" yaml:"maxSourceBytes"`
+	SliceBudgetMs       int      `json:"-" yaml:"sliceBudgetMs"`
+	InitBudgetMs        int      `json:"-" yaml:"initBudgetMs"`
+	CallTimeoutMs       int      `json:"-" yaml:"callTimeoutMs"`
+	QueueSize           int      `json:"-" yaml:"queueSize"`
+	MaxPending          int      `json:"-" yaml:"maxPending"`
+	MaxHostIO           int      `json:"-" yaml:"maxHostIO"`
+	MaxTimers           int      `json:"-" yaml:"maxTimers"`
+	MaxSockets          int      `json:"-" yaml:"maxSockets"`
+	SocketQueue         int      `json:"-" yaml:"socketQueue"`
+	MaxPayloadBytes     int      `json:"-" yaml:"maxPayloadBytes"`
+	MaxCallStackSize    int      `json:"-" yaml:"maxCallStackSize"`
+	MaxLogBytes         int      `json:"-" yaml:"maxLogBytes"`
+}
+
 // LoginBackgroundConfig 登录页背景配置
 type LoginBackgroundConfig struct {
 	AttachmentId        string `json:"attachmentId" yaml:"attachmentId"`
@@ -524,6 +545,7 @@ type AppConfig struct {
 	AuthSession               AuthSessionConfig         `json:"authSession" yaml:"authSession"`
 	QuickLogin                QuickLoginConfig          `json:"quickLogin" yaml:"quickLogin"`
 	Proxy                     ProxyConfig               `json:"-" yaml:"proxy"`
+	ChannelApp                ChannelAppConfig          `json:"-" yaml:"channelApp"`
 	LoginBackground           LoginBackgroundConfig     `json:"loginBackground" yaml:"loginBackground"`
 	ThemeManagement           ThemeManagementConfig     `json:"themeManagement" yaml:"themeManagement"`
 	CursorTheme               CursorThemeConfig         `json:"cursorTheme" yaml:"cursorTheme"`
@@ -809,6 +831,7 @@ func ReadConfig() *AppConfig {
 		},
 	}
 
+	config.ChannelApp = NormalizeChannelAppConfig(config.ChannelApp)
 	lo.Must0(k.Load(structs.Provider(&config, "yaml"), nil))
 
 	f := file.Provider(ConfigFilePath())
@@ -841,6 +864,7 @@ func ReadConfig() *AppConfig {
 		WriteConfig(nil)
 	} else {
 		lo.Must0(k.Merge(fileConfig))
+		normalizeChannelAppConfigValues(k)
 		if err := k.Unmarshal("", &config); err != nil {
 			fmt.Printf("配置解析失败: %v\n", err)
 			os.Exit(-1)
@@ -887,6 +911,7 @@ func ReadConfig() *AppConfig {
 	applyBackupDefaults(&config.Backup)
 	applyAuthSessionDefaults(&config.AuthSession)
 	config.Proxy = NormalizeProxyConfig(config.Proxy)
+	config.ChannelApp = NormalizeChannelAppConfig(config.ChannelApp)
 	config.ThemeManagement = NormalizeThemeManagementConfig(config.ThemeManagement)
 	config.UICustomization = NormalizeUICustomizationPolicy(config.UICustomization)
 	if err := ValidateUICustomizationPolicy(config.UICustomization); err != nil {
