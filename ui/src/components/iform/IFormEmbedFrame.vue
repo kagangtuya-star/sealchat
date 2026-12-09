@@ -63,6 +63,7 @@ import { urlBase } from '@/stores/_config';
 import { createChannelEmbedTheaterDialogue } from '@/bridge/channelEmbedTheaterDialogue';
 import { resolveAttachmentUrl } from '@/composables/useAttachmentResolver';
 import { createChannelEmbedHost, type ChannelEmbedTheaterCharacterSource, type ChannelEmbedTheaterEventSink, type ChannelEmbedTheaterContext } from '@/bridge/channelEmbedHost';
+import { channelEmbedPolicySignature } from '@/bridge/channelExtensionContext';
 
 const props = defineProps<{ form?: ChannelIForm | null; enableChannelEmbed?: boolean; channelId?: string | null; theaterCharacterSource?: ChannelEmbedTheaterCharacterSource; theaterEventSink?: ChannelEmbedTheaterEventSink; theaterContext?: ChannelEmbedTheaterContext }>();
 const frameRoot = ref<HTMLElement | null>(null);
@@ -71,6 +72,7 @@ const user = useUserStore();
 const characterCard = useCharacterCardStore();
 const characterSnapshot = useChannelCharacterSnapshotStore();
 let embedHost: ReturnType<typeof createChannelEmbedHost> | null = null;
+let embedSetupEpoch = 0;
 
 const embedCode = computed(() => (props.form?.app ? '' : props.form?.embedCode?.trim() || ''));
 
@@ -195,10 +197,12 @@ const embedSrcDoc = computed(() => {
 });
 
 const setupChannelEmbed = async () => {
+  const epoch = ++embedSetupEpoch;
   embedHost?.stop();
   embedHost = null;
   if (!props.enableChannelEmbed || !props.form?.id || !props.form.bridgePolicy?.enabled || !props.channelId) return;
   await nextTick();
+  if (epoch !== embedSetupEpoch) return;
   if (!user.info?.id || !props.enableChannelEmbed || !props.form?.id || !props.form.bridgePolicy?.enabled || !props.channelId) return;
   const iframe = frameRoot.value?.querySelector('iframe');
   if (!(iframe instanceof HTMLIFrameElement)) return;
@@ -219,7 +223,18 @@ const setupChannelEmbed = async () => {
 };
 
 onMounted(() => { void setupChannelEmbed(); });
-watch(() => [props.form?.id, props.form?.url, props.form?.embedCode, props.form?.bridgePolicy, props.form?.app?.generation, props.channelId, props.theaterCharacterSource, props.theaterEventSink, props.theaterContext] as const, () => { void setupChannelEmbed(); });
+watch([
+  () => props.enableChannelEmbed,
+  () => props.form?.id,
+  () => props.form?.url,
+  () => props.form?.embedCode,
+  () => channelEmbedPolicySignature(props.form?.bridgePolicy),
+  () => props.form?.app?.generation,
+  () => props.channelId,
+  () => props.theaterCharacterSource,
+  () => props.theaterEventSink,
+  () => JSON.stringify(props.theaterContext),
+], () => { void setupChannelEmbed(); });
 watch(() => user.info.id, (userId, previousUserId) => {
   if (!userId) {
     embedHost?.stop();
@@ -232,7 +247,7 @@ watch(() => user.info.id, (userId, previousUserId) => {
     void setupChannelEmbed();
   }
 });
-onBeforeUnmount(() => { embedHost?.stop(); embedHost = null; });
+onBeforeUnmount(() => { embedSetupEpoch++; embedHost?.stop(); embedHost = null; });
 </script>
 
 <style scoped>

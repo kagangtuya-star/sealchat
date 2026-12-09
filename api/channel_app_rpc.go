@@ -240,9 +240,10 @@ type channelAppCallRequest struct {
 }
 
 type channelAppCallResponse struct {
-	Echo string `json:"echo"`
-	Err  string `json:"err,omitempty"`
-	Data any    `json:"data"`
+	Echo      string `json:"echo"`
+	Err       string `json:"err,omitempty"`
+	Data      any    `json:"data"`
+	Retryable bool   `json:"retryable,omitempty"`
 }
 
 func decodeChannelAppCall(msg []byte, limits channelapp.Limits) (channelAppCallRequest, *channelapp.Error) {
@@ -270,8 +271,8 @@ func decodeChannelAppCall(msg []byte, limits channelapp.Limits) (channelAppCallR
 // channel switch and heartbeat while JavaScript or network I/O runs.
 func apiChannelAppBackendCall(ctx *ChatContext, msg []byte) {
 	limits := service.ChannelAppRuntimeLimits()
-	reply := func(data json.RawMessage, failure *channelapp.Error) {
-		response := channelAppCallResponse{Echo: ctx.Echo}
+	reply := func(data json.RawMessage, failure *channelapp.Error, retryable bool) {
+		response := channelAppCallResponse{Echo: ctx.Echo, Retryable: retryable}
 		if failure != nil {
 			response.Err = channelAppErrorText(failure)
 			response.Data = map[string]any{"code": failure.Code, "message": failure.Message, "details": failure.Details}
@@ -282,7 +283,7 @@ func apiChannelAppBackendCall(ctx *ChatContext, msg []byte) {
 	}
 	request, failure := decodeChannelAppCall(msg, limits)
 	if failure != nil {
-		reply(nil, failure)
+		reply(nil, failure, false)
 		return
 	}
 	requestID := strings.TrimSpace(request.RequestID)
@@ -293,12 +294,14 @@ func apiChannelAppBackendCall(ctx *ChatContext, msg []byte) {
 			closeChannelAppSessionLocked(session)
 		}
 		channelAppSessions.Unlock()
-		reply(nil, channelapp.NewError(channelapp.CodeSessionExpired, "app session is not active"))
+		// No invocation was admitted. The host may open a fresh authorized
+		// session and retry once; runtime failures never carry this marker.
+		reply(nil, channelapp.NewError(channelapp.CodeSessionExpired, "app session is not active"), true)
 		return
 	}
 	if generation := strings.TrimSpace(request.Generation); generation != "" && generation != session.generation {
 		channelAppSessions.Unlock()
-		reply(nil, channelapp.NewError(channelapp.CodeContextChanged, "app generation changed"))
+		reply(nil, channelapp.NewError(channelapp.CodeContextChanged, "app generation changed"), false)
 		return
 	}
 	now := time.Now()
@@ -312,14 +315,14 @@ func apiChannelAppBackendCall(ctx *ChatContext, msg []byte) {
 			channelAppSessions.Unlock()
 			go func() {
 				<-cached.done
-				reply(cached.data, cached.err)
+				reply(cached.data, cached.err, false)
 			}()
 			return
 		}
 	}
 	if len(session.calls) >= limits.MaxPending || len(session.results) >= channelAppResultCacheMax+limits.MaxPending {
 		channelAppSessions.Unlock()
-		reply(nil, channelapp.NewError(channelapp.CodeRuntimeBusy, "too many backend calls in this session"))
+		reply(nil, channelapp.NewError(channelapp.CodeRuntimeBusy, "too many backend calls in this session"), false)
 		return
 	}
 	// The VM enforces CallTimeout starting at enqueue. Keep cancellation for
@@ -351,7 +354,7 @@ func apiChannelAppBackendCall(ctx *ChatContext, msg []byte) {
 		result.data, result.err, result.finished = data, failure, time.Now()
 		close(result.done)
 		channelAppSessions.Unlock()
-		reply(data, failure)
+		reply(data, failure, false)
 	}()
 }
 

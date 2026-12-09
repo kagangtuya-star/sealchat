@@ -66,6 +66,8 @@ JSON 也可以直接包含数值项而不套 `channelApp`。这些是开发/校�
 
 调用方可传 `backend.call(method, params, { timeoutMs })` 缩短本地等待；这不取消服务端调用或撤销已提交副作用。使用旧 SDK 的应用仍有默认 40 秒本地超时：提高服务器预算后应重新构建，或显式设置足够长的 `timeoutMs`。其他 SDK 请求默认仍为 10 秒。
 
+生产宿主会在 WebSocket 重连或 Worker 前台会话到期后自动取得新会话，控件列表刷新且桥接配置未变时保留 iframe 桥接。只有服务端明确返回顶层 `retryable: true` 的 `SESSION_EXPIRED`（调用尚未进入 Worker）时，宿主才自动重建会话并重试一次；断线、超时和 Worker 执行错误不会自动重放，以免重复推进回合或发送消息。
+
 ## 测试与 SDK
 
 | 命令（仓库根目录） | 用途 |

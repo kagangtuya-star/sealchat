@@ -132,9 +132,11 @@ const safeCharacterCardSnapshot = (item: ChannelCharacterSnapshotItem) => {
 
 const normalizedPolicy = (policy?: ChannelIFormBridgePolicy) => ({
   enabled: !!policy?.enabled,
-  allowedOrigins: Array.isArray(policy?.allowedOrigins) ? policy!.allowedOrigins!.map((origin) => String(origin).trim()).filter(Boolean) : [],
-  capabilities: Array.isArray(policy?.capabilities) ? [...new Set(policy!.capabilities!.map((item) => String(item).trim()).filter(Boolean))] : [],
+  allowedOrigins: Array.isArray(policy?.allowedOrigins) ? [...new Set(policy.allowedOrigins.map((origin) => String(origin).trim()).filter(Boolean))].sort() : [],
+  capabilities: Array.isArray(policy?.capabilities) ? [...new Set(policy.capabilities.map((item) => String(item).trim()).filter(Boolean))].sort() : [],
 })
+
+export const channelEmbedPolicySignature = (policy?: ChannelIFormBridgePolicy) => JSON.stringify(normalizedPolicy(policy))
 
 const errorCode = (error: unknown) => {
   const message = String((error as any)?.message || error || 'INTERNAL_ERROR')
@@ -176,9 +178,16 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
   let canWrite = false
   // Server app session for backend.call: bound to this connection, user,
   // channel, instance and generation; opened lazily, closed on stop.
-  type BackendSession = { id: string; generation: string; maxPayloadBytes: number; timeoutMs: number }
+  type BackendSession = { id: string; generation: string; maxPayloadBytes: number; timeoutMs: number; expiresAt: number }
   let backendSession: BackendSession | null = null
   let backendSessionOpening: Promise<BackendSession> | null = null
+  let backendConnectionState = deps.chat.connectState
+  let backendConnectionVersion = 0
+  const discardBackendSession = () => {
+    backendConnectionVersion++
+    backendSession = null
+    backendSessionOpening = null
+  }
   const scopeParams = () => ({ channel_id: deps.channelId, scope: deps.scope })
   const refreshWritePermission = async () => {
     try {
@@ -378,6 +387,10 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
         stop()
         return
       }
+      if ((name === 'connection.changed' || name === 'connected') && backendConnectionState !== deps.chat.connectState) {
+        backendConnectionState = deps.chat.connectState
+        discardBackendSession()
+      }
       void refreshWritePermission().then(() => { if (!closed) publishContextChanges() }).catch(() => { canWrite = false })
       if (name === 'connected') {
         sessions.forEach(session => session.topics.forEach(topic => { void deps.chat.sendAPI('channel.extension.events.subscribe', { ...scopeParams(), topic }).catch(() => undefined) }))
@@ -446,12 +459,23 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
     if (mutating && request.contextVersion !== contextVersion) throw new Error('CONTEXT_CHANGED')
   }
   const openBackendSession = async () => {
-    if (backendSession) return backendSession
-    backendSessionOpening ||= (async () => {
+    if (backendSession && backendSession.expiresAt > Date.now()) return backendSession
+    if (backendSession) {
+      void deps.chat.sendAPI('channel.extension.session.close', { sessionId: backendSession.id }).catch(() => undefined)
+      backendSession = null
+    }
+    if (backendSessionOpening) return backendSessionOpening
+    const connectionVersion = backendConnectionVersion
+    const opening = (async () => {
       const result = await deps.chat.sendAPI('channel.extension.session.open', { channel_id: deps.channelId, instanceId: deps.scope.id, generation: safeString(deps.form?.app?.generation, 128) })
-      ensureSessionContext()
       const id = safeString(result?.data?.sessionId, 128)
       if (!id) throw new Error('INTERNAL_ERROR')
+      if (closed || connectionVersion !== backendConnectionVersion) {
+        void deps.chat.sendAPI('channel.extension.session.close', { sessionId: id }).catch(() => undefined)
+        ensureSessionContext()
+        throw new Error('WS_OFFLINE')
+      }
+      ensureSessionContext()
       const limits = result?.data?.runtimeLimits
       const positiveInteger = (value: unknown, fallback: number) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : fallback
       const timeoutMs = limits ? positiveInteger(limits.callTimeoutMs, 30_000) + positiveInteger(limits.initBudgetMs, 2000) + 8000 : 38_000
@@ -460,10 +484,13 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
         maxPayloadBytes: positiveInteger(limits?.maxPayloadBytes, 128 * 1024),
         // sendAPI supports 0 (server-managed wait) for budgets beyond JS timers.
         timeoutMs: timeoutMs <= 0x7fffffff ? timeoutMs : 0,
+        expiresAt: positiveInteger(result?.data?.expiresAt, Number.POSITIVE_INFINITY),
       }
       return backendSession
-    })().finally(() => { backendSessionOpening = null })
-    return backendSessionOpening
+    })()
+    const pending = opening.finally(() => { if (backendSessionOpening === pending) backendSessionOpening = null })
+    backendSessionOpening = pending
+    return pending
   }
   const dispatchRequest = async (request: ExtensionRequest, session: ExtensionSession) => {
     if (request.method === 'session.close') {
@@ -623,20 +650,29 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
         if (!hasOnlyKeys(params, ['method', 'params'])) throw new Error('INVALID_PARAMS')
         const name = boundedString(params.method, 64, true)
         requireContext(request, true)
-        const backend = await openBackendSession()
-        requireContext(request, true)
-        if (params.params !== undefined && jsonSize(params.params) > backend.maxPayloadBytes) throw new Error('PAYLOAD_TOO_LARGE')
-        try {
-          // Negotiate per-deployment limits; old servers use the default policy.
-          const result = await deps.chat.sendAPI('channel.extension.backend.call', {
-            sessionId: backend.id, generation: backend.generation, method: name, params: params.params, requestId: randomEmbedId('bcall'),
-          }, { timeoutMs: backend.timeoutMs })
-          ensureSessionContext()
-          return result?.data ?? null
-        } catch (error) {
-          const code = errorCode(error)
-          if ((code === 'SESSION_EXPIRED' || code === 'CONTEXT_CHANGED') && backendSession === backend) backendSession = null
-          throw error
+        const requestId = randomEmbedId('bcall')
+        for (let attempt = 0; ; attempt++) {
+          const backend = await openBackendSession()
+          requireContext(request, true)
+          if (params.params !== undefined && jsonSize(params.params) > backend.maxPayloadBytes) throw new Error('PAYLOAD_TOO_LARGE')
+          try {
+            // Negotiate per-deployment limits; old servers use the default policy.
+            const result = await deps.chat.sendAPI('channel.extension.backend.call', {
+              sessionId: backend.id, generation: backend.generation, method: name, params: params.params, requestId,
+            }, { timeoutMs: backend.timeoutMs })
+            ensureSessionContext()
+            return result?.data ?? null
+          } catch (error) {
+            const code = errorCode(error)
+            if ((code === 'SESSION_EXPIRED' || code === 'CONTEXT_CHANGED') && backendSession === backend) backendSession = null
+            // Only the RPC admission gate can authorize replay: Worker errors,
+            // timeouts and connection loss may follow already committed writes.
+            if (attempt === 0 && code === 'SESSION_EXPIRED' && (error as any)?.response?.retryable === true) {
+              requireContext(request, true)
+              continue
+            }
+            throw error
+          }
         }
       }
       default: throw new Error('NOT_FOUND: method')
@@ -646,7 +682,7 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
     if (closed) return
     closed = true
     if (backendSession) void deps.chat.sendAPI('channel.extension.session.close', { sessionId: backendSession.id }).catch(() => undefined)
-    backendSession = null
+    discardBackendSession()
     listeners.forEach(dispose => dispose())
     disposeTheaterCharacterSource?.()
     closeActiveSessions()
