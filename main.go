@@ -220,6 +220,8 @@ func main() {
 				}
 			}
 			api.StopRuntimeCertificateManager()
+			// Channel app runtimes write through the database; stop them first.
+			service.ShutdownChannelAppRuntimes(5 * time.Second)
 			cleanUp()
 			releaseStartupLock()
 			os.Exit(0)
@@ -375,6 +377,14 @@ func main() {
 	go autoSave()
 	service.SetTheaterEventPublisher(api.LocalTheaterEventPublisher{})
 	service.SetTheaterChatSender(api.LocalTheaterChatSender{})
+	if err := service.StartChannelAppRuntimes(ctx, service.ChannelAppRuntimeConfig{
+		MaxActiveRuntimes:   config.ChannelApp.MaxActiveRuntimes,
+		MaxRuntimesPerWorld: config.ChannelApp.MaxRuntimesPerWorld,
+		NetworkAllow:        config.ChannelApp.NetworkAllow,
+		Limits:              config.ChannelApp.RuntimeLimits(),
+	}); err != nil {
+		log.Printf("频道应用后端运行时启动失败: %v", err)
+	}
 	service.StartTheaterOutboxWorker(ctx)
 	service.InitTheaterReplayRecorder()
 

@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"sealchat/model"
+	"sealchat/pkg/channelapp"
 	"sealchat/utils"
 )
 
@@ -27,7 +28,8 @@ const (
 	EmbedPackageZipMaxBytes      int64 = 32 << 20
 	EmbedPackageExpandedMaxBytes int64 = 256 << 20
 	EmbedPackagePublicFileMax    int64 = 128 << 20
-	EmbedPackageWorkerMaxBytes   int64 = 1 << 20
+	// Default only; deployment validation/reads use ChannelAppRuntimeLimits.
+	EmbedPackageWorkerMaxBytes   int64 = channelapp.DefaultMaxSourceBytes
 	EmbedPackageManifestMaxBytes int64 = 256 << 10
 	EmbedPackageMaxEntries             = 4096
 	// Persisted file index stays a bounded JSON column.
@@ -342,6 +344,7 @@ func embedTreeHash(prefix string, files []EmbedPackageFile) string {
 // ValidateEmbedPackageZip verifies a channel app ZIP. Limits are enforced on
 // the bytes actually read, not on header sizes. The caller must Cleanup.
 func ValidateEmbedPackageZip(zipPath string) (*ValidatedEmbedPackage, error) {
+	limits := ChannelAppRuntimeLimits()
 	info, err := os.Stat(zipPath)
 	if err != nil {
 		return nil, embedPackageErr("无法读取应用包")
@@ -368,7 +371,7 @@ func ValidateEmbedPackageZip(zipPath string) (*ValidatedEmbedPackage, error) {
 	}
 	seen := map[string]struct{}{}
 	folded := map[string]string{}
-	var manifestData []byte
+	var manifestData, workerSource []byte
 	for _, entry := range reader.File {
 		mode := entry.Mode()
 		if mode&os.ModeSymlink != 0 || (!mode.IsRegular() && !mode.IsDir()) {
@@ -395,7 +398,7 @@ func ValidateEmbedPackageZip(zipPath string) (*ValidatedEmbedPackage, error) {
 		case name == channelAppManifestPath:
 			limit = EmbedPackageManifestMaxBytes
 		case name == ChannelAppBackendEntry:
-			limit = EmbedPackageWorkerMaxBytes
+			limit = int64(limits.MaxSourceBytes)
 		case strings.HasPrefix(name, channelAppFrontendDirPrefix):
 			limit = EmbedPackagePublicFileMax
 		default:
@@ -416,7 +419,12 @@ func ValidateEmbedPackageZip(zipPath string) (*ValidatedEmbedPackage, error) {
 		case name == ChannelAppBackendEntry:
 			result.HasBackend = true
 			// Backend code is private: it stays only in the private archive.
-			_ = os.Remove(filepath.Join(staging, filepath.FromSlash(name)))
+			workerPath := filepath.Join(staging, filepath.FromSlash(name))
+			workerSource, err = os.ReadFile(workerPath)
+			_ = os.Remove(workerPath)
+			if err != nil {
+				return fail(err)
+			}
 			result.Files = append(result.Files, file)
 		default:
 			file.MIME = EmbedAssetMIMEType(name)
@@ -441,6 +449,15 @@ func ValidateEmbedPackageZip(zipPath string) (*ValidatedEmbedPackage, error) {
 	manifest.Frontend.Entry = entry
 	if (manifest.Backend != nil) != result.HasBackend {
 		return fail(embedPackageErr("manifest.backend 与 %s 必须同时存在", ChannelAppBackendEntry))
+	}
+	if manifest.Backend != nil {
+		registrations, err := validateChannelAppWorkerWithLimits(workerSource, limits)
+		if err != nil {
+			return fail(err)
+		}
+		if err := checkChannelAppWorkerRegistrations(*manifest.Backend, registrations); err != nil {
+			return fail(err)
+		}
 	}
 	sort.Slice(result.Files, func(i, j int) bool { return result.Files[i].Path < result.Files[j].Path })
 	sort.Slice(result.FrontendFiles, func(i, j int) bool { return result.FrontendFiles[i].Path < result.FrontendFiles[j].Path })
@@ -607,4 +624,102 @@ func EmbedPackagePublicFiles(pkg *model.EmbedPackageModel) map[string]EmbedPacka
 		}
 	}
 	return result
+}
+
+// validateChannelAppWorker compiles backend/worker.js with source maps
+// disabled and runs its module initialization once against a host that
+// rejects every call, so a package that cannot start in Goja is refused
+// before it becomes a code source.
+func validateChannelAppWorker(source []byte) (channelapp.Registrations, error) {
+	return validateChannelAppWorkerWithLimits(source, ChannelAppRuntimeLimits())
+}
+
+func validateChannelAppWorkerWithLimits(source []byte, limits channelapp.Limits) (channelapp.Registrations, error) {
+	program, err := channelapp.Compile(ChannelAppBackendEntry, source, limits)
+	if err != nil {
+		return channelapp.Registrations{}, embedPackageErr("%s 无法编译：%s", ChannelAppBackendEntry, channelAppWorkerErrorText(err))
+	}
+	registrations, err := channelapp.Validate(program, limits)
+	if err != nil {
+		return registrations, embedPackageErr("%s 初始化失败：%s", ChannelAppBackendEntry, channelAppWorkerErrorText(err))
+	}
+	return registrations, nil
+}
+
+func channelAppWorkerErrorText(err error) string {
+	message := err.Error()
+	if len(message) > 300 {
+		message = message[:300]
+	}
+	return message
+}
+
+// checkChannelAppWorkerRegistrations keeps handlers consistent with the
+// manifest: events come only from declared subscriptions, external entries
+// need their declared capability.
+func checkChannelAppWorkerRegistrations(backend ChannelAppManifestBackend, registrations channelapp.Registrations) error {
+	for _, topic := range registrations.Events {
+		if !stringSetContains(backend.Subscriptions, topic) {
+			return embedPackageErr("%s 订阅了未在 backend.subscriptions 声明的事件：%s", ChannelAppBackendEntry, topic)
+		}
+	}
+	if len(registrations.ExternalREST) > 0 && !stringSetContains(backend.Capabilities, "external.rest") {
+		return embedPackageErr("%s 注册了 external.rest，但 backend.capabilities 未声明 external.rest", ChannelAppBackendEntry)
+	}
+	if len(registrations.ExternalWS) > 0 && !stringSetContains(backend.Capabilities, "external.ws") {
+		return embedPackageErr("%s 注册了 external.ws，但 backend.capabilities 未声明 external.ws", ChannelAppBackendEntry)
+	}
+	return nil
+}
+
+// ReadChannelAppWorker reads backend/worker.js from the private archive and
+// verifies it against the digest recorded at validation.
+func ReadChannelAppWorker(pkg *model.EmbedPackageModel) ([]byte, error) {
+	return readChannelAppWorker(pkg, ChannelAppRuntimeLimits())
+}
+
+func readChannelAppWorker(pkg *model.EmbedPackageModel, limits channelapp.Limits) ([]byte, error) {
+	limit := int64(limits.MaxSourceBytes)
+	if pkg == nil || pkg.BackendEntry != ChannelAppBackendEntry || pkg.PrivateArchivePath == "" {
+		return nil, ErrChannelAppNotFound
+	}
+	var files []EmbedPackageFile
+	if err := json.Unmarshal([]byte(pkg.FilesJSON), &files); err != nil {
+		return nil, err
+	}
+	expected := ""
+	for _, file := range files {
+		if file.Path == ChannelAppBackendEntry {
+			expected = file.SHA256
+		}
+	}
+	if expected == "" {
+		return nil, ErrChannelAppNotFound
+	}
+	reader, err := zip.OpenReader(pkg.PrivateArchivePath)
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	for _, entry := range reader.File {
+		name, err := normalizeEmbedPackagePath(entry.Name)
+		if err != nil || name != ChannelAppBackendEntry {
+			continue
+		}
+		handle, err := entry.Open()
+		if err != nil {
+			return nil, err
+		}
+		data, err := io.ReadAll(io.LimitReader(handle, limit+1))
+		_ = handle.Close()
+		if err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(data)
+		if int64(len(data)) > limit || hex.EncodeToString(sum[:]) != expected {
+			return nil, errors.New("backend worker digest mismatch")
+		}
+		return data, nil
+	}
+	return nil, ErrChannelAppNotFound
 }

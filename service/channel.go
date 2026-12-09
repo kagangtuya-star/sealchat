@@ -823,9 +823,20 @@ func ChannelPermanentDelete(channelIDs []string, userID string) error {
 		}
 	}
 
-	return model.GetDB().Transaction(func(tx *gorm.DB) error {
+	var appInstanceIDs []string
+	err = model.GetDB().Transaction(func(tx *gorm.DB) error {
 		if err := cleanupTheaterChannels(tx, targetIDs); err != nil {
 			return err
+		}
+		// Channel app instances owned by these channels go with their storage;
+		// world instances are not channel-owned and stay.
+		if err := tx.Model(&model.ChannelIFormModel{}).Where("channel_id IN ? AND world_app_id <> ?", targetIDs, "").Pluck("id", &appInstanceIDs).Error; err != nil {
+			return err
+		}
+		if len(appInstanceIDs) > 0 {
+			if err := tx.Unscoped().Where("id IN ?", appInstanceIDs).Delete(&model.ChannelIFormModel{}).Error; err != nil {
+				return err
+			}
 		}
 		if err := model.ChannelIFormStorageDeleteByChannelIDsTx(tx, targetIDs); err != nil {
 			return err
@@ -853,6 +864,12 @@ func ChannelPermanentDelete(channelIDs []string, userID string) error {
 		}
 		return nil
 	})
+	if err == nil {
+		for _, instanceID := range appInstanceIDs {
+			StopChannelAppInstance(instanceID)
+		}
+	}
+	return err
 }
 
 // ArchivedChannelListResult 归档频道列表结果

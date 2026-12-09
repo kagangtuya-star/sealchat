@@ -922,7 +922,7 @@ func WorldDelete(worldID, actorID string) error {
 	if !IsWorldOwner(worldID, actorID) {
 		return ErrWorldPermission
 	}
-	return db.Transaction(func(tx *gorm.DB) error {
+	err := db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&model.WorldModel{}).
 			Where("id = ?", worldID).
 			Updates(map[string]any{"status": "archived", "updated_at": time.Now()}).Error; err != nil {
@@ -969,6 +969,11 @@ func WorldDelete(worldID, actorID string) error {
 		}
 		return nil
 	})
+	if err == nil {
+		// Archive keeps app config and storage; it only stops execution.
+		StopChannelAppWorld(worldID)
+	}
+	return err
 }
 
 func WorldJoin(worldID, userID, role string) (*model.WorldMemberModel, error) {

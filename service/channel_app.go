@@ -25,10 +25,12 @@ var (
 	ErrChannelAppDisabled   = errors.New("世界应用尚未启用")
 )
 
-// Round one stores backend code privately but never runs it.
+// Backend status of an app: no backend, runnable, or waiting for required
+// world configuration.
 const (
-	ChannelAppBackendNone       = "none"
-	ChannelAppBackendNotEnabled = "stored-not-enabled"
+	ChannelAppBackendNone           = "none"
+	ChannelAppBackendEnabled        = "enabled"
+	ChannelAppBackendConfigRequired = "config-required"
 )
 
 type ChannelAppInvalidError struct{ Message string }
@@ -94,14 +96,18 @@ func decodeStringList(raw string) []string {
 }
 
 // channelAppFrontendCapabilities intersects the frontend declaration with the
-// world approval. backend.call stays out until server execution exists.
+// world approval. backend.call requires a backend in the same package.
 func channelAppFrontendCapabilities(manifest ChannelAppManifest, approved []string) (effective, missing []string) {
 	effective, missing = []string{}, []string{}
 	if manifest.Frontend == nil {
 		return
 	}
 	for _, capability := range manifest.Frontend.Capabilities {
-		if capability == "backend.call" || !HasChannelExtensionCapability(ChannelExtensionCapabilities, capability) {
+		if capability == "backend.call" {
+			if manifest.Backend == nil {
+				continue
+			}
+		} else if !HasChannelExtensionCapability(ChannelExtensionCapabilities, capability) {
 			continue
 		}
 		if stringSetContains(approved, capability) {
@@ -216,10 +222,7 @@ func (r *ResolvedChannelApp) StorageOwner() model.ChannelExtensionStorageOwner {
 }
 
 func (r *ResolvedChannelApp) View() *ChannelAppView {
-	backend := ChannelAppBackendNone
-	if r.Manifest.Backend != nil {
-		backend = ChannelAppBackendNotEnabled
-	}
+	backend := ChannelAppBackendStatus(r)
 	return &ChannelAppView{
 		WorldAppID: r.WorldApp.ID, InstanceID: r.Instance.ID, AppID: r.WorldApp.AppID,
 		Name: r.Manifest.Name, Version: r.Manifest.Version, Scope: r.Instance.AppScope,
@@ -356,13 +359,16 @@ func buildWorldChannelAppDTO(app *model.WorldChannelAppModel, canManage bool) *W
 		dto.RequestedFrontendCapabilities = append(dto.RequestedFrontendCapabilities, manifest.Frontend.Capabilities...)
 	}
 	if manifest.Backend != nil {
-		dto.HasBackend, dto.BackendStatus, dto.DefaultScope = true, ChannelAppBackendNotEnabled, manifest.Backend.DefaultScope
+		dto.HasBackend, dto.BackendStatus, dto.DefaultScope = true, ChannelAppBackendEnabled, manifest.Backend.DefaultScope
 		dto.RequestedBackendCapabilities = append(dto.RequestedBackendCapabilities, manifest.Backend.Capabilities...)
 	}
 	dto.EffectiveFrontendCapabilities, dto.MissingCapabilities = channelAppFrontendCapabilities(manifest, dto.ApprovedCapabilities)
 	dto.Builtins = manifest.Builtins
 	if manifest.Network != nil {
 		dto.NetworkOrigins = manifest.Network.Origins
+	}
+	if dto.HasBackend {
+		dto.BackendStatus = ChannelAppBackendStatus(&ResolvedChannelApp{WorldApp: app, Package: pkg, Manifest: manifest})
 	}
 	publication := parseEmbedPublication(pkg)
 	dto.AssetBackend, dto.CDNReady, dto.CDNReason = string(publication.Backend), publication.CDN.Ready, publication.CDN.Reason
@@ -536,6 +542,8 @@ func UpdateWorldChannelAppSource(ctx context.Context, actorID, worldID, worldApp
 	if err := model.WorldChannelAppUpdate(worldID, worldAppID, map[string]any{"template_ref": templateRef, "package_hash": packageHash, "updated_by": actorID}); err != nil {
 		return nil, err
 	}
+	// Old generation stops; config, secrets, token and storage stay.
+	RefreshChannelAppWorldApp(worldAppID)
 	app, err = model.WorldChannelAppGet(worldID, worldAppID)
 	if err != nil || app == nil {
 		return nil, ErrChannelAppNotFound
@@ -649,6 +657,13 @@ func PatchWorldChannelApp(actorID, worldID, worldAppID string, patch WorldChanne
 	if err := model.WorldChannelAppUpdate(worldID, worldAppID, updates); err != nil {
 		return nil, err
 	}
+	if patch.Enabled != nil || patch.ApprovedCapabilities != nil {
+		RefreshChannelAppWorldApp(worldAppID)
+	} else if patch.Config != nil || patch.Secrets != nil {
+		// Runtimes read config live; only startup instances waiting for
+		// required config need activation.
+		ActivateChannelAppStartup(worldAppID)
+	}
 	app, err = model.WorldChannelAppGet(worldID, worldAppID)
 	if err != nil || app == nil {
 		return nil, ErrChannelAppNotFound
@@ -717,6 +732,9 @@ func DeleteWorldChannelApp(actorID, worldID, worldAppID string) ([]string, error
 	err = model.GetDB().Transaction(func(tx *gorm.DB) error {
 		return model.WorldChannelAppDeleteTx(tx, worldID, worldAppID)
 	})
+	if err == nil {
+		StopChannelAppWorldApp(worldAppID)
+	}
 	return affected, err
 }
 
@@ -855,6 +873,9 @@ func DeleteChannelAppInstance(actorID, worldID, worldAppID, instanceID string) (
 	err = model.GetDB().Transaction(func(tx *gorm.DB) error {
 		return model.ChannelAppInstanceDeleteTx(tx, instanceID)
 	})
+	if err == nil {
+		StopChannelAppInstance(instanceID)
+	}
 	return affected, err
 }
 
@@ -923,5 +944,8 @@ func SetChannelIFormTemplatePackage(ctx context.Context, actorID, templateID, zi
 	}
 	err = model.GetDB().Model(&model.ChannelIFormTemplateModel{}).Where("id = ?", template.ID).
 		Updates(map[string]any{"package_hash": pkg.Hash, "updated_by": actorID, "updated_at": time.Now()}).Error
+	if err == nil {
+		refreshChannelAppTemplateFollowers(template.ID)
+	}
 	return pkg, err
 }

@@ -230,3 +230,35 @@ updateCheck:
   githubToken: "" # 建议留空并设置 SEALCHAT_GITHUB_TOKEN
   sealupdRepo: sealdice/sealupd
   downloadProxy: https://sealchat-update.aivu.top/ # 留空时仍使用默认代理；直连请配置完整 GitHub 代理策略
+
+# 频道应用后台（backend/worker.js，进程内 Goja）。修改后重启生效。
+# 数值项均可省略；非整数、非正数或超出可表示范围时，各项独立回退到以下默认值。
+# Bytes 为 UTF-8/JSON 字节数，Ms 为毫秒，其余为数量（不是速率）。
+channelApp:
+  maxActiveRuntimes: 128        # 全进程同时运行的后台实例上限
+  maxRuntimesPerWorld: 32       # 单个世界同时运行的后台实例上限
+  maxSourceBytes: 5242880       # 5 MiB；导入、私有归档读取及 Goja 编译使用同一源码上限
+  sliceBudgetMs: 800           # 单次连续 JS 片段，含该片段的 Promise 续体；超时丢弃 VM
+  initBudgetMs: 2000           # 模块初始化预算（导入校验与运行实例一致）
+  callTimeoutMs: 30000         # 每次调用从入队到完成的总时长，含排队、await 和宿主 I/O
+  queueSize: 512               # 每个实例等待执行的调用数
+  maxPending: 16               # 每个实例挂起调用数；同时用于前台会话的在途调用上限
+  maxHostIO: 16                # 每个实例并发宿主操作数
+  maxTimers: 32                # 每个实例同时存在的 setTimeout/setInterval 数
+  maxSockets: 8                # 每个实例出站 WebSocket 连接数
+  socketQueue: 128             # 每条出站 WebSocket 尚未交给 JS 的消息数
+  maxPayloadBytes: 131072      # 128 KiB；调用输入/结果、宿主参数及出站 WebSocket 帧
+  maxCallStackSize: 2048       # Goja 最大调用栈深度（帧数）
+  maxLogBytes: 4096            # 每条 worker 日志的 UTF-8 字节上限
+  # 不改变 storage 的键/文档/命名空间配额、应用权限、身份或网络目标校验。
+  # ZIP 仍限 32 MiB、解压总量仍限 256 MiB。提高源码上限不会绕过包级限制。
+  # fetch 默认等待 callTimeoutMs；应用 timeoutMs 可缩短等待。请求体及 WS 帧使用
+  # maxPayloadBytes，fetch 原始响应缓冲上限为 max(1 MiB, maxPayloadBytes)。
+  # UI 在 session.open 获取有效限制，等待 callTimeoutMs + initBudgetMs + 8000 ms。
+  # 新 SDK backend.call 默认交由宿主管理超时；显式 timeoutMs 仅控制客户端等待，
+  # 不取消服务端副作用。旧 SDK 的 40 秒本地超时需显式调大或重新构建应用。
+  # 离线 CLI/Dev Runtime 无法获知部署配置：用 --limits limits.json 同步对应数值项。
+  # 应用出站网络默认拒绝回环/私网/link-local/metadata 等地址。这里只放平台
+  # 明确开放给应用的内网服务，必须精确到端口：host:port 或 CIDR:port。
+  # 应用仍只能访问自己 manifest network.origins 声明且获世界批准的目标。
+  networkAllow: []              # 例如 ["127.0.0.1:11434", "10.0.5.0/24:8080"]
