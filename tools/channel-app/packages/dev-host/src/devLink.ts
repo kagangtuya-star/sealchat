@@ -12,7 +12,7 @@ export interface RuntimeState {
     id: string; name: string
     channels: Array<{ id: string; name: string }>
     roles: Record<string, string>
-    apps: Array<{ id: string; appId: string; name: string; enabled: boolean; approved: string[]; capabilities: string[]; backendStatus: string }>
+    apps: Array<{ id: string; appId: string; name: string; enabled: boolean; approved: string[]; capabilities: string[]; backendStatus: string; backendLoaded?: boolean; generation?: string }>
     instances: Array<{ id: string; appId: string; scope: 'world' | 'channel'; channelId?: string; name: string }>
   }>
   clients: Array<{

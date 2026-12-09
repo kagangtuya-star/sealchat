@@ -35,7 +35,7 @@ onMounted(connectLink)
     <template v-if="world">
       <span>世界 {{ world.name }}</span>
       <span v-for="app in world.apps" :key="app.id" class="tag">
-        {{ app.name }} · {{ app.enabled ? '已启用' : '停用' }} · 后台 {{ app.backendStatus === 'none' ? '无' : '服务端执行尚未启用' }}
+        {{ app.name }} · {{ app.enabled ? '已启用' : '停用' }} · 后台 {{ app.backendStatus === 'none' ? '无' : app.backendStatus === 'config-required' ? '缺少必填配置' : app.backendLoaded ? `已加载（${app.generation}）` : '未加载 worker.js' }}
       </span>
     </template>
   </header>

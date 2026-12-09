@@ -42,7 +42,29 @@ node tools/channel-app/scripts/channel-app.mjs pack ./my-app
 2. 用世界管理员账号打开 **世界详情 → 频道应用 → 导入应用包**，选择 ZIP。也可以从 **频道嵌入窗 → 导入应用包** 上传；“导入控件 JSON”是旧表单入口，不接收 ZIP。
 3. 在世界的“频道应用”中批准所需能力并启用。要跨频道共享状态，点 **安装为世界实例**；要给当前频道独立的数据，在频道嵌入窗点 **安装内置工具 → 安装到本频道**。
 
-本阶段运行的是前端应用。可选的 `backend/worker.js` 仅私有保存，不会执行。`frontend/` 是公开资源，不要把密钥放进前端代码或构建产物。
+可选的 `backend/worker.js` 私有保存，在服务器的 Goja 中执行；本地开发使用 Node adapter。`frontend/` 是公开资源，不要把密钥放进前端代码或构建产物。
+
+## 后台预算与部署配置
+
+默认源码上限为 5 MiB，连续 JavaScript 执行预算为 800 ms，初始化 2000 ms，单次调用总超时 30000 ms。完整配置及单位见仓库根目录 `config.yaml.example` 的 `channelApp` 区域。省略、非正数或无效数值独立回退到默认值，修改配置后重启服务器。导入验证、私有源码读取、编译和执行共享有效限制，storage 配额及权限规则不受影响。
+
+离线 CLI 无法获知服务器的配置。部署提高限制时，用一个 JSON 文件将相同数值同步到 `build`、`pack`、`dev` 和 `check-backend`，例如 `limits.json`：
+
+```json
+{"channelApp":{"maxSourceBytes":8388608,"sliceBudgetMs":1200,"callTimeoutMs":60000,"maxPayloadBytes":262144}}
+```
+
+```sh
+node tools/channel-app/scripts/channel-app.mjs pack ./my-app --limits ./limits.json
+node tools/channel-app/scripts/channel-app.mjs dev ./my-app --limits ./limits.json
+node tools/channel-app/scripts/channel-app.mjs check-backend ./my-app --limits ./limits.json
+```
+
+JSON 也可以直接包含数值项而不套 `channelApp`。这些是开发/校验参数，不能通过 manifest 提高服务器限额。Goja checker 支持 `-limits limits.json`；Node 使用 V8 原生调用栈，不能按 VM 配置 Goja 的栈帧深度，因此 `maxCallStackSize` 的兼容性以 Goja 校验和生产执行为准。
+
+新 SDK 的 `backend.call` 默认没有独立的本地倒计时，由宿主处理预算。生产 UI 在 `session.open` 中取得 `runtimeLimits`，按有效 `maxPayloadBytes` 校验，并等待 `callTimeoutMs + initBudgetMs + 8000` 毫秒；旧服务器未提供限制时保留原 128 KiB / 38 秒兼容行为。等待超出 JS timer 可表示范围时交由服务端超时及会话关闭处理。Goja 同步编译不能中断，冷启动编译耗时仍可能超过客户端等待余量。
+
+调用方可传 `backend.call(method, params, { timeoutMs })` 缩短本地等待；这不取消服务端调用或撤销已提交副作用。使用旧 SDK 的应用仍有默认 40 秒本地超时：提高服务器预算后应重新构建，或显式设置足够长的 `timeoutMs`。其他 SDK 请求默认仍为 10 秒。
 
 ## 测试与 SDK
 
