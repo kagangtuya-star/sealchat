@@ -649,7 +649,7 @@ const copyEmbedLink = async (form: ChannelIForm) => {
   const link = generateIFormEmbedLink(
     {
       worldId,
-      channelId: form.sourceChannelId || form.channelId,
+      channelId: form.sourceChannelId || form.channelId || channelId,
       formId: form.id,
       width: form.defaultWidth,
       height: form.defaultHeight,

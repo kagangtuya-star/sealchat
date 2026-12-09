@@ -45,7 +45,7 @@ const defaultIFormEmbedLink = computed(() => {
   return generateIFormEmbedLink(
     {
       worldId,
-      channelId: firstForm.sourceChannelId || firstForm.channelId,
+      channelId: firstForm.sourceChannelId || firstForm.channelId || channelId,
       formId: firstForm.id,
       width: firstForm.defaultWidth,
       height: firstForm.defaultHeight,
@@ -136,13 +136,14 @@ watch(
 
 const singleIFormLink = computed(() => {
   const rawContent = props.note?.content || ''
-  const direct = parseSingleIFormEmbedLinkText(rawContent)
+  const context = { worldId: chat.currentWorldId || '', channelId: props.note?.channelId || '' }
+  const direct = parseSingleIFormEmbedLinkText(rawContent, context)
   if (direct) {
     return direct
   }
   if (isTipTapJson(rawContent)) {
     const plainText = tiptapJsonToPlainText(rawContent)
-    return parseSingleIFormEmbedLinkText(plainText)
+    return parseSingleIFormEmbedLinkText(plainText, context)
   }
   return null
 })
@@ -162,7 +163,10 @@ const resolveMatchedIForm = () => {
   }
   return (iFormStore.formsByChannel[currentChannelId] || []).find((item) => (
     item.id === singleIFormLink.value?.formId
-    && (item.sourceChannelId || item.channelId) === singleIFormLink.value.channelId
+    && ((item.sourceChannelId || item.channelId) === singleIFormLink.value.channelId
+      || (item.app?.scope === 'world'
+        && item.app.worldId === singleIFormLink.value.worldId
+        && chat.currentWorldId === singleIFormLink.value.worldId))
   ))
 }
 
@@ -192,6 +196,7 @@ const stickyIFormNode = computed(() => {
     readonly: matchedForm?.readonly,
     mediaOptions: matchedForm?.mediaOptions,
     bridgePolicy: matchedForm?.bridgePolicy,
+    app: matchedForm?.app,
   }
   return h(
     'div',

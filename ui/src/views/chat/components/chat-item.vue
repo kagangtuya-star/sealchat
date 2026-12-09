@@ -322,10 +322,11 @@ const handleStickyNoteEmbedResizePersist = (noteId: string, event: Event) => {
 };
 
 const resolveSingleIFormLinkFromContent = (content: string) => {
-  let singleIFormLink = parseSingleIFormEmbedLinkText(content);
+  const context = { worldId: chat.currentWorldId || '', channelId: chat.curChannel?.id || '' };
+  let singleIFormLink = parseSingleIFormEmbedLinkText(content, context);
   if (!singleIFormLink && isTipTapJson(content)) {
     const plainText = tiptapJsonToPlainText(content);
-    singleIFormLink = parseSingleIFormEmbedLinkText(plainText);
+    singleIFormLink = parseSingleIFormEmbedLinkText(plainText, context);
   }
   return singleIFormLink;
 };
@@ -347,7 +348,10 @@ const resolveMatchedIFormFromLink = (singleIFormLink: ReturnType<typeof resolveS
   }
   return (iFormStore.formsByChannel[currentChannelId] || []).find((item) => (
     item.id === singleIFormLink.formId
-    && (item.sourceChannelId || item.channelId) === singleIFormLink.channelId
+    && ((item.sourceChannelId || item.channelId) === singleIFormLink.channelId
+      || (item.app?.scope === 'world'
+        && item.app.worldId === singleIFormLink.worldId
+        && chat.currentWorldId === singleIFormLink.worldId))
   ));
 };
 
@@ -622,6 +626,7 @@ const parseContent = (payload: any, overrideContent?: string) => {
       readonly: matchedForm?.readonly,
       mediaOptions: matchedForm?.mediaOptions,
       bridgePolicy: matchedForm?.bridgePolicy,
+      app: matchedForm?.app,
     };
     return h(
       'div',
@@ -856,7 +861,7 @@ const persistMessageIFormSize = async (width: number, height: number) => {
     }
   }
 
-  const nextLink = updateIFormEmbedLinkSize(singleIFormLink.rawLink, nextWidth, nextHeight);
+  const nextLink = updateIFormEmbedLinkSize(singleIFormLink.rawLink, nextWidth, nextHeight, singleIFormLink);
   if (!nextLink || nextLink === singleIFormLink.rawLink) {
     return;
   }

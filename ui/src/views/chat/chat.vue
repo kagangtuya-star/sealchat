@@ -728,7 +728,7 @@ const defaultIFormEmbedLink = computed(() => {
   return generateIFormEmbedLink(
     {
       worldId,
-      channelId: firstForm.sourceChannelId || firstForm.channelId,
+      channelId: firstForm.sourceChannelId || firstForm.channelId || channelId,
       formId: firstForm.id,
       width: firstForm.defaultWidth,
       height: firstForm.defaultHeight,
