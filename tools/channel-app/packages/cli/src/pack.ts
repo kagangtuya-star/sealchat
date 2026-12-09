@@ -7,7 +7,8 @@ import path from 'node:path'
 import { CHANNEL_APP_BACKEND_ENTRY, validateManifest } from '../../sdk/src/manifest'
 // @ts-ignore -- plain ESM helper shared with the node scripts
 import { importToolDependency } from '../../../scripts/deps.mjs'
-import { listFiles, WORKER_MAX_BYTES } from './build'
+import { listFiles } from './build'
+import { normalizeBackendLimits, type BackendLimits } from '../../dev-runtime/src/backend'
 
 // Platform limits from service/embed_package.go.
 export const PACK_LIMITS = { zipBytes: 32 << 20, totalBytes: 256 << 20, fileBytes: 128 << 20, entries: 4096 }
@@ -28,7 +29,8 @@ const allowed = (file: string) => {
   return !/\.map$/i.test(file)
 }
 
-export async function packApp(distDir: string, options: { out?: string } = {}): Promise<PackResult> {
+export async function packApp(distDir: string, options: { out?: string; limits?: Partial<BackendLimits> } = {}): Promise<PackResult> {
+  const limits = normalizeBackendLimits(options.limits)
   distDir = path.resolve(distDir)
   const manifest = validateManifest(JSON.parse(fs.readFileSync(path.join(distDir, 'manifest.json'), 'utf8')))
   const files = listFiles(distDir).filter((file) => !file.startsWith('pack/'))
@@ -42,8 +44,8 @@ export async function packApp(distDir: string, options: { out?: string } = {}): 
   let total = 0
   for (const file of entries) {
     const data = fs.readFileSync(path.join(distDir, file))
-    if (data.length > PACK_LIMITS.fileBytes) throw new Error(`${file} exceeds 128 MiB`)
-    if (file === CHANNEL_APP_BACKEND_ENTRY && data.length > WORKER_MAX_BYTES) throw new Error('backend/worker.js exceeds 1 MiB')
+    if (file !== CHANNEL_APP_BACKEND_ENTRY && data.length > PACK_LIMITS.fileBytes) throw new Error(`${file} exceeds 128 MiB`)
+    if (file === CHANNEL_APP_BACKEND_ENTRY && data.length > limits.maxSourceBytes) throw new Error(`backend/worker.js exceeds ${limits.maxSourceBytes} bytes`)
     total += data.length
     zipInput[file] = [new Uint8Array(data), { mtime: FIXED_MTIME, level: /\.(png|jpe?g|webp|gif|woff2?|glb|mp3|ogg|mp4|webm|zip)$/i.test(file) ? 0 : 9 }]
   }

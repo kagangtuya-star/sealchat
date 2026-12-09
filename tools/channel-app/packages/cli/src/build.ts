@@ -1,14 +1,25 @@
 // `channel-app build`: Vite frontend with relative base into dist/frontend,
-// optional backend/worker.(ts|js) bundled into a single dist/backend/worker.js,
+// optional backend/worker.(ts|js) bundled into a single classic-script
+// dist/backend/worker.js (no import/export; Goja runs it as a script),
 // manifest copied and checked against the produced files.
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { CHANNEL_APP_BACKEND_ENTRY } from '../../sdk/src/manifest'
+import { defaultBackendLimits, normalizeBackendLimits, validateBackend, type BackendLimits } from '../../dev-runtime/src/backend'
 // @ts-ignore -- plain ESM helper shared with the node scripts
-import { importToolDependency, loadToolDependency, toolRoot } from '../../../scripts/deps.mjs'
+import { importToolDependency, loadToolDependency, repoRoot, toolRoot } from '../../../scripts/deps.mjs'
 import { readProjectManifest, sealchatChannelApp } from './vitePlugin'
 
-export const WORKER_MAX_BYTES = 1 << 20
+export const WORKER_MAX_BYTES = defaultBackendLimits().maxSourceBytes
+
+// Offline tools cannot discover deployment policy. --limits supplies a JSON
+// object with the same numeric keys as config.yaml's channelApp section.
+export const readBackendLimits = (file?: string): BackendLimits => {
+  if (!file) return defaultBackendLimits()
+  const value = JSON.parse(fs.readFileSync(path.resolve(file), 'utf8'))
+  return normalizeBackendLimits(value?.channelApp || value || {})
+}
 
 export interface BuildResult {
   outDir: string
@@ -38,7 +49,7 @@ export const checkStaticReferences = (frontendDir: string, files: string[]) => {
   return problems
 }
 
-export async function buildApp(projectDir: string, options: { outDir?: string; logLevel?: 'info' | 'warn' | 'silent' } = {}): Promise<BuildResult> {
+export async function buildApp(projectDir: string, options: { outDir?: string; logLevel?: 'info' | 'warn' | 'silent'; limits?: Partial<BackendLimits> } = {}): Promise<BuildResult> {
   projectDir = path.resolve(projectDir)
   const manifest = readProjectManifest(projectDir)
   const outDir = path.resolve(options.outDir || path.join(projectDir, 'dist'))
@@ -61,28 +72,53 @@ export async function buildApp(projectDir: string, options: { outDir?: string; l
   const problems = checkStaticReferences(frontendDir, frontendFiles)
   if (problems.length) throw new Error(problems.join('\n'))
 
-  const workerSource = ['backend/worker.ts', 'backend/worker.js'].map((file) => path.join(projectDir, file)).find((file) => fs.existsSync(file))
+  const workerSource = findWorkerSource(projectDir)
   if (manifest.backend && !workerSource) throw new Error('manifest.backend is set but backend/worker.ts|js is missing')
   if (!manifest.backend && workerSource) throw new Error('backend/worker exists but manifest.backend is not declared')
-  if (workerSource) {
-    const esbuild = loadToolDependency('esbuild')
-    const target = path.join(outDir, CHANNEL_APP_BACKEND_ENTRY)
-    await esbuild.build({
-      entryPoints: [workerSource], outfile: target, bundle: true, format: 'esm', platform: 'neutral', target: 'es2020',
-      sourcemap: false, legalComments: 'none', logLevel: 'silent',
-      plugins: [{
-        name: 'no-node',
-        setup(build: any) {
-          build.onResolve({ filter: /.*/ }, (args: any) => {
-            const bare = args.path.replace(/^node:/, '').split('/')[0]
-            if (args.path.startsWith('node:') || NODE_BUILTINS.has(bare)) return { errors: [{ text: `backend cannot import ${args.path}` }] }
-            return null
-          })
-        },
-      }],
-    })
-    if (fs.statSync(target).size > WORKER_MAX_BYTES) throw new Error('backend/worker.js exceeds 1 MiB')
-  }
+  if (workerSource) await bundleWorker(workerSource, path.join(outDir, CHANNEL_APP_BACKEND_ENTRY), options.limits)
   fs.writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
   return { outDir, manifest, files: listFiles(outDir) }
+}
+
+export const findWorkerSource = (projectDir: string) => ['backend/worker.ts', 'backend/worker.js'].map((file) => path.join(projectDir, file)).find((file) => fs.existsSync(file))
+
+// bundleWorker produces the single-file worker and checks it with the Node
+// adapter (registration and initialization). Goja compatibility is checked
+// separately by `channel-app check-backend` and on server import.
+export async function bundleWorker(workerSource: string, target: string, overrides?: Partial<BackendLimits>) {
+  const limits = normalizeBackendLimits(overrides)
+  const esbuild = loadToolDependency('esbuild')
+  await esbuild.build({
+    entryPoints: [workerSource], outfile: target, bundle: true, format: 'iife', platform: 'neutral', target: 'es2020',
+    sourcemap: false, legalComments: 'none', logLevel: 'silent',
+    plugins: [{
+      name: 'no-node',
+      setup(build: any) {
+        build.onResolve({ filter: /.*/ }, (args: any) => {
+          const bare = args.path.replace(/^node:/, '').split('/')[0]
+          if (args.path.startsWith('node:') || NODE_BUILTINS.has(bare)) return { errors: [{ text: `backend cannot import ${args.path}` }] }
+          return null
+        })
+      },
+    }],
+  })
+  if (fs.statSync(target).size > limits.maxSourceBytes) throw new Error(`backend/worker.js exceeds ${limits.maxSourceBytes} bytes`)
+  const source = fs.readFileSync(target, 'utf8')
+  try {
+    validateBackend(source, limits)
+  } catch (error: any) {
+    throw new Error(`backend/worker.js failed to initialize: ${error.code || ''} ${error.message || error}`.trim())
+  }
+  return source
+}
+
+// checkBackendWithGoja runs the locked Goja checker (tools/channel-app/checker)
+// on a built worker. Without a Go toolchain the check is reported as not run;
+// a worker is never called Goja compatible on the Node adapter alone.
+export function checkBackendWithGoja(workerFile: string, limitsFile?: string): { ran: boolean; ok: boolean; output: string } {
+  const result = spawnSync('go', ['run', './tools/channel-app/checker', ...(limitsFile ? ['-limits', path.resolve(limitsFile)] : []), path.resolve(workerFile)], {
+    cwd: repoRoot, encoding: 'utf8', env: { ...process.env, GOFLAGS: '-mod=readonly' },
+  })
+  if ((result.error as any)?.code === 'ENOENT') return { ran: false, ok: false, output: 'go toolchain not found; Goja check not run' }
+  return { ran: true, ok: result.status === 0, output: (result.stdout || '') + (result.stderr || '') }
 }

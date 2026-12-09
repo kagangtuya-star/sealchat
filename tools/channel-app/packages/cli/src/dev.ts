@@ -8,8 +8,9 @@ import { startDevHttpServer, type DevHttpServer } from '../../dev-runtime/src/ht
 import { loadScenario, readScenario, type ScenarioFile } from '../../dev-runtime/src/scenario'
 // @ts-ignore -- plain ESM helper shared with the node scripts
 import { dependencyPackageDir, importToolDependency, toolRoot } from '../../../scripts/deps.mjs'
-import { buildApp } from './build'
+import { buildApp, bundleWorker, findWorkerSource } from './build'
 import { readProjectManifest, sealchatChannelApp } from './vitePlugin'
+import type { BackendLimits } from '../../dev-runtime/src/backend'
 
 export async function buildDevHost(outDir = path.join(toolRoot, 'dist/dev-host')) {
   const vite = await importToolDependency('vite')
@@ -49,17 +50,18 @@ export interface DevSession {
   close(): Promise<void>
 }
 
-export async function startDev(projectDir: string, options: { port?: number; static?: boolean; appDir?: string; scenario?: string; hostDir?: string; seed?: number } = {}): Promise<DevSession> {
+export async function startDev(projectDir: string, options: { port?: number; static?: boolean; appDir?: string; scenario?: string; hostDir?: string; seed?: number; limits?: Partial<BackendLimits> } = {}): Promise<DevSession> {
   projectDir = path.resolve(projectDir)
   const manifest = readProjectManifest(projectDir)
-  const runtime = createDevServer({ clock: 'real', seed: options.seed ?? 1 })
+  const runtime = createDevServer({ clock: 'real', seed: options.seed ?? 1, backendLimits: options.limits })
   const scenarioFile = options.scenario || path.join(projectDir, 'dev/scenario.json')
   loadScenario(runtime, fs.existsSync(scenarioFile) ? readScenario(scenarioFile) : defaultScenario('manifest.json'), projectDir)
+  const backend = await watchBackend(projectDir, manifest.id, runtime)
   const hostDir = options.hostDir || await buildDevHost()
   let appDir = options.appDir
   let vite: any = null
   let appUrl: string | undefined
-  if (!appDir && options.static) appDir = path.join((await buildApp(projectDir)).outDir, 'frontend')
+  if (!appDir && options.static) appDir = path.join((await buildApp(projectDir, { limits: runtime.backendLimits })).outDir, 'frontend')
   if (!appDir) {
     const { createServer } = await importToolDependency('vite')
     const vue = (await importToolDependency('@vitejs/plugin-vue')).default
@@ -77,9 +79,37 @@ export async function startDev(projectDir: string, options: { port?: number; sta
   return {
     runtime, http,
     async close() {
+      backend?.close()
       await http.close()
       await vite?.close()
       runtime.close()
     },
   }
+}
+
+// watchBackend bundles backend/worker.(ts|js) into the Dev Runtime and
+// reloads it on change (backend HMR): each successful rebuild starts a new
+// generation, so running executions end with CONTEXT_CHANGED like an update.
+async function watchBackend(projectDir: string, appId: string, runtime: DevServer) {
+  const source = findWorkerSource(projectDir)
+  if (!source) return null
+  const target = path.join(toolRoot, 'dist/.backend', appId, 'worker.js')
+  const apps = () => [...runtime.worlds.values()].flatMap((world) => [...world.apps.values()]).filter((app) => app.appId === appId && app.manifest.backend)
+  const load = async () => {
+    try {
+      const code = await bundleWorker(source, target, runtime.backendLimits)
+      apps().forEach((app) => app.setBackend(code))
+      runtime.record({ dir: 'backend', message: 'backend/worker.js loaded' })
+    } catch (error: any) {
+      console.error(`backend reload failed: ${error.message || error}`)
+      runtime.record({ dir: 'backend', error: 'INVALID_PARAMS', message: String(error.message || error).slice(0, 500) })
+    }
+  }
+  await load()
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const watcher = fs.watch(path.join(projectDir, 'backend'), { recursive: true }, () => {
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(() => { timer = null; void load() }, 150)
+  })
+  return { close() { if (timer) clearTimeout(timer); watcher.close() } }
 }
