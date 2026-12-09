@@ -118,6 +118,8 @@ export function validateManifest(input: unknown): ChannelAppManifestV1 {
 }
 
 // Effective frontend capabilities: requested ∩ approved ∩ Channel Extension
-// capabilities. backend.call is never effective in round one.
+// capabilities, plus backend.call when the package has a backend (same as
+// channelAppFrontendCapabilities in service/channel_app.go).
 export const effectiveFrontendCapabilities = (manifest: ChannelAppManifestV1, approved: readonly string[]) =>
-  (manifest.frontend.capabilities || []).filter((capability) => approved.includes(capability) && (CHANNEL_EXTENSION_CAPABILITIES as readonly string[]).includes(capability))
+  (manifest.frontend.capabilities || []).filter((capability) => approved.includes(capability)
+    && (capability === 'backend.call' ? !!manifest.backend : (CHANNEL_EXTENSION_CAPABILITIES as readonly string[]).includes(capability)))

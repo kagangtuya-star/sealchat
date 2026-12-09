@@ -10,7 +10,7 @@ import type { ChatCharactersSnapshotPayload } from '@/views/theater/bridge/theat
 import { randomEmbedId } from './channelEmbedProtocol'
 
 import { CHANNEL_EXTENSION_CAPABILITIES, isChannelExtensionWriteCapability, requiresChannelTextSendPermission } from './channelExtensionCapabilities'
-const publicErrorCodes = new Set(['ORIGIN_DENIED', 'HANDSHAKE_FAILED', 'SESSION_EXPIRED', 'CONTEXT_CHANGED', 'CAPABILITY_DENIED', 'PERMISSION_DENIED', 'INVALID_PARAMS', 'NOT_FOUND', 'REVISION_CONFLICT', 'QUOTA_EXCEEDED', 'PAYLOAD_TOO_LARGE', 'RATE_LIMITED', 'WS_OFFLINE', 'TIMEOUT', 'INTERNAL_ERROR', 'NOT_SUPPORTED'])
+const publicErrorCodes = new Set(['ORIGIN_DENIED', 'HANDSHAKE_FAILED', 'SESSION_EXPIRED', 'CONTEXT_CHANGED', 'CAPABILITY_DENIED', 'PERMISSION_DENIED', 'INVALID_PARAMS', 'NOT_FOUND', 'REVISION_CONFLICT', 'QUOTA_EXCEEDED', 'PAYLOAD_TOO_LARGE', 'RATE_LIMITED', 'WS_OFFLINE', 'TIMEOUT', 'INTERNAL_ERROR', 'NOT_SUPPORTED', 'USER_CONTEXT_REQUIRED', 'CHANNEL_CONTEXT_REQUIRED', 'RUNTIME_BUSY', 'CONFIG_REQUIRED', 'APP_ERROR'])
 
 // 'app' is a managed Channel App instance; its id is the instance id.
 export type ChannelExtensionScope = { type: 'iform' | 'ui-customization' | 'app'; id: string }
@@ -149,9 +149,13 @@ export const channelExtensionPublicError = (error: unknown) => {
   const code = errorCode(error)
   if (code === 'INTERNAL_ERROR' || code === 'WS_OFFLINE') return { code, message: code === 'WS_OFFLINE' ? 'WebSocket unavailable' : 'Embed request failed' }
   const message = String((error as any)?.message || error || code)
-  const details = code === 'REVISION_CONFLICT'
-    ? (() => { const match = message.match(/currentRevision=(\d+)/); return match ? { currentRevision: Number(match[1]) } : undefined })()
-    : undefined
+  // backend.call replies carry structured details next to the error text.
+  const response = (error as any)?.response?.data
+  const details = response && typeof response === 'object' && response.code === code && response.details != null
+    ? response.details
+    : code === 'REVISION_CONFLICT'
+      ? (() => { const match = message.match(/currentRevision=(\d+)/); return match ? { currentRevision: Number(match[1]) } : undefined })()
+      : undefined
   return { code, message: message.replace(new RegExp(`^${code}:\\s*`), '').slice(0, 512), details }
 }
 
@@ -170,6 +174,11 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
   let closed = false
 
   let canWrite = false
+  // Server app session for backend.call: bound to this connection, user,
+  // channel, instance and generation; opened lazily, closed on stop.
+  type BackendSession = { id: string; generation: string; maxPayloadBytes: number; timeoutMs: number }
+  let backendSession: BackendSession | null = null
+  let backendSessionOpening: Promise<BackendSession> | null = null
   const scopeParams = () => ({ channel_id: deps.channelId, scope: deps.scope })
   const refreshWritePermission = async () => {
     try {
@@ -200,6 +209,9 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
   }
   const currentActiveIdentityId = () => safeString(deps.chat.activeChannelIdentity?.[deps.channelId], 100)
   const effectiveCapabilities = () => policy.capabilities.filter((capability) => {
+    // backend.call exists only for a managed app whose package has a backend;
+    // the server opens app sessions for members on writable connections.
+    if (capability === 'backend.call') return deps.scope.type === 'app' && !!deps.form?.app && deps.form.app.backendStatus !== 'none' && !!deps.chat.curMember && !deps.chat.observerMode && !deps.readOnly?.()
     if (!CHANNEL_EXTENSION_CAPABILITIES.includes(capability)) return false
     if (capability === 'theater.dialogue.subscribe' && !deps.theaterDialogueSource) return false
     if (capability === 'theater.character.read' && !deps.theaterCharacterSource) return false
@@ -433,6 +445,26 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
     ensureSessionContext()
     if (mutating && request.contextVersion !== contextVersion) throw new Error('CONTEXT_CHANGED')
   }
+  const openBackendSession = async () => {
+    if (backendSession) return backendSession
+    backendSessionOpening ||= (async () => {
+      const result = await deps.chat.sendAPI('channel.extension.session.open', { channel_id: deps.channelId, instanceId: deps.scope.id, generation: safeString(deps.form?.app?.generation, 128) })
+      ensureSessionContext()
+      const id = safeString(result?.data?.sessionId, 128)
+      if (!id) throw new Error('INTERNAL_ERROR')
+      const limits = result?.data?.runtimeLimits
+      const positiveInteger = (value: unknown, fallback: number) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : fallback
+      const timeoutMs = limits ? positiveInteger(limits.callTimeoutMs, 30_000) + positiveInteger(limits.initBudgetMs, 2000) + 8000 : 38_000
+      backendSession = {
+        id, generation: safeString(result?.data?.generation, 128),
+        maxPayloadBytes: positiveInteger(limits?.maxPayloadBytes, 128 * 1024),
+        // sendAPI supports 0 (server-managed wait) for budgets beyond JS timers.
+        timeoutMs: timeoutMs <= 0x7fffffff ? timeoutMs : 0,
+      }
+      return backendSession
+    })().finally(() => { backendSessionOpening = null })
+    return backendSessionOpening
+  }
   const dispatchRequest = async (request: ExtensionRequest, session: ExtensionSession) => {
     if (request.method === 'session.close') {
       session.disposeDialogue?.()
@@ -585,14 +617,36 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
         requireContext(request, true)
         return result
       }
-      // App backends are stored but not executed in this release.
-      case 'backend.call': throw new Error('NOT_SUPPORTED: app backend is not enabled')
+      case 'backend.call': {
+        if (deps.scope.type !== 'app' || deps.form?.app?.backendStatus === 'none') throw new Error('NOT_SUPPORTED: this app has no backend')
+        if (!has('backend.call')) throw new Error('CAPABILITY_DENIED')
+        if (!hasOnlyKeys(params, ['method', 'params'])) throw new Error('INVALID_PARAMS')
+        const name = boundedString(params.method, 64, true)
+        requireContext(request, true)
+        const backend = await openBackendSession()
+        requireContext(request, true)
+        if (params.params !== undefined && jsonSize(params.params) > backend.maxPayloadBytes) throw new Error('PAYLOAD_TOO_LARGE')
+        try {
+          // Negotiate per-deployment limits; old servers use the default policy.
+          const result = await deps.chat.sendAPI('channel.extension.backend.call', {
+            sessionId: backend.id, generation: backend.generation, method: name, params: params.params, requestId: randomEmbedId('bcall'),
+          }, { timeoutMs: backend.timeoutMs })
+          ensureSessionContext()
+          return result?.data ?? null
+        } catch (error) {
+          const code = errorCode(error)
+          if ((code === 'SESSION_EXPIRED' || code === 'CONTEXT_CHANGED') && backendSession === backend) backendSession = null
+          throw error
+        }
+      }
       default: throw new Error('NOT_FOUND: method')
     }
   }
   const stop = () => {
     if (closed) return
     closed = true
+    if (backendSession) void deps.chat.sendAPI('channel.extension.session.close', { sessionId: backendSession.id }).catch(() => undefined)
+    backendSession = null
     listeners.forEach(dispose => dispose())
     disposeTheaterCharacterSource?.()
     closeActiveSessions()

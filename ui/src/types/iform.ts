@@ -54,7 +54,7 @@ export interface ChannelIFormApp {
   available: boolean;
   capabilities: string[];
   missingCapabilities?: string[];
-  backendStatus: 'none' | 'stored-not-enabled' | string;
+  backendStatus: 'none' | 'enabled' | 'config-required' | string;
   generation?: string;
 }
 

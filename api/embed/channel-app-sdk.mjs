@@ -26,6 +26,9 @@ var randomEmbedId = (prefix) => {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
 };
 
+// tools/channel-app/packages/sdk/src/backend.ts
+var BACKEND_CALL_TIMEOUT_MS = 0;
+
 // tools/channel-app/packages/sdk/src/frontend.ts
 var SealChatEmbedError = class extends Error {
   constructor(error) {
@@ -122,8 +125,14 @@ var ChannelEmbedClient = class {
     // Managed Channel App helpers. `app` is null in legacy iForms.
     __publicField(this, "app", readAppRuntime());
     __publicField(this, "assets", { url: (relative) => resolveAppAssetURL(relative, this.app) });
-    // Server-side app backends are not enabled yet: hosts answer NOT_SUPPORTED.
-    __publicField(this, "backend", { call: (method, params) => this.request("backend.call", { method, params }) });
+    // The host negotiates server budgets. No independent default timer can cut a
+    // raised deployment budget short; other requests retain their 10 s default.
+    __publicField(this, "backend", {
+      call: (method, params, options) => {
+        const timeout = options?.timeoutMs;
+        return this.request("backend.call", { method, params }, typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0 ? timeout : BACKEND_CALL_TIMEOUT_MS);
+      }
+    });
     this.port = port;
     this.sessionId = sessionId;
     this.contextVersion = contextVersion;
@@ -197,10 +206,10 @@ var ChannelEmbedClient = class {
     if (this.closed) return Promise.reject(new SealChatEmbedError({ code: "SESSION_EXPIRED", message: "Embed session closed" }));
     const requestId = randomEmbedId(`r${++this.requestCounter}`);
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const timer = timeoutMs > 0 && timeoutMs <= 2147483647 ? setTimeout(() => {
         this.pending.delete(requestId);
         reject(new SealChatEmbedError({ code: "TIMEOUT", message: `${method} timeout` }));
-      }, timeoutMs);
+      }, timeoutMs) : void 0;
       this.pending.set(requestId, { resolve, reject, timer });
       try {
         this.port.postMessage({ type: CHANNEL_EMBED_REQUEST, version: 1, sessionId: this.sessionId, requestId, method, contextVersion: this.contextVersion, params });

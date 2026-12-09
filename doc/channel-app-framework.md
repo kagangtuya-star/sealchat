@@ -322,7 +322,7 @@ timer 由宿主调度，不是 JS busy loop。setTimeout/setInterval 的回调�
 
 ### G.6 预算与错误隔离
 
-建议 V1 默认每次 JS 连续执行预算 200 ms、一次含排队/I/O 的调用墙钟预算 15 秒、每实例业务队列 256 项、挂起 invocation 8、在途宿主 I/O 8、timer 16、socket 4；这些是待压测的配置默认值，不是性能保证。入队时开始计算 deadline，过期任务不能稍后继续执行。编译限源码大小、并发和缓存数量；Goja 的同步编译不能用 Runtime.Interrupt 强杀，不能通过无限启动 goroutine 再超时返回来伪装编译取消。初始化执行另用 VM 的执行预算。
+当前默认每次 JS 连续执行预算 800 ms、模块初始化预算 2000 ms、一次含排队/I/O 的调用墙钟预算 30 秒、每实例业务队列 512 项、挂起 invocation 16、在途宿主 I/O 16、timer 32、socket 8、每 socket 消息队列 128 项、调用数据 128 KiB、调用栈 2048 帧、每条日志 4096 字节。这些部署预算集中在 `config.yaml.example` 的 `channelApp`，可独立覆盖，缺省或无效时回退到安全默认值，重启后生效；不是性能保证。入队时开始计算 deadline，连续片段同时受剩余总调用时间约束，过期任务不能稍后继续执行。编译限源码大小、并发和缓存数量；Goja 的同步编译不能用 Runtime.Interrupt 强杀，不能通过无限启动 goroutine 再超时返回来伪装编译取消。
 
 JS 超预算使用 Runtime.Interrupt，超时后淘汰该 VM 比带着残余 Promise 状态继续复用更简单。Interrupt 不能强杀正在执行的 Go/native 函数，Host I/O 必须另有 context deadline、响应大小和拨号限制；不能把 Interrupt 宣传成硬内存限额。日志按 instance/execution/generation 记录摘要，不输出 secret、token 或完整请求 headers。
 
@@ -414,7 +414,7 @@ storage 通知保持元数据优先、授权后取值和 seq 缺口 snapshot 的
 
 RPC 新增 `backend.call(method, params)`，只允许注册名称、JSON 可序列化参数与有限大小结果，不远程 eval、不按对象路径调用任意函数。错误统一为 code/message/details，包含 INVALID_PARAMS、CAPABILITY_DENIED、USER_CONTEXT_REQUIRED、CONTEXT_CHANGED、SESSION_EXPIRED、REVISION_CONFLICT、RUNTIME_BUSY、TIMEOUT、NOT_SUPPORTED。对外不泄露 Go stack、SQL 或 secret。
 
-超时必须在各层一致：旧 SDK 默认 10 秒不变；新增 backend.call 使用专用默认 20 秒客户端等待预算，服务器总预算为 15 秒，并在过期时取消 execution。取消/关闭经同一 session adapter 传递，不改变普通 message.create 的现有 5 秒调用配置。不得让客户端先超时而后台默认无限继续运行。
+超时必须在各层一致：普通 SDK 请求默认 10 秒不变。新 SDK 的 backend.call 默认交由宿主管理等待；UI 从 session.open 的 runtimeLimits 取得有效限制，等待 callTimeoutMs + initBudgetMs + 8000 ms，服务器默认总调用预算仍为 30 秒，过期取消 execution。旧服务器未提供限制时，UI 使用原 128 KiB/38 秒兼容值；旧 SDK 的 40 秒本地超时需由应用显式调大或重新构建。调用方显式 timeoutMs 仅改变本地等待，不撤销已提交副作用。关闭经同一 session adapter 传递，不改变普通 message.create 的现有 5 秒调用配置。离线 CLI/Dev Runtime 通过 --limits limits.json 同步部署数值，具体示例见 tools/channel-app/README.md。
 
 RPC requestId 在当前服务端会话内用于重复请求识别和短时结果缓存；服务器重启不承诺通用 exactly-once。消息动作沿用数据库 client_id 幂等，业务 storage 用 revision。不能为了这个框架引入通用工作流事务/outbox 系统。
 
@@ -488,7 +488,7 @@ S3 的读写自检不能证明 CDN CORS 正确。增加用途级只读探测，�
 
 明确映射 JS/MJS、CSS、JSON、WASM、SVG、字体、GLB、HDR、shader、音视频的 MIME，不依赖 Windows 注册表偶然结果。静态资源不能带强制下载 disposition。支持 HEAD/ETag/304；音视频及大资源按需要支持 Range/206，网关必须流式读取，不能把整文件作为 JSON/base64 发送。HTML、SVG 等可能成为活动文档的同主站资源响应同样加 sandbox/CSP，防止绕过 iframe 直接打开。
 
-建议默认压缩 ZIP 32 MiB、解压总量 256 MiB、单公共文件 128 MiB、4096 条目、worker.js 1 MiB，均是平台上限而不是 app manifest 自报限制。需要更大包时同时检查 `api/api_bind.go:435–443` 的全局 BodyLimit 和新上传 handler 上限；调高全局上限不能取消旧图片/音频接口自身限额。应先报告当前部署可接受上限，不能让 CLI 生成的包只在 HTTP 层无解释地失败。
+默认压缩 ZIP 32 MiB、解压总量 256 MiB、单公共文件 128 MiB、4096 条目、worker.js 5 MiB，均是平台上限而不是 app manifest 自报限制。worker 源码上限可通过 channelApp.maxSourceBytes 调整，导入验证、私有归档读取及 Goja 编译使用同一有效值；包级上限仍生效。需要更大包时同时检查 `api/api_bind.go:435–443` 的全局 BodyLimit 和新上传 handler 上限；调高全局上限不能取消旧图片/音频接口自身限额。应先报告当前部署可接受上限，不能让 CLI 生成的包只在 HTTP 层无解释地失败。
 
 从资源层看，卸载只解除包引用，不立即删除共享文件。包清理查询模板、世界应用、传统 HTML 引用及活跃 generation；无引用并超过宽限期才删除相应公共/私有对象。禁止直接按“频道删除”清理共享 publicHash，禁止按 bucket 全量扫描猜测哪些是垃圾。不把所有原包塞进普通附件清理流程。
 
@@ -669,6 +669,8 @@ storage 是实例共享命名空间，不是“每个用户私有变量”。若
 Goja 网络调用使用单独的受限 transport。验证 scheme、规范 host/port 和已批准目标后，解析地址并在实际 DialContext 对连接目标再次检查；重定向每跳重新验证。默认拒绝回环、私网、link-local、云 metadata、组播和非预期端口，限制 DNS/连接/TLS/响应总时长及 body 大小。不能只检查 URL 字符串而允许 DNS rebinding，不能无条件继承服务器代理环境变量绕过目标校验。
 
 本地 LLM、Python/Java 服务的需求保留：平台部署配置可以为应用出站网络声明精确的 host/port 或受控网段例外，世界应用仍只能访问自己获准的目标。这是服务器网络边界配置，不是平台逐个批准应用的第二条审批链。世界管理员不能单凭安装 manifest 把整个内网开放给自己。现有 S3/MinIO 存储连接有自己的管理员配置，不受这个 JS egress 策略随意干扰。
+
+第二轮实现的部署键为 `channelApp.networkAllow`（见 `config.yaml.example`），每项是 `host:port` 或 `CIDR:port`，只对完全匹配的目标地址与端口放行私网；未配置时所有私网目标都被拒绝。`channelApp.maxActiveRuntimes`、`channelApp.maxRuntimesPerWorld` 分别覆盖全局与每世界运行数上限，缺省 128/32。出站 HTTP 不读取 `HTTP(S)_PROXY` 环境变量。
 
 Host 不转发 SealChat 用户 cookie、主登录 Authorization 或 External Gateway token 给业务外站。外站自己的 API key 由世界配置提供，headers 在服务器端构造。网络适配器同时限制并发、结果大小、socket 数和缓冲；不能仅有 JS 执行时间限制。
 

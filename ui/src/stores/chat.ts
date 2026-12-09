@@ -46,7 +46,8 @@ const botIdleWaiters: Array<() => void> = [];
 const normalDrainWaiters: Array<() => void> = [];
 
 const isBotRelatedApi = (api: string) => botApiPrefixes.some((prefix) => api.startsWith(prefix));
-const shouldBypassApiScheduling = (api: string) => api === 'bot.interact';
+// backend.call may wait for app I/O; it must not hold up the normal queue.
+const shouldBypassApiScheduling = (api: string) => api === 'bot.interact' || api === 'channel.extension.backend.call';
 const waitForBotIdle = () => new Promise<void>((resolve) => {
   if (botApiPending === 0) {
     resolve();

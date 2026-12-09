@@ -28,6 +28,7 @@ import type {
   EmbedUploadedImage,
   EmbedWorldAdmin,
 } from './types'
+import { BACKEND_CALL_TIMEOUT_MS } from './backend'
 
 export class SealChatEmbedError extends Error {
   code: EmbedErrorCode | string
@@ -77,7 +78,7 @@ export class ChannelEmbedClient {
   private readonly sessionId: string
   private contextVersion: number
   private requestCounter = 0
-  private pending = new Map<string, { resolve: (value: any) => void; reject: (reason: unknown) => void; timer: ReturnType<typeof setTimeout> }>()
+  private pending = new Map<string, { resolve: (value: any) => void; reject: (reason: unknown) => void; timer: ReturnType<typeof setTimeout> | undefined }>()
   private handlers = new Map<string, Set<EventHandler>>()
   private closedHandlers = new Set<ClosedHandler>()
   private storageSeq = 0
@@ -160,10 +161,10 @@ export class ChannelEmbedClient {
     if (this.closed) return Promise.reject(new SealChatEmbedError({ code: 'SESSION_EXPIRED', message: 'Embed session closed' }))
     const requestId = randomEmbedId(`r${++this.requestCounter}`)
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const timer = timeoutMs > 0 && timeoutMs <= 0x7fffffff ? setTimeout(() => {
         this.pending.delete(requestId)
         reject(new SealChatEmbedError({ code: 'TIMEOUT', message: `${method} timeout` }))
-      }, timeoutMs)
+      }, timeoutMs) : undefined
       this.pending.set(requestId, { resolve, reject, timer })
       try {
         this.port.postMessage({ type: CHANNEL_EMBED_REQUEST, version: 1, sessionId: this.sessionId, requestId, method, contextVersion: this.contextVersion, params })
@@ -258,8 +259,14 @@ export class ChannelEmbedClient {
   // Managed Channel App helpers. `app` is null in legacy iForms.
   readonly app: ChannelAppRuntimeInfo | null = readAppRuntime()
   readonly assets = { url: (relative: string) => resolveAppAssetURL(relative, this.app) }
-  // Server-side app backends are not enabled yet: hosts answer NOT_SUPPORTED.
-  readonly backend = { call: <T = unknown>(method: string, params?: unknown) => this.request<T>('backend.call', { method, params }) }
+  // The host negotiates server budgets. No independent default timer can cut a
+  // raised deployment budget short; other requests retain their 10 s default.
+  readonly backend = {
+    call: <T = unknown>(method: string, params?: unknown, options?: { timeoutMs?: number }) => {
+      const timeout = options?.timeoutMs
+      return this.request<T>('backend.call', { method, params }, typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0 ? timeout : BACKEND_CALL_TIMEOUT_MS)
+    },
+  }
 }
 
 export const SealChatEmbed = {

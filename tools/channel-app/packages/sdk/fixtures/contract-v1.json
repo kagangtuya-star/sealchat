@@ -4,7 +4,8 @@
     "ORIGIN_DENIED", "HANDSHAKE_FAILED", "SESSION_EXPIRED", "CONTEXT_CHANGED",
     "CAPABILITY_DENIED", "PERMISSION_DENIED", "INVALID_PARAMS", "NOT_FOUND",
     "REVISION_CONFLICT", "QUOTA_EXCEEDED", "PAYLOAD_TOO_LARGE", "RATE_LIMITED",
-    "WS_OFFLINE", "TIMEOUT", "INTERNAL_ERROR", "NOT_SUPPORTED"
+    "WS_OFFLINE", "TIMEOUT", "INTERNAL_ERROR", "NOT_SUPPORTED",
+    "USER_CONTEXT_REQUIRED", "CHANNEL_CONTEXT_REQUIRED", "RUNTIME_BUSY", "CONFIG_REQUIRED", "APP_ERROR"
   ],
   "frontendCapabilities": [
     "context.read", "user.read", "members.read", "world.admins.read", "characters.read", "characterCard.read", "characterCard.write",

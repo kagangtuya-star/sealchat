@@ -1,17 +1,76 @@
-// Backend (backend/worker.js) contract placeholder for manifest schema v1.
-// Round one stores worker code privately and never executes it; this module
-// only gives authors stable types for the future runtime.
+// Backend (backend/worker.js) contract for manifest schema v1. The worker is
+// a plain script run by SealChat's Goja executor (and the Dev Runtime's Node
+// adapter); it registers handlers on the global `sealchat` object during
+// module initialization. These types describe that global for authors.
+export type ChannelAppBackendStatus = 'none' | 'enabled' | 'config-required'
+export const BACKEND_STATUS_NONE = 'none' as const
+export const BACKEND_STATUS_ENABLED = 'enabled' as const
+export const BACKEND_STATUS_CONFIG_REQUIRED = 'config-required' as const
+
+// 0 delegates the wait to the host, which knows the server's configured budget.
+// Callers may opt into a shorter local wait; it does not cancel server effects.
+export const BACKEND_CALL_TIMEOUT_MS = 0
+
+// Read-only execution projection. It is data, not a credential: the host
+// authorizes with its own execution record.
 export interface ChannelAppBackendContext {
-  readonly appId: string
-  readonly scope: 'world' | 'channel'
+  readonly executionId: string
+  readonly kind: 'foreground' | 'background' | 'external'
+  readonly source: string
+  readonly channelId: string | null
+  // Only foreground executions (backend.call from a real session) have a user.
+  readonly executionUser: { readonly id: string } | null
+  readonly instance: {
+    readonly id: string
+    readonly appId: string
+    readonly scope: 'world' | 'channel'
+    readonly worldId: string
+    readonly ownerChannelId: string | null
+    readonly generation: string
+  }
+  readonly deadline: number
+  readonly connection?: ChannelAppExternalConnection
 }
 
-export type ChannelAppBackendHandler = (ctx: ChannelAppBackendContext, params: unknown) => unknown | Promise<unknown>
-
-export interface ChannelAppBackendDefinition {
-  methods?: Record<string, ChannelAppBackendHandler>
+export interface ChannelAppExternalConnection {
+  readonly id: string
+  send(data: string): Promise<null>
+  close(code?: number, reason?: string): Promise<null>
 }
 
-export const BACKEND_STATUS_NOT_ENABLED = 'stored-not-enabled' as const
+export interface ChannelAppStorageItem<T = unknown> { key: string; value: T; revision: number; seq?: number; updatedBy?: string; expiresAt?: number }
 
-export const defineChannelAppBackend = <T extends ChannelAppBackendDefinition>(definition: T): T => definition
+export interface ChannelAppBackendSocket {
+  readonly id: number
+  send(data: string): Promise<null>
+  close(code?: number, reason?: string): void
+}
+
+export type ChannelAppBackendHandler<I = any, O = unknown> = (ctx: ChannelAppBackendContext, input: I) => O | Promise<O>
+
+export interface SealChatBackendApi {
+  rpc: { handle(name: string, handler: ChannelAppBackendHandler): void }
+  events: { on(topic: string, handler: ChannelAppBackendHandler): void; publish(topic: string, payload?: unknown): Promise<{ eventId: string }> }
+  storage: {
+    get<T = unknown>(key: string): Promise<ChannelAppStorageItem<T> | null>
+    set<T = unknown>(key: string, value: T, options?: { ifRevision?: number; expiresAt?: number }): Promise<ChannelAppStorageItem<T>>
+    delete(key: string, options?: { ifRevision?: number }): Promise<{ key: string; deleted: boolean; revision?: number; seq?: number }>
+    list(options?: { prefix?: string; cursor?: string; limit?: number }): Promise<{ items: ChannelAppStorageItem[]; cursor?: string; seq?: number }>
+    snapshot(): Promise<{ documents: ChannelAppStorageItem[]; seq?: number }>
+  }
+  config: { get<T = unknown>(key?: string): Promise<T> }
+  secrets: { get(key: string): Promise<string | null> }
+  // Foreground only; sends as the calling user through the normal chat path.
+  messages: { send(input: { text: string; replyTo?: string; identityId?: string; identityVariantId?: string; icMode?: 'ic' | 'ooc' }): Promise<{ id: string; channelId: string; userId: string; clientId: string }> }
+  net: {
+    fetch(url: string, options?: { method?: string; headers?: Record<string, string>; body?: string; json?: unknown; timeoutMs?: number }): Promise<{ status: number; ok: boolean; headers: Record<string, string>; text: string; json?: unknown }>
+    connectWebSocket(url: string, options?: { protocols?: string[]; headers?: Record<string, string>; onMessage?: (ctx: ChannelAppBackendContext, data: string) => unknown; onClose?: (ctx: ChannelAppBackendContext, info: { code: number; reason: string }) => unknown }): Promise<ChannelAppBackendSocket>
+  }
+  channel: { get(): Promise<{ id: string; name?: string; worldId?: string }> }
+  external: {
+    rest(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, handler: ChannelAppBackendHandler): void
+    ws(path: string, handlers: { onOpen?: ChannelAppBackendHandler; onMessage: ChannelAppBackendHandler; onClose?: ChannelAppBackendHandler }): void
+  }
+  onStart(handler: (ctx: ChannelAppBackendContext) => unknown): void
+  currentContext(): ChannelAppBackendContext | null
+}

@@ -245,6 +245,41 @@ async function run() {
   await controller.apply([{ ...legacy, channelCapabilities: ['storage.write'] }]); assert.equal(runnable.length, 0); assert.equal(pending.length, 1)
   await controller.trust(['P']); assert.equal(runnable.length, 1)
   await controller.apply([legacy]); assert.equal(runnable.length, 0); assert.equal(pending.length, 1)
+  // backend.call: one lazily opened server session per Context, real
+  // generation forwarded, structured app errors kept, session closed on stop.
+  const app = fixture()
+  app.deps.chat.sendAPI = async (action, params, options) => {
+    app.calls.push([action, params, options])
+    if (action === 'channel.extension.session.open') return { data: { sessionId: 'cas_1', generation: 'g1', backendStatus: 'enabled' } }
+    if (action === 'channel.extension.backend.call' && params.method === 'conflict') {
+      const error = new Error('REVISION_CONFLICT: stale')
+      error.response = { err: 'REVISION_CONFLICT: stale', data: { code: 'REVISION_CONFLICT', message: 'stale', details: { currentRevision: 4 } } }
+      throw error
+    }
+    if (action === 'channel.extension.backend.call') return { data: { echo: params.params } }
+    return { data: {} }
+  }
+  const appForm = { app: { instanceId: 'I', backendStatus: 'enabled', generation: 'g1' } }
+  const appClient = createChannelExtensionClient({ ...app.deps, scope: { type: 'app', id: 'I' }, capabilities: ['backend.call'], form: appForm })
+  assert.deepEqual(await appClient.backend.call('ping', { n: 1 }), { echo: { n: 1 } })
+  assert.deepEqual(await appClient.backend.call('ping', { n: 2 }), { echo: { n: 2 } })
+  await assert.rejects(appClient.backend.call('conflict'), error => error.code === 'REVISION_CONFLICT' && error.details?.currentRevision === 4)
+  const opens = app.calls.filter(([action]) => action === 'channel.extension.session.open')
+  assert.equal(opens.length, 1)
+  assert.deepEqual(opens[0][1], { channel_id: 'C', instanceId: 'I', generation: 'g1' })
+  const backendCalls = app.calls.filter(([action]) => action === 'channel.extension.backend.call')
+  assert.ok(backendCalls.every(([, params, options]) => params.sessionId === 'cas_1' && params.generation === 'g1' && typeof params.requestId === 'string' && options.timeoutMs === 38000))
+  assert.equal(new Set(backendCalls.map(([, params]) => params.requestId)).size, backendCalls.length)
+  appClient.close()
+  assert.deepEqual(app.calls.filter(([action]) => action === 'channel.extension.session.close').map(([, params]) => params), [{ sessionId: 'cas_1' }])
+  const noBackend = createChannelExtensionClient({ ...fixture().deps, scope: { type: 'app', id: 'I' }, capabilities: [], form: { app: { instanceId: 'I', backendStatus: 'none' } } })
+  await assert.rejects(noBackend.backend.call('ping'), error => error.code === 'NOT_SUPPORTED')
+  noBackend.close()
+  const notApproved = createChannelExtensionClient({ ...fixture().deps, scope: { type: 'app', id: 'I' }, capabilities: [], form: appForm })
+  await assert.rejects(notApproved.backend.call('ping'), error => error.code === 'CAPABILITY_DENIED')
+  notApproved.close()
+  assert.equal(bus.count(), 0)
+
   console.log('channel extension Context/SDK/transport/lifecycle/trust regressions passed')
 }
 run().catch(error => { console.error(error); process.exitCode = 1 })

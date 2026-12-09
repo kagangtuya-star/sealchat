@@ -29,7 +29,9 @@
               id：{{ app.appId }} · 来源：{{ app.source === 'template' ? `平台模板 ${app.templateRef}` : '上传包' }} · 实例：{{ app.instanceCount }} ·
               资源：{{ app.cdnReady ? 'CDN 直读' : 'SealChat 网关' }}<template v-if="!app.cdnReady && app.cdnReason">（{{ app.cdnReason }}）</template>
             </p>
-            <p v-if="app.hasBackend" class="world-channel-apps__meta">后台：backend/worker.js 已私有保存，尚未启用（不会运行，也不会授予 backend.call）。</p>
+            <p v-if="app.hasBackend" class="world-channel-apps__meta">
+              后台：{{ app.backendStatus === 'config-required' ? '缺少必填配置，填写后才会运行' : '服务端运行（批准的能力生效；无用户的后台任务不能代发消息）' }}
+            </p>
 
             <n-form-item label="启用" label-placement="left" :show-feedback="false">
               <n-switch :value="app.enabled" :disabled="!app.canManage || !app.available" @update:value="(value: boolean) => patchApp(app, { enabled: value })" />
