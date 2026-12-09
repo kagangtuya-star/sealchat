@@ -2054,7 +2054,8 @@ func apiMessageUnarchive(ctx *ChatContext, data *struct {
 	}{MessageIDs: lo.Uniq(ids), Archived: false}, nil
 }
 
-func apiMessageCreate(ctx *ChatContext, data *struct {
+// apiMessageCreateRequest is the message.create request body.
+type apiMessageCreateRequest struct {
 	TTSAuto           bool                      `json:"tts_auto"`
 	TTSOverride       *service.TTSQuickOverride `json:"tts_override,omitempty"`
 	ChannelID         string                    `json:"channel_id"`
@@ -2070,7 +2071,9 @@ func apiMessageCreate(ctx *ChatContext, data *struct {
 	AfterID           string                    `json:"after_id"`
 	DisplayOrder      *float64                  `json:"display_order"`
 	TypingDurationMs  *int64                    `json:"typing_duration_ms"`
-}) (any, error) {
+}
+
+func apiMessageCreate(ctx *ChatContext, data *apiMessageCreateRequest) (any, error) {
 	trace := perfprofiler.BeginMessageCreateTrace()
 	defer trace.Finish()
 	prepareStarted := trace.StageStart()

@@ -267,11 +267,7 @@ func apiChannelEnter(ctx *ChatContext, data *struct {
 		if channel != nil {
 			channelWorldID = channel.WorldID
 		}
-		if ctx.ConnInfo.ChannelId != "" {
-			ctx.ConnInfo.ChannelId = ""
-			ctx.ConnInfo.setWorldID("")
-		}
-		ctx.ConnInfo.ChannelId = channelId
+		ctx.ConnInfo.switchChannelAppChannel(ctx.Conn, channelId)
 		ctx.ConnInfo.setWorldID(channelWorldID)
 		ctx.ConnInfo.Focused = true
 		member := &model.MemberModel{
@@ -345,7 +341,7 @@ func apiChannelEnter(ctx *ChatContext, data *struct {
 	chUserSet, _ := ctx.ChannelUsersMap.LoadOrStore(channelId, &utils.SyncSet[string]{})
 	chUserSet.Add(ctx.User.ID)
 
-	ctx.ConnInfo.ChannelId = channelId
+	ctx.ConnInfo.switchChannelAppChannel(ctx.Conn, channelId)
 	ctx.ConnInfo.setWorldID(channelWorldID)
 	ctx.ConnInfo.Focused = true
 

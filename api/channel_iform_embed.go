@@ -43,6 +43,7 @@ func embedPublicError(err error) error {
 		"CAPABILITY_DENIED", "PERMISSION_DENIED", "INVALID_PARAMS", "NOT_FOUND",
 		"REVISION_CONFLICT", "QUOTA_EXCEEDED", "PAYLOAD_TOO_LARGE", "RATE_LIMITED",
 		"WS_OFFLINE", "TIMEOUT", "INTERNAL_ERROR", "NOT_SUPPORTED",
+		"USER_CONTEXT_REQUIRED", "CHANNEL_CONTEXT_REQUIRED", "RUNTIME_BUSY", "CONFIG_REQUIRED", "APP_ERROR",
 	} {
 		if strings.HasPrefix(message, code) {
 			return err
@@ -301,8 +302,14 @@ func apiChannelExtensionEventPublish(ctx *ChatContext, data *embedEventPublishRe
 	if service.HasChannelExtensionCapability(resolved.Capabilities, "events.subscribe") {
 		markExtensionSubscription(ctx, channelID, data.Scope, topic)
 	}
+	if data.Scope.Type == model.ChannelExtensionScopeApp && service.ChannelAppReservedTopic(topic) {
+		return nil, errors.New("INVALID_PARAMS: reserved topic")
+	}
 	if !dispatchEmbedOwnerEvent(resolved.StorageOwner, channelID, embedEvent, true) {
 		return nil, errors.New("INTERNAL_ERROR")
+	}
+	if data.Scope.Type == model.ChannelExtensionScopeApp {
+		go service.DispatchChannelAppFrontendEvent(data.Scope.ID, channelID, topic, data.Payload)
 	}
 	if recordReceipt != nil {
 		recordReceipt()
@@ -481,6 +488,9 @@ func legacyIFormScope(request embedScopeRequest) embedScopeRequest {
 
 func authorizeChannelExtensionMessage(ctx *ChatContext, channelID, clientID string) error {
 	var scope service.ChannelExtensionScope
+	if strings.HasPrefix(clientID, "channel_app:") {
+		return authorizeChannelAppMessage(ctx, channelID, clientID)
+	}
 	if strings.HasPrefix(clientID, "iform_embed:") {
 		parts := strings.SplitN(strings.TrimPrefix(clientID, "iform_embed:"), ":", 2)
 		if len(parts) != 2 {

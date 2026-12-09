@@ -498,6 +498,7 @@ type ConnInfo struct {
 	LastAliveTime                int64
 	LatencyMs                    int64
 	ChannelId                    string
+	channelAppActionMu           sync.Mutex
 	WorldId                      string
 	worldIDMu                    sync.RWMutex
 	IsGuest                      bool
@@ -1567,6 +1568,9 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int) {
 				}
 				apiMsg := ApiMsgPayload{}
 				err := json.Unmarshal(msg, &apiMsg)
+				// A previous command may have switched channel; such app
+				// sessions are revoked before anything else runs.
+				channelAppSyncConnection(c, curConnInfo)
 
 				ctx := &ChatContext{
 					Conn:            c,
@@ -1692,6 +1696,16 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int) {
 						solved = true
 					case "channel.extension.events.subscribe":
 						apiWrap(ctx, msg, apiChannelExtensionEventSubscribe)
+						solved = true
+					case "channel.extension.session.open":
+						apiWrap(ctx, msg, apiChannelAppSessionOpen)
+						solved = true
+					case "channel.extension.session.close":
+						apiWrap(ctx, msg, apiChannelAppSessionClose)
+						solved = true
+					case "channel.extension.backend.call":
+						// Responds asynchronously; never waits for JS here.
+						apiChannelAppBackendCall(ctx, msg)
 						solved = true
 					case "iform.storage.get":
 						apiWrap(ctx, msg, apiIFormStorageGet)
@@ -2038,6 +2052,7 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int) {
 			curConnInfo.closeTheaterQueue()
 		}
 		dropLogPresence(c)
+		channelAppCloseConnection(c)
 		affectedUserIDs := map[string]struct{}{}
 		affectedChannelIDs := map[string]struct{}{}
 		if curConnInfo != nil && curConnInfo.ChannelId != "" {

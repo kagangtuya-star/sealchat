@@ -63,6 +63,7 @@ var sendBarkTestNotification = service.SendBarkTestNotification
 var sendMeowTestNotification = service.SendMeowTestNotification
 
 func notifyAppMessageCreated(messageID string) {
+	go service.DispatchChannelAppMessageCreated(messageID)
 	go func() {
 		if err := enqueueAppNotificationForMessage(messageID, currentAppWebURL(), currentAppPublicOrigin(), currentAppFaviconURL()); err != nil {
 			log.Printf("app-notify: 构建消息通知失败 message=%s err=%v", messageID, err)
