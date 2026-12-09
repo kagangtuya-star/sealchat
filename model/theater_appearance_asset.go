@@ -25,6 +25,7 @@ type TheaterAppearanceAssetModel struct {
 	Width                  int        `json:"width"`
 	Height                 int        `json:"height"`
 	DurationMS             int64      `json:"durationMs,omitempty"`
+	LoopCount              *int       `json:"loopCount,omitempty"`
 	Status                 string     `json:"status" gorm:"size:16;not null;index:idx_theater_appearance_scope_status,priority:3"`
 	Progress               float64    `json:"progress" gorm:"not null;default:0"`
 	FailureCode            string     `json:"failureCode,omitempty" gorm:"size:64"`

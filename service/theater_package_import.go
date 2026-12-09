@@ -665,6 +665,9 @@ func validateTheaterPackageManifestEntities(manifest TheaterPackageManifest) err
 		if strings.TrimSpace(item.ID) == "" {
 			return fmt.Errorf("manifest 演出资源 ID 缺失")
 		}
+		if item.LoopCount != nil && (*item.LoopCount < 0 || int64(*item.LoopCount) > 4_294_967_295) {
+			return fmt.Errorf("manifest 演出资源 loopCount 无效: %s", item.ID)
+		}
 		if strings.TrimSpace(item.SourceAttachmentID) == "" {
 			return fmt.Errorf("manifest 演出资源 sourceAttachmentId 缺失: %s", item.ID)
 		}
@@ -798,6 +801,7 @@ func importTheaterPackageAppearanceAsset(tx *gorm.DB, root string, job *model.Th
 		Kind: item.Kind, MimeType: item.MimeType, SourceMimeType: item.SourceMimeType,
 		OriginalFilename: item.OriginalFilename, SizeBytes: item.SizeBytes, ContentHash: item.ContentHash,
 		Width: item.Width, Height: item.Height, DurationMS: item.DurationMS, Status: "ready", Progress: 1,
+		LoopCount: item.LoopCount,
 		CreatedBy: job.ActorUserID, ReadyAt: &now,
 	}).Error
 }

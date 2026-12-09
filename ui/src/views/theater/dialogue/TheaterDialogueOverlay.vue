@@ -343,7 +343,8 @@ const useRichPlayback = computed(() => {
   return hasTheaterDialoguePerformanceContent(message.value)
 })
 const showRichContent = computed(() => Boolean(richContent.value))
-const mediaActive = computed(() => Boolean(current.value && typing.value && visibleInViewport.value))
+// Media keeps playing while the dialogue is visible, independently of text reveal.
+const mediaActive = computed(() => Boolean(current.value && visibleInViewport.value))
 const speakerColor = computed(() => {
   if (props.controller?.enabled) return presentation.value.dialogue.contentColor
   if (props.textOverrides?.speakerColor) return props.textOverrides.speakerColor

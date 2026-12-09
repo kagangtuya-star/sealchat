@@ -22,6 +22,7 @@
 *.test.cjs
 *.test.cts
 ui/scripts/*.cjs
+!ui/scripts/theater-presentation-loop-regression.cjs
 info.db
 record.log
 go.sum

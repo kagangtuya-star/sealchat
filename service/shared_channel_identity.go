@@ -1293,6 +1293,7 @@ func theaterAppearanceAssetMediaRef(asset model.TheaterAppearanceAssetModel) pro
 	return protocol.TheaterMediaRef{
 		AssetID: asset.ID, ResourceAttachmentID: asset.DisplayAttachmentID, FallbackAttachmentID: asset.FallbackAttachmentID,
 		MIMEType: asset.MimeType, Kind: protocol.TheaterMediaKind(asset.Kind), Width: asset.Width, Height: asset.Height, DurationMS: duration,
+		LoopCount: asset.LoopCount,
 	}
 }
 

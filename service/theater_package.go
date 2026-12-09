@@ -123,6 +123,7 @@ type TheaterPackageAppearanceAsset struct {
 	Width                int                 `json:"width"`
 	Height               int                 `json:"height"`
 	DurationMS           int64               `json:"durationMs,omitempty"`
+	LoopCount            *int                `json:"loopCount,omitempty"`
 	SourceAttachmentID   string              `json:"sourceAttachmentId"`
 	DisplayAttachmentID  string              `json:"displayAttachmentId,omitempty"`
 	FallbackAttachmentID string              `json:"fallbackAttachmentId,omitempty"`

@@ -81,6 +81,7 @@ type TheaterMediaRef struct {
 	Width                int              `json:"width"`
 	Height               int              `json:"height"`
 	DurationMS           *int64           `json:"durationMs,omitempty"`
+	LoopCount            *int             `json:"loopCount,omitempty"`
 }
 
 type TheaterVisualLayer struct {
@@ -392,6 +393,10 @@ func theaterMediaRefsEqual(left, right TheaterMediaRef) bool {
 	if left.AssetID != right.AssetID || left.ResourceAttachmentID != right.ResourceAttachmentID ||
 		left.FallbackAttachmentID != right.FallbackAttachmentID || left.MIMEType != right.MIMEType ||
 		left.Kind != right.Kind || left.Width != right.Width || left.Height != right.Height {
+		return false
+	}
+	if (left.LoopCount == nil) != (right.LoopCount == nil) ||
+		left.LoopCount != nil && *left.LoopCount != *right.LoopCount {
 		return false
 	}
 	if left.DurationMS == nil && right.DurationMS == nil {
@@ -986,6 +991,9 @@ func validateTheaterMedia(media TheaterMediaRef, path string) error {
 	if media.DurationMS != nil && (*media.DurationMS < 0 || *media.DurationMS > 60_000) {
 		problems = append(problems, fmt.Errorf("%s.durationMs must be between 0 and 60000", path))
 	}
+	if media.LoopCount != nil && (*media.LoopCount < 0 || int64(*media.LoopCount) > 4_294_967_295) {
+		problems = append(problems, fmt.Errorf("%s.loopCount must be between 0 and 4294967295", path))
+	}
 	return errors.Join(problems...)
 }
 
@@ -1051,6 +1059,10 @@ func cloneTheaterLayer(layer *TheaterVisualLayer) *TheaterVisualLayer {
 	if layer.Media.DurationMS != nil {
 		duration := *layer.Media.DurationMS
 		clone.Media.DurationMS = &duration
+	}
+	if layer.Media.LoopCount != nil {
+		count := *layer.Media.LoopCount
+		clone.Media.LoopCount = &count
 	}
 	clone.MediaFx = cloneMediaFx(layer.MediaFx)
 	return &clone
