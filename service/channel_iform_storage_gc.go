@@ -70,6 +70,7 @@ func StartChannelIFormStorageGCWorker(ctx context.Context) {
 			} else if deleted > 0 {
 				log.Printf("iform-storage-gc: startup deleted %d expired documents", deleted)
 			}
+			runEmbedPackageGC(ctx, time.Now())
 			ticker := time.NewTicker(ChannelIFormStorageGCInterval)
 			defer ticker.Stop()
 			for {
@@ -83,6 +84,7 @@ func StartChannelIFormStorageGCWorker(ctx context.Context) {
 					} else if deleted > 0 {
 						log.Printf("iform-storage-gc: deleted %d expired documents", deleted)
 					}
+					runEmbedPackageGC(ctx, now)
 				}
 			}
 		}()

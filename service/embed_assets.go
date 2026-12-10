@@ -54,6 +54,8 @@ type EmbedCDNStatus struct {
 // EmbedPublication is the state of one complete public tree. Backend is the
 // single location that holds every file; there is no per-file mix.
 type EmbedPublication struct {
+	// Server-only provider identity, including for a partial S3 upload.
+	RemoteStore  string              `json:"remoteStore,omitempty"`
 	Backend      storage.BackendType `json:"backend"`
 	Ready        bool                `json:"ready"`
 	PublishedAt  int64               `json:"publishedAt"`
@@ -102,6 +104,7 @@ func ensureEmbedPublicTree(ctx context.Context, publicHash string, files []Embed
 	}
 	publication := EmbedPublication{PublishedAt: time.Now().UnixMilli()}
 	if mgr.ActiveBackendForEmbedAssets() == storage.BackendS3 {
+		publication.RemoteStore = mgr.RemoteObjectStore()
 		if err := uploadEmbedTree(ctx, mgr, storage.BackendS3, publicHash, files, stagingDir); err == nil {
 			publication.Backend, publication.Ready = storage.BackendS3, true
 			publication.CDN = probeEmbedCDN(ctx, mgr, publicHash, files)
@@ -351,6 +354,15 @@ func republishEmbedTreeLocally(ctx context.Context, pkg *model.EmbedPackageModel
 	lock := embedPublishLock(pkg.PublicHash)
 	lock.Lock()
 	defer lock.Unlock()
+	// A reader can have resolved this row before an orphan sweep.
+	current, err := model.EmbedPackageGetByHash(pkg.Hash)
+	if err != nil {
+		return err
+	}
+	if current == nil || current.GCNotBefore < 0 {
+		return ErrEmbedAssetNotFound
+	}
+	pkg = current
 	mgr := GetStorageManager()
 	staging, err := os.MkdirTemp("", "sealchat-embed-republish-*")
 	if err != nil {
@@ -386,7 +398,8 @@ func republishEmbedTreeLocally(ctx context.Context, pkg *model.EmbedPackageModel
 	if err := uploadEmbedTree(ctx, mgr, storage.BackendLocal, pkg.PublicHash, files, staging); err != nil {
 		return err
 	}
-	publication := EmbedPublication{Backend: storage.BackendLocal, Ready: true, PublishedAt: time.Now().UnixMilli(),
+	previous := parseEmbedPublication(current)
+	publication := EmbedPublication{Backend: storage.BackendLocal, RemoteStore: previous.RemoteStore, RemoteFailed: previous.RemoteFailed || previous.Backend == storage.BackendS3, Ready: true, PublishedAt: time.Now().UnixMilli(),
 		CDN: EmbedCDNStatus{Checked: true, Reason: EmbedCDNReasonNotS3, CheckedAt: time.Now().UnixMilli()}}
 	data, _ := json.Marshal(publication)
 	return model.EmbedPackageSetPublication(pkg.PublicHash, string(data))

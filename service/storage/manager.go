@@ -232,6 +232,15 @@ func (m *Manager) HasRemote() bool {
 	return m.remote != nil
 }
 
+// RemoteObjectStore identifies the actual object namespace, not its public CDN URL.
+func (m *Manager) RemoteObjectStore() string {
+	if m == nil || !m.HasRemote() {
+		return ""
+	}
+	endpoint := m.remote.client.EndpointURL()
+	return endpoint.Scheme + "://" + endpoint.Host + "/" + m.remote.bucket
+}
+
 func (m *Manager) RemoteInitError() error {
 	if m == nil {
 		return nil

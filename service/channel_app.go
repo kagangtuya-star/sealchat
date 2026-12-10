@@ -487,6 +487,8 @@ func channelAppPackageFromSource(ctx context.Context, actorID string, source Cha
 // ImportWorldChannelApp creates a disabled world app. Importing an id that
 // already exists never silently replaces its source.
 func ImportWorldChannelApp(ctx context.Context, actorID, worldID string, source ChannelAppImportSource) (*WorldChannelAppDTO, error) {
+	embedReferenceGate.RLock()
+	defer embedReferenceGate.RUnlock()
 	if err := requireActiveWorld(worldID); err != nil {
 		return nil, err
 	}
@@ -519,6 +521,8 @@ func ImportWorldChannelApp(ctx context.Context, actorID, worldID string, source 
 // automatically, while id, instances, config, secrets, approvals and storage
 // stay. New capabilities are never auto-approved.
 func UpdateWorldChannelAppSource(ctx context.Context, actorID, worldID, worldAppID string, source ChannelAppImportSource) (*WorldChannelAppDTO, error) {
+	embedReferenceGate.RLock()
+	defer embedReferenceGate.RUnlock()
 	if err := requireActiveWorld(worldID); err != nil {
 		return nil, err
 	}
@@ -989,6 +993,8 @@ func sanitizeChannelAppFilename(value string) string {
 // SetChannelIFormTemplatePackage turns a platform template into an app
 // template. World apps following it switch code automatically.
 func SetChannelIFormTemplatePackage(ctx context.Context, actorID, templateID, zipPath string) (*model.EmbedPackageModel, error) {
+	embedReferenceGate.RLock()
+	defer embedReferenceGate.RUnlock()
 	var template model.ChannelIFormTemplateModel
 	if err := model.GetDB().Where("id = ?", templateID).Limit(1).Find(&template).Error; err != nil {
 		return nil, err

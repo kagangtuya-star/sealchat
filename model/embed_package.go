@@ -27,7 +27,9 @@ type EmbedPackageModel struct {
 	PrivateArchivePath string `json:"-" gorm:"size:1024"`
 	PublicationJSON    string `json:"-" gorm:"type:text"`
 	Size               int64  `json:"size"`
-	CreatedBy          string `json:"createdBy,omitempty" gorm:"size:100"`
+	// 0: live/unmarked; positive: first eligible Unix millisecond; -1: retry incomplete reclamation.
+	GCNotBefore int64  `json:"-" gorm:"not null;default:0"`
+	CreatedBy   string `json:"createdBy,omitempty" gorm:"size:100"`
 }
 
 func (*EmbedPackageModel) TableName() string { return "embed_packages" }
@@ -71,7 +73,7 @@ func EmbedPackageGetByPublicHash(publicHash string) (*EmbedPackageModel, error) 
 		return nil, nil
 	}
 	var item EmbedPackageModel
-	err := GetDB().Where("public_hash = ?", publicHash).Order("created_at ASC").Order("id ASC").Limit(1).Find(&item).Error
+	err := GetDB().Where("public_hash = ? AND gc_not_before >= 0", publicHash).Order("created_at ASC").Order("id ASC").Limit(1).Find(&item).Error
 	if err != nil || item.ID == "" {
 		return nil, err
 	}

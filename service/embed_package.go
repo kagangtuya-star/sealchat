@@ -520,7 +520,15 @@ func StoreEmbedPackage(ctx context.Context, validated *ValidatedEmbedPackage, zi
 	if validated == nil {
 		return nil, ErrEmbedPackageInvalid
 	}
-	if existing, err := model.EmbedPackageGetByHash(validated.Hash); err != nil || existing != nil {
+	existing, err := model.EmbedPackageGetByHash(validated.Hash)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil && existing.GCNotBefore >= 0 {
+		if existing.GCNotBefore > 0 {
+			err = model.GetDB().Model(existing).UpdateColumn("gc_not_before", 0).Error
+			existing.GCNotBefore = 0
+		}
 		return existing, err
 	}
 	mgr := GetStorageManager()
@@ -544,6 +552,14 @@ func StoreEmbedPackage(ctx context.Context, validated *ValidatedEmbedPackage, zi
 		return nil, embedPackageErr("应用包文件索引过大")
 	}
 	publicationJSON, _ := json.Marshal(publication)
+	if existing != nil {
+		// A failed sweep may already have removed files. Only revive the row
+		// after the archive and a complete public tree are available again.
+		if err := model.GetDB().Model(existing).Updates(map[string]any{"gc_not_before": 0, "private_archive_path": privatePath, "publication_json": string(publicationJSON)}).Error; err != nil {
+			return nil, err
+		}
+		return model.EmbedPackageGetByHash(validated.Hash)
+	}
 	var size int64
 	if info, statErr := os.Stat(privatePath); statErr == nil {
 		size = info.Size()

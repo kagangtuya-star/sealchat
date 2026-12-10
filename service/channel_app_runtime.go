@@ -36,14 +36,15 @@ const (
 )
 
 type channelAppRuntimeEntry struct {
-	instanceID string
-	worldID    string
-	worldAppID string
-	generation string
-	resident   bool
-	ready      chan struct{}
-	runtime    *channelapp.Runtime
-	err        error
+	packageHash string
+	instanceID  string
+	worldID     string
+	worldAppID  string
+	generation  string
+	resident    bool
+	ready       chan struct{}
+	runtime     *channelapp.Runtime
+	err         error
 }
 
 // channelAppRuntimeManager owns the logical instance → VM mapping. A VM is
@@ -352,7 +353,7 @@ func (m *channelAppRuntimeManager) runtimeFor(resolved *ResolvedChannelApp, resi
 				return nil, channelapp.NewError(channelapp.CodeRuntimeBusy, "too many active app runtimes")
 			}
 			entry = &channelAppRuntimeEntry{
-				instanceID: instanceID, worldID: resolved.Instance.WorldID, worldAppID: resolved.WorldApp.ID,
+				instanceID: instanceID, worldID: resolved.Instance.WorldID, worldAppID: resolved.WorldApp.ID, packageHash: resolved.Package.Hash,
 				generation: resolved.Generation, resident: resident, ready: make(chan struct{}),
 			}
 			m.entries[instanceID] = entry
