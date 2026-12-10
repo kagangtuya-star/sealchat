@@ -101,6 +101,14 @@ const channelTitle = computed(() => {
   const name = typeof raw === 'string' ? raw.trim() : '';
   return name ? `# ${name}` : t('headText');
 });
+const isMobileUa = typeof navigator !== 'undefined'
+  && /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+const channelTitleExpanded = ref(false);
+const channelTitleButton = ref<HTMLElement | null>(null);
+const dismissChannelTitle = (event: PointerEvent) => {
+  if (!channelTitleButton.value?.contains(event.target as Node)) channelTitleExpanded.value = false;
+};
+watch(() => chat.curChannel?.id, () => { channelTitleExpanded.value = false; });
 
 const channelAggregateBadge = computed(() => {
   if (!display.settings.channelAggregateBadgeEnabled) {
@@ -992,6 +1000,7 @@ const handleOpenAppNotificationSettings = () => {
 };
 
 onMounted(() => {
+  if (isMobileUa) document.addEventListener('pointerdown', dismissChannelTitle);
   window.addEventListener('focus', refreshConnectSites);
   chatEvent.on('action-ribbon-state', handleRibbonStateUpdate);
   chatEvent.on('open-user-profile', handleOpenUserProfile);
@@ -1001,6 +1010,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  if (isMobileUa) document.removeEventListener('pointerdown', dismissChannelTitle);
   ++connectSitesRequest;
   window.removeEventListener('focus', refreshConnectSites);
   stopPresencePopoverRefreshLoop();
@@ -1034,7 +1044,7 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
   <div
     class="sc-header flex justify-between items-center w-full px-2"
     data-sc-ui="header"
-    :class="{ 'sc-header--observer': isObserver }"
+    :class="{ 'sc-header--observer': isObserver && !channelTitleExpanded, 'sc-header--title-expanded': channelTitleExpanded }"
     style="height: 3.5rem;"
   >
     <div class="sc-channel-heading">
@@ -1049,7 +1059,9 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
           <n-icon :component="sidebarToggleIcon" size="20" />
         </button>
         <div class="sc-channel-title-group">
-          <span class="sc-channel-title text-sm font-bold sm:text-xl">{{ channelTitle }}</span>
+          <button v-if="isMobileUa" ref="channelTitleButton" type="button" class="sc-channel-title sc-channel-title--button text-sm font-bold sm:text-xl"
+            :aria-expanded="channelTitleExpanded" @click="channelTitleExpanded = !channelTitleExpanded">{{ channelTitle }}</button>
+          <span v-else class="sc-channel-title text-sm font-bold sm:text-xl">{{ channelTitle }}</span>
           <span
             v-if="channelAggregateBadge.visible"
             class="sc-channel-aggregate-badge"
@@ -1675,6 +1687,33 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.sc-channel-title--button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sc-header--title-expanded .sc-channel-heading {
+  flex: 1 1 auto;
+}
+
+.sc-header--title-expanded .sc-channel-title {
+  overflow-x: auto;
+  text-overflow: clip;
+  scrollbar-width: none;
+}
+
+.sc-header--title-expanded .sc-channel-title::-webkit-scrollbar {
+  display: none;
+}
+
+.sc-header--title-expanded .sc-actions {
+  display: none;
 }
 
 .sc-channel-aggregate-badge {
