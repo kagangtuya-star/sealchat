@@ -309,6 +309,10 @@ func ListChannelsAffectedByIForm(formID string) ([]string, error) {
 		return []string{}, nil
 	}
 
+	if form.WorldAppID != "" && form.AppScope == model.ChannelAppScopeWorld {
+		return ChannelAppWorldChannelIDs(form.WorldID)
+	}
+
 	sourceChannelID := strings.TrimSpace(form.ChannelID)
 	if sourceChannelID == "" {
 		return []string{}, nil

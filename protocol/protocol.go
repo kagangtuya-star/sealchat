@@ -322,6 +322,7 @@ type ChannelIFormApp struct {
 	EntryURL            string   `json:"entryUrl,omitempty"`
 	Enabled             bool     `json:"enabled"`
 	Available           bool     `json:"available"`
+	Readiness           string   `json:"readiness,omitempty"`
 	Capabilities        []string `json:"capabilities"`
 	MissingCapabilities []string `json:"missingCapabilities,omitempty"`
 	BackendStatus       string   `json:"backendStatus"`

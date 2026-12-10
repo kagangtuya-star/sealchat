@@ -2,9 +2,9 @@
   <div class="world-channel-apps">
     <header class="world-channel-apps__head">
       <div>
-        <h3 class="world-channel-apps__title">频道应用</h3>
+        <h3 class="world-channel-apps__title">世界应用库</h3>
         <p class="world-channel-apps__desc">
-          导入多文件前端应用包（ZIP），批准能力并启用后安装为世界实例或由频道管理员安装到频道。应用运行在独立的不透明源 iframe 中；后台脚本在服务端运行，外部系统可凭世界应用 token 调用已注册的 REST/WebSocket 入口。
+          集中管理本世界的应用：审核权限、填写配置、启用或停用。启用后，频道管理员可在频道的「添加应用」中直接添加。应用运行在独立的不透明源 iframe 中；后台脚本在服务端运行，外部系统可凭世界应用 token 调用已注册的 REST/WebSocket 入口。
         </p>
       </div>
       <n-space size="small">
@@ -21,10 +21,10 @@
           <template #header>
             <span class="world-channel-apps__name">{{ app.name || app.appId }}</span>
             <n-tag size="small" :bordered="false" class="world-channel-apps__tag">{{ app.version || '未标版本' }}</n-tag>
-            <n-tag size="small" :type="app.enabled ? 'success' : 'default'" :bordered="false" class="world-channel-apps__tag">{{ app.enabled ? '已启用' : '未启用' }}</n-tag>
-            <n-tag v-if="!app.available" size="small" type="error" :bordered="false" class="world-channel-apps__tag">来源不可用</n-tag>
+            <n-tag size="small" :type="readinessMeta(app).type" :bordered="false" class="world-channel-apps__tag">{{ readinessMeta(app).label }}</n-tag>
           </template>
           <div class="world-channel-apps__body">
+            <p v-if="readinessMeta(app).hint" class="world-channel-apps__warn">{{ readinessMeta(app).hint }}</p>
             <p class="world-channel-apps__meta">
               id：{{ app.appId }} · 来源：{{ app.source === 'template' ? `平台模板 ${app.templateRef}` : '上传包' }} · 实例：{{ app.instanceCount }} ·
               资源：{{ app.cdnReady ? 'CDN 直读' : 'SealChat 网关' }}<template v-if="!app.cdnReady && app.cdnReason">（{{ app.cdnReason }}）</template>
@@ -34,7 +34,8 @@
             </p>
 
             <n-form-item label="启用" label-placement="left" :show-feedback="false">
-              <n-switch :value="app.enabled" :disabled="!app.canManage || !app.available" @update:value="(value: boolean) => patchApp(app, { enabled: value })" />
+              <n-switch :value="app.enabled" :disabled="!app.canManage || !app.available" @update:value="(value: boolean) => setEnabled(app, value)" />
+              <span class="world-channel-apps__meta world-channel-apps__inline">停用可随时恢复，不会删除实例和数据。</span>
             </n-form-item>
 
             <div class="world-channel-apps__section">
@@ -95,29 +96,52 @@
               <n-space vertical size="small">
                 <div v-for="instance in instances[app.id] || []" :key="instance.id" class="world-channel-apps__instance">
                   <span>{{ instance.name }}</span>
-                  <n-tag size="small" :bordered="false">{{ instance.scope === 'world' ? '世界实例（所有频道可见，共享存储）' : `频道实例 ${instance.ownerChannelId}` }}</n-tag>
-                  <n-button size="tiny" quaternary type="error" @click="deleteInstance(app, instance)">删除</n-button>
+                  <n-tag size="small" :bordered="false" :title="CHANNEL_APP_SCOPE_HINT[instance.scope]">
+                    {{ instance.scope === 'world' ? '整个世界（所有频道共用数据）' : `仅频道 ${channelName(instance.ownerChannelId)}` }}
+                  </n-tag>
+                  <n-popconfirm :positive-button-props="{ type: 'error' }" positive-text="移除并删除数据" @positive-click="deleteInstance(app, instance)">
+                    <template #trigger><n-button size="tiny" quaternary type="error">移除</n-button></template>
+                    {{ instance.scope === 'world'
+                      ? '将从世界的所有频道移除此实例，并永久删除它的全部应用数据，无法恢复。'
+                      : '将从该频道移除此实例，并永久删除它在该频道的应用数据，无法恢复。' }}
+                  </n-popconfirm>
                   <code v-if="usesExternal(app) && app.canManage" class="world-channel-apps__url" :title="externalURL(app, instance)">{{ externalURL(app, instance) }}/…</code>
                 </div>
+                <span v-if="!(instances[app.id] || []).length" class="world-channel-apps__meta">尚未添加到任何频道。</span>
               </n-space>
-              <n-space size="small" class="world-channel-apps__save">
-                <n-button size="tiny" :disabled="!app.enabled" @click="createWorldInstance(app)">安装为世界实例</n-button>
+              <n-space size="small" align="center" class="world-channel-apps__save">
+                <n-button size="tiny" :disabled="!app.enabled || !app.available" @click="createWorldInstance(app)">添加到整个世界</n-button>
                 <n-button size="tiny" quaternary @click="loadInstances(app)">刷新实例</n-button>
+                <span class="world-channel-apps__meta">{{ app.enabled ? '添加到单个频道：在频道的「添加应用」中操作。' : '启用后才能添加。' }}</span>
               </n-space>
             </div>
 
             <n-space size="small">
               <n-button size="small" secondary @click="pickZip(app)">更新应用包</n-button>
-              <n-button size="small" secondary @click="exportApp(app)">导出</n-button>
-              <n-popconfirm @positive-click="removeApp(app)">
+              <n-button size="small" secondary title="只含代码，不含配置、密钥与数据" @click="exportApp(app)">导出代码包</n-button>
+              <n-popconfirm :positive-button-props="{ type: 'error' }" positive-text="卸载" @positive-click="removeApp(app)">
                 <template #trigger><n-button size="small" type="error" secondary>卸载</n-button></template>
-                卸载会删除全部实例及其应用存储，无法恢复。
+                卸载会删除 {{ app.instanceCount }} 个实例及其全部应用数据，以及世界配置、密钥和外部 token，无法恢复。只想暂时不用请改为停用。
               </n-popconfirm>
             </n-space>
           </div>
         </n-collapse-item>
       </n-collapse>
     </n-spin>
+
+    <n-modal :show="!!consentApp" preset="card" title="审核权限并启用" style="width: min(560px, 96vw)" :mask-closable="!busy" @update:show="(value: boolean) => !value && (consentApp = null)">
+      <div>
+        <ChannelAppConsent
+          v-if="consentApp"
+          :key="consentApp.id + ':' + consentApp.policyRevision"
+          :app="consentApp"
+          :busy="busy"
+          :cancel-text="consentFresh ? '稍后启用' : '取消'"
+          @submit="submitConsent"
+          @cancel="consentApp = null"
+        />
+      </div>
+    </n-modal>
 
     <n-modal v-model:show="templateModal" preset="card" title="从平台模板导入" style="max-width: 480px">
       <n-space vertical>
@@ -132,15 +156,21 @@
 
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue';
-import { useMessage } from 'naive-ui';
+import { useDialog, useMessage } from 'naive-ui';
 import { api } from '@/stores/_config';
+import { useChatStore } from '@/stores/chat';
 import type { ChannelIFormTemplateCatalogItem } from '@/types/iform';
 import { copyTextWithFallback } from '@/utils/clipboard';
+import ChannelAppConsent from './ChannelAppConsent.vue';
 import {
-  CHANNEL_APP_CAPABILITY_LABELS,
+  CHANNEL_APP_SCOPE_HINT,
   channelAppApi,
+  channelAppCapabilityLabel,
+  channelAppConflictId,
   channelAppErrorMessage,
   channelAppExternalBaseURL,
+  channelAppReadinessMeta,
+  channelAppRequestedCapabilities,
   type ChannelAppInstance,
   type WorldChannelApp,
   type WorldChannelAppPatch,
@@ -148,6 +178,12 @@ import {
 
 const props = defineProps<{ worldId: string }>();
 const message = useMessage();
+const dialog = useDialog();
+const chat = useChatStore();
+// Enabling always goes through the consent sheet, the same one the channel
+// "添加应用" flow uses, so permissions and required config are reviewed once.
+const consentApp = ref<WorldChannelApp | null>(null);
+const consentFresh = ref(false);
 const apps = ref<WorldChannelApp[]>([]);
 const instances = reactive<Record<string, ChannelAppInstance[]>>({});
 const draftCaps = reactive<Record<string, string[] | undefined>>({});
@@ -162,8 +198,18 @@ const fileInput = ref<HTMLInputElement | null>(null);
 let updateTarget: WorldChannelApp | null = null;
 let loadGeneration = 0;
 
-const capabilityLabel = (cap: string) => CHANNEL_APP_CAPABILITY_LABELS[cap] || cap;
-const requestedCaps = (app: WorldChannelApp) => [...new Set([...app.requestedFrontendCapabilities, ...app.requestedBackendCapabilities])];
+const capabilityLabel = channelAppCapabilityLabel;
+const requestedCaps = channelAppRequestedCapabilities;
+const readinessMeta = (app: WorldChannelApp) => channelAppReadinessMeta(app.readiness);
+const findChannelName = (nodes: any[], id: string): string => {
+  for (const node of nodes || []) {
+    if (node?.id === id) return node.name || id;
+    const nested = findChannelName(node?.children || [], id);
+    if (nested) return nested;
+  }
+  return '';
+};
+const channelName = (id?: string) => (id ? findChannelName(chat.channelTree || [], id) || id : '');
 const usesExternal = (app: WorldChannelApp) => app.requestedBackendCapabilities.some((cap) => cap === 'external.rest' || cap === 'external.ws');
 const externalURL = (app: WorldChannelApp, instance: ChannelAppInstance) => channelAppExternalBaseURL(app.id, instance.id);
 const configText = (app: WorldChannelApp, key: string) => {
@@ -229,26 +275,72 @@ const pickZip = (app?: WorldChannelApp) => {
   }
 };
 
+const openConsent = (app: WorldChannelApp, fresh: boolean) => {
+  consentFresh.value = fresh;
+  consentApp.value = app;
+};
+
+const updateSource = (worldAppId: string, file: File) => run(async () => {
+  replaceApp(await channelAppApi.updateSource(props.worldId, worldAppId, file));
+  message.success('应用包已更新；新增权限需要重新审核');
+}, '更新应用包失败');
+
 const onFileChosen = (event: Event) => {
   const file = (event.target as HTMLInputElement).files?.[0];
   if (!file) return;
   const target = updateTarget;
+  if (target) {
+    void updateSource(target.id, file);
+    return;
+  }
   void run(async () => {
-    const item = target ? await channelAppApi.updateSource(props.worldId, target.id, file) : await channelAppApi.importZip(props.worldId, file);
-    replaceApp(item);
-    message.success(target ? '应用包已更新；新增能力需要重新批准' : '已导入，批准能力并启用后即可安装');
+    try {
+      const item = await channelAppApi.importZip(props.worldId, file);
+      replaceApp(item);
+      void loadInstances(item);
+      openConsent(item, true);
+    } catch (error) {
+      const existingId = channelAppConflictId(error);
+      if (!existingId) throw error;
+      const existing = apps.value.find((app) => app.id === existingId);
+      dialog.warning({
+        title: '更新已有应用？',
+        content: `世界中已有应用「${existing?.name || existing?.appId || existingId}」。更新会替换它的代码，保留全部实例、配置和数据；新增的权限需要重新审核。`,
+        positiveText: '更新',
+        negativeText: '取消',
+        onPositiveClick: () => updateSource(existingId, file),
+      });
+    }
   }, '导入应用包失败');
 };
 
 const importTemplate = (templateRef: string) => run(async () => {
-  replaceApp(await channelAppApi.importTemplate(props.worldId, templateRef));
+  const item = await channelAppApi.importTemplate(props.worldId, templateRef);
+  replaceApp(item);
+  void loadInstances(item);
   templateModal.value = false;
-  message.success('已从平台模板导入');
+  openConsent(item, true);
 }, '导入模板失败');
 
 const patchApp = (app: WorldChannelApp, patch: WorldChannelAppPatch) => run(async () => {
   replaceApp(await channelAppApi.patch(props.worldId, app.id, patch));
 }, '保存失败');
+
+const setEnabled = (app: WorldChannelApp, value: boolean) => {
+  if (value) openConsent(app, false);
+  else void patchApp(app, { enabled: false });
+};
+
+const submitConsent = (patch: WorldChannelAppPatch) => {
+  const app = consentApp.value;
+  if (!app) return;
+  void run(async () => {
+    replaceApp(await channelAppApi.patch(props.worldId, app.id, patch));
+    draftCaps[app.id] = undefined;
+    consentApp.value = null;
+    message.success('已启用，频道管理员现在可以在频道中添加此应用');
+  }, '启用失败');
+};
 
 const saveCaps = async (app: WorldChannelApp) => {
   await patchApp(app, { approvedCapabilities: draftCaps[app.id] || [] });
@@ -291,14 +383,15 @@ const createWorldInstance = (app: WorldChannelApp) => run(async () => {
   await channelAppApi.createInstance(props.worldId, app.id, { scope: 'world' });
   await loadInstances(app);
   replaceApp({ ...app, instanceCount: (instances[app.id] || []).length });
-  message.success('已安装为世界实例');
-}, '安装失败');
+  message.success('已添加到整个世界');
+}, '添加失败');
 
 const deleteInstance = (app: WorldChannelApp, instance: ChannelAppInstance) => run(async () => {
   await channelAppApi.deleteInstance(props.worldId, app.id, instance.id);
   await loadInstances(app);
   replaceApp({ ...app, instanceCount: (instances[app.id] || []).length });
-}, '删除实例失败');
+  message.success('实例已移除');
+}, '移除实例失败');
 
 const exportApp = (app: WorldChannelApp) => run(async () => {
   const blob = await channelAppApi.exportZip(props.worldId, app.id);
@@ -346,6 +439,9 @@ watch(() => props.worldId, load);
 }
 .world-channel-apps__file {
   display: none;
+}
+.world-channel-apps__inline {
+  margin: 0 0 0 8px;
 }
 .world-channel-apps__name {
   font-weight: 600;

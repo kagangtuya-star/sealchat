@@ -148,7 +148,8 @@ export const useIFormStore = defineStore('iform', {
       if (!this.selectedFormIds.length) {
         return [];
       }
-      return this.currentForms.filter((form) => this.selectedFormIds.includes(form.id) && !(form.readonly || form.sharedRef));
+      // App instances become world-wide through a world instance, never the legacy share binding.
+      return this.currentForms.filter((form) => this.selectedFormIds.includes(form.id) && !(form.readonly || form.sharedRef || form.app));
     },
     selectedWorldShareAllShared(): boolean {
       return this.selectedWorldShareEligibleForms.length > 0

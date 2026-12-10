@@ -34,6 +34,17 @@ const (
 	ChannelAppBackendConfigRequired = "config-required"
 )
 
+// Readiness of a world app, derived on read in this priority order. It lets
+// every world member see why an app cannot be installed without exposing
+// configuration values.
+const (
+	ChannelAppReadinessUnavailable = "unavailable"  // code source cannot be resolved
+	ChannelAppReadinessPending     = "pending"      // imported but not enabled
+	ChannelAppReadinessNeedsConfig = "needs_config" // enabled, required config/secret missing
+	ChannelAppReadinessLimited     = "limited"      // enabled, some requested capabilities not approved
+	ChannelAppReadinessReady       = "ready"
+)
+
 type ChannelAppInvalidError struct{ Message string }
 
 func (e *ChannelAppInvalidError) Error() string { return e.Message }
@@ -42,6 +53,13 @@ func (e *ChannelAppInvalidError) Unwrap() error { return ErrChannelAppInvalid }
 func channelAppInvalid(format string, args ...any) error {
 	return &ChannelAppInvalidError{Message: fmt.Sprintf(format, args...)}
 }
+
+// ChannelAppConflictError names the existing world app an import collided
+// with, so clients can offer an explicit source update instead.
+type ChannelAppConflictError struct{ WorldAppID string }
+
+func (e *ChannelAppConflictError) Error() string { return ErrChannelAppConflict.Error() }
+func (e *ChannelAppConflictError) Unwrap() error { return ErrChannelAppConflict }
 
 // ResolvedChannelApp is the authoritative, server-side view of one instance.
 type ResolvedChannelApp struct {
@@ -70,6 +88,7 @@ type ChannelAppView struct {
 	EntryURL            string   `json:"entryUrl,omitempty"`
 	Enabled             bool     `json:"enabled"`
 	Available           bool     `json:"available"`
+	Readiness           string   `json:"readiness"`
 	Capabilities        []string `json:"capabilities"`
 	MissingCapabilities []string `json:"missingCapabilities,omitempty"`
 	BackendStatus       string   `json:"backendStatus"`
@@ -230,6 +249,7 @@ func (r *ResolvedChannelApp) View() *ChannelAppView {
 		WorldID: r.Instance.WorldID, OwnerChannelID: r.Instance.ChannelID,
 		PublicHash: r.Package.PublicHash, EntryURL: ChannelAppEntryURL(r.Package),
 		Enabled: r.WorldApp.Enabled, Available: true,
+		Readiness:    channelAppReadiness(r.WorldApp.Enabled, len(channelAppMissingConfig(r)) > 0, channelAppRequestedCapabilities(r.Manifest), r.Approved),
 		Capabilities: r.FrontendCapabilities, MissingCapabilities: r.MissingCapabilities,
 		BackendStatus: backend, Generation: r.Generation,
 	}
@@ -253,7 +273,7 @@ func applyChannelAppViews(items []*ChannelIFormView) {
 		form.BridgePolicy = model.ChannelIFormBridgePolicy{}
 		resolved, err := resolveChannelAppWithRoot(item.ChannelIFormModel, root)
 		if err != nil {
-			item.App = &ChannelAppView{WorldAppID: item.WorldAppID, InstanceID: item.ID, Scope: item.AppScope, WorldID: item.WorldID, OwnerChannelID: item.ChannelIFormModel.ChannelID, Capabilities: []string{}, BackendStatus: ChannelAppBackendNone}
+			item.App = &ChannelAppView{WorldAppID: item.WorldAppID, InstanceID: item.ID, Scope: item.AppScope, WorldID: item.WorldID, OwnerChannelID: item.ChannelIFormModel.ChannelID, Capabilities: []string{}, BackendStatus: ChannelAppBackendNone, Readiness: ChannelAppReadinessUnavailable}
 			if root != nil {
 				item.App.AppID, item.App.Enabled = root.AppID, root.Enabled
 			}
@@ -309,6 +329,7 @@ type WorldChannelAppDTO struct {
 	PublicHash                    string                           `json:"publicHash,omitempty"`
 	Available                     bool                             `json:"available"`
 	Enabled                       bool                             `json:"enabled"`
+	Readiness                     string                           `json:"readiness"`
 	PolicyRevision                int64                            `json:"policyRevision"`
 	RequestedFrontendCapabilities []string                         `json:"requestedFrontendCapabilities"`
 	RequestedBackendCapabilities  []string                         `json:"requestedBackendCapabilities"`
@@ -350,7 +371,7 @@ func buildWorldChannelAppDTO(app *model.WorldChannelAppModel, canManage bool) *W
 	_ = model.GetDB().Model(&model.ChannelIFormModel{}).Where("world_app_id = ?", app.ID).Count(&dto.InstanceCount).Error
 	pkg, err := resolveWorldAppPackage(app)
 	if err != nil {
-		dto.Name = app.AppID
+		dto.Name, dto.Readiness = app.AppID, ChannelAppReadinessUnavailable
 		return dto
 	}
 	manifest, _ := EmbedPackageManifest(pkg)
@@ -375,11 +396,6 @@ func buildWorldChannelAppDTO(app *model.WorldChannelAppModel, canManage bool) *W
 	}
 	publication := parseEmbedPublication(pkg)
 	dto.AssetBackend, dto.CDNReady, dto.CDNReason = string(publication.Backend), publication.CDN.Ready, publication.CDN.Reason
-	if !canManage {
-		return dto
-	}
-	dto.ExternalTokenConfigured, dto.TokenRevision = app.TokenHash != "", app.TokenRevision
-	dto.ConfigSchema = manifest.ConfigSchema
 	config := map[string]any{}
 	if app.ConfigJSON != "" {
 		_ = json.Unmarshal([]byte(app.ConfigJSON), &config)
@@ -388,7 +404,7 @@ func buildWorldChannelAppDTO(app *model.WorldChannelAppModel, canManage bool) *W
 	if app.SecretsJSON != "" {
 		_ = json.Unmarshal([]byte(app.SecretsJSON), &secrets)
 	}
-	dto.Config, dto.SecretsConfigured, dto.ConfigMissing = map[string]any{}, map[string]bool{}, []string{}
+	effectiveConfig, secretsConfigured, configMissing := map[string]any{}, map[string]bool{}, []string{}
 	keys := make([]string, 0, len(manifest.ConfigSchema))
 	for key := range manifest.ConfigSchema {
 		keys = append(keys, key)
@@ -397,21 +413,44 @@ func buildWorldChannelAppDTO(app *model.WorldChannelAppModel, canManage bool) *W
 	for _, key := range keys {
 		field := manifest.ConfigSchema[key]
 		if field.Secret {
-			dto.SecretsConfigured[key] = secrets[key] != ""
+			secretsConfigured[key] = secrets[key] != ""
 			if field.Required && secrets[key] == "" {
-				dto.ConfigMissing = append(dto.ConfigMissing, key)
+				configMissing = append(configMissing, key)
 			}
 			continue
 		}
 		if value, ok := config[key]; ok {
-			dto.Config[key] = value
+			effectiveConfig[key] = value
 		} else if field.Default != nil {
-			dto.Config[key] = field.Default
+			effectiveConfig[key] = field.Default
 		} else if field.Required {
-			dto.ConfigMissing = append(dto.ConfigMissing, key)
+			configMissing = append(configMissing, key)
 		}
 	}
+	dto.Readiness = channelAppReadiness(app.Enabled, len(configMissing) > 0, channelAppRequestedCapabilities(manifest), dto.ApprovedCapabilities)
+	if !canManage {
+		return dto
+	}
+	dto.ExternalTokenConfigured, dto.TokenRevision = app.TokenHash != "", app.TokenRevision
+	dto.ConfigSchema = manifest.ConfigSchema
+	dto.Config, dto.SecretsConfigured, dto.ConfigMissing = effectiveConfig, secretsConfigured, configMissing
 	return dto
+}
+
+// channelAppReadiness derives the readiness of an available world app.
+func channelAppReadiness(enabled, configMissing bool, requested, approved []string) string {
+	if !enabled {
+		return ChannelAppReadinessPending
+	}
+	if configMissing {
+		return ChannelAppReadinessNeedsConfig
+	}
+	for _, capability := range requested {
+		if !stringSetContains(approved, capability) {
+			return ChannelAppReadinessLimited
+		}
+	}
+	return ChannelAppReadinessReady
 }
 
 // ListWorldChannelApps is readable by world members so channel managers can
@@ -502,7 +541,7 @@ func ImportWorldChannelApp(ctx context.Context, actorID, worldID string, source 
 	if existing, err := model.WorldChannelAppGetByAppID(worldID, pkg.AppID); err != nil {
 		return nil, err
 	} else if existing != nil {
-		return nil, ErrChannelAppConflict
+		return nil, &ChannelAppConflictError{WorldAppID: existing.ID}
 	}
 	app := &model.WorldChannelAppModel{WorldID: worldID, AppID: pkg.AppID, TemplateRef: templateRef, ApprovedCapabilitiesJSON: "[]", CreatedBy: actorID, UpdatedBy: actorID}
 	if templateRef == "" {
@@ -510,7 +549,7 @@ func ImportWorldChannelApp(ctx context.Context, actorID, worldID string, source 
 	}
 	if err := model.GetDB().Create(app).Error; err != nil {
 		if existing, _ := model.WorldChannelAppGetByAppID(worldID, pkg.AppID); existing != nil {
-			return nil, ErrChannelAppConflict
+			return nil, &ChannelAppConflictError{WorldAppID: existing.ID}
 		}
 		return nil, err
 	}
@@ -813,11 +852,12 @@ func ResetWorldChannelAppToken(actorID, worldID, worldAppID string) (*ChannelApp
 // ChannelAppInstanceRequest describes a new instance. Display fields only;
 // capabilities and configuration are inherited from the world app.
 type ChannelAppInstanceRequest struct {
-	Scope         string `json:"scope"`
-	ChannelID     string `json:"channelId"`
-	Name          string `json:"name"`
-	DefaultWidth  int    `json:"defaultWidth"`
-	DefaultHeight int    `json:"defaultHeight"`
+	Scope           string `json:"scope"`
+	ChannelID       string `json:"channelId"`
+	Name            string `json:"name"`
+	DefaultWidth    int    `json:"defaultWidth"`
+	DefaultHeight   int    `json:"defaultHeight"`
+	DefaultFloating *bool  `json:"defaultFloating,omitempty"`
 }
 
 type ChannelAppInstanceDTO struct {
@@ -879,7 +919,10 @@ func CreateChannelAppInstance(actorID, worldID, worldAppID string, request Chann
 	if err != nil {
 		return nil, channelAppInvalid("应用代码来源不可用")
 	}
-	instance := &model.ChannelIFormModel{WorldAppID: app.ID, WorldID: worldID, AppScope: request.Scope, CreatedBy: actorID, UpdatedBy: actorID, AllowPopout: true}
+	instance := &model.ChannelIFormModel{WorldAppID: app.ID, WorldID: worldID, AppScope: request.Scope, CreatedBy: actorID, UpdatedBy: actorID, AllowPopout: true, DefaultFloating: true}
+	if request.DefaultFloating != nil {
+		instance.DefaultFloating = *request.DefaultFloating
+	}
 	switch request.Scope {
 	case model.ChannelAppScopeWorld:
 		if !canManageWorldChannelApps(actorID, worldID) {
@@ -988,6 +1031,35 @@ func sanitizeChannelAppFilename(value string) string {
 		return "channel-app"
 	}
 	return builder.String()
+}
+
+// CreateChannelIFormTemplateFromPackage creates an enabled platform app
+// template straight from a ZIP. Name comes from the manifest; the template
+// has no URL/HTML of its own.
+func CreateChannelIFormTemplateFromPackage(ctx context.Context, actorID, zipPath string) (*model.ChannelIFormTemplateModel, *model.EmbedPackageModel, error) {
+	embedReferenceGate.RLock()
+	defer embedReferenceGate.RUnlock()
+	validated, err := ValidateEmbedPackageZip(zipPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer validated.Cleanup()
+	pkg, err := StoreEmbedPackage(ctx, validated, zipPath, actorID)
+	if err != nil {
+		return nil, nil, err
+	}
+	name := strings.TrimSpace(validated.Manifest.Name)
+	if name == "" {
+		name = pkg.AppID
+	}
+	template := &model.ChannelIFormTemplateModel{
+		Name: name, PackageHash: pkg.Hash, AllowPopout: true, Enabled: true,
+		CreatedBy: actorID, UpdatedBy: actorID,
+	}
+	if err := model.GetDB().Create(template).Error; err != nil {
+		return nil, nil, err
+	}
+	return template, pkg, nil
 }
 
 // SetChannelIFormTemplatePackage turns a platform template into an app

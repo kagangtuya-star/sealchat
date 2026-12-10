@@ -38,22 +38,22 @@ var builtinChannelIFormTools = []BuiltinChannelIFormToolRegistration{
 	{
 		Key: "theater-character-portrait", Directory: "theater-character-portrait", Name: "小剧场透明角色立绘",
 		Description: "独立绑定频道角色的透明立绘组件，可重复安装", DefaultWidth: 480, DefaultHeight: 720,
-		AllowPopout: true,
+		AllowPopout: true, DefaultFloating: true,
 	},
 	{
 		Key: "theater-dialogue-overlay", Directory: "theater-dialogue-overlay", Name: "小剧场透明角色对话框",
 		Description: "独立绑定频道角色的透明对话组件", DefaultWidth: 640, DefaultHeight: 240,
-		AllowPopout: true,
+		AllowPopout: true, DefaultFloating: true,
 	},
 	{
 		Key: "channel-embed-api-demo", Directory: "channel-embed-api-demo", Name: "Demo测试",
 		Description: "SealChat Channel Embed API 多端测试工具", DefaultWidth: 960, DefaultHeight: 760,
-		AllowPopout: true,
+		AllowPopout: true, DefaultFloating: true,
 	},
 	{
 		Key: "shinobigami-plotboard", Directory: "shinobigami-plotboard", Name: "忍神谋位工具",
 		Description: "忍神谋位频道嵌入工具", DefaultWidth: 640, DefaultHeight: 360,
-		AllowPopout: true,
+		AllowPopout: true, DefaultFloating: true,
 	},
 }
 
@@ -121,7 +121,7 @@ func LoadBuiltinChannelIFormManifest(key string) (BuiltinChannelIFormManifest, e
 			}, nil
 		}
 	}
-	var manifest BuiltinChannelIFormManifest
+	manifest := BuiltinChannelIFormManifest{DefaultFloating: true}
 	if err := json.Unmarshal(data, &manifest); err != nil {
 		return BuiltinChannelIFormManifest{}, err
 	}

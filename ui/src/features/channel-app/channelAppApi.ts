@@ -1,4 +1,5 @@
 import { api, urlBase } from '@/stores/_config';
+import type { ChannelIFormApp } from '@/types/iform';
 
 export interface ChannelAppConfigField {
   type: 'string' | 'number' | 'boolean';
@@ -6,6 +7,9 @@ export interface ChannelAppConfigField {
   required?: boolean;
   secret?: boolean;
 }
+
+/** Server-derived, visible to every world member; see service.channelAppReadiness. */
+export type ChannelAppReadiness = 'unavailable' | 'pending' | 'needs_config' | 'limited' | 'ready';
 
 export interface WorldChannelApp {
   id: string;
@@ -19,6 +23,7 @@ export interface WorldChannelApp {
   publicHash?: string;
   available: boolean;
   enabled: boolean;
+  readiness: ChannelAppReadiness;
   policyRevision: number;
   requestedFrontendCapabilities: string[];
   requestedBackendCapabilities: string[];
@@ -117,7 +122,7 @@ export const channelAppApi = {
     const resp = await api.get<{ items: ChannelAppInstance[] }>(`${base(worldId)}/${worldAppId}/instances`);
     return resp.data.items || [];
   },
-  async createInstance(worldId: string, worldAppId: string, request: { scope: 'world' | 'channel'; channelId?: string; name?: string }) {
+  async createInstance(worldId: string, worldAppId: string, request: { scope: 'world' | 'channel'; channelId?: string; name?: string; defaultWidth?: number; defaultHeight?: number; defaultFloating?: boolean }) {
     const resp = await api.post<{ item: ChannelAppInstance }>(`${base(worldId)}/${worldAppId}/instances`, request);
     return resp.data.item;
   },
@@ -133,6 +138,52 @@ export const channelAppExternalBaseURL = (worldAppId: string, instanceId: string
 export const channelAppErrorMessage = (error: unknown, fallback: string) => {
   const data = (error as any)?.response?.data;
   return String(data?.message || data?.error || (error as any)?.message || fallback);
+};
+
+/** World app id an import collided with (HTTP 409), or '' for other errors. */
+export const channelAppConflictId = (error: unknown) => {
+  const response = (error as any)?.response;
+  return response?.status === 409 ? String(response?.data?.worldAppId || '') : '';
+};
+
+export const channelAppRequestedCapabilities = (app: WorldChannelApp) =>
+  [...new Set([...app.requestedFrontendCapabilities, ...app.requestedBackendCapabilities])];
+
+export const channelAppCapabilityLabel = (capability: string) => CHANNEL_APP_CAPABILITY_LABELS[capability] || capability;
+
+export interface ChannelAppReadinessMeta {
+  label: string;
+  /** Naive tag type; the label always carries the meaning, never color alone. */
+  type: 'default' | 'success' | 'warning' | 'error' | 'info';
+  installable: boolean;
+  hint: string;
+}
+
+export const CHANNEL_APP_READINESS: Record<ChannelAppReadiness, ChannelAppReadinessMeta> = {
+  unavailable: { label: '来源不可用', type: 'error', installable: false, hint: '应用代码来源已停用、归档或删除，需平台或世界管理员处理。' },
+  pending: { label: '待启用', type: 'warning', installable: false, hint: '已导入世界，尚未由世界管理员审核权限并启用。' },
+  needs_config: { label: '缺少配置', type: 'warning', installable: true, hint: '可以添加，但应用后台要等世界管理员填写必填配置后才会运行。' },
+  limited: { label: '部分权限', type: 'info', installable: true, hint: '部分请求的权限未获批准，相关功能不可用。' },
+  ready: { label: '可用', type: 'success', installable: true, hint: '' },
+};
+
+export const channelAppReadinessMeta = (readiness?: string) =>
+  CHANNEL_APP_READINESS[(readiness || '') as ChannelAppReadiness] || CHANNEL_APP_READINESS.pending;
+
+/** Same readiness order for an installed instance, from its iForm app view. */
+export const channelAppInstanceReadiness = (app: ChannelIFormApp): ChannelAppReadiness => {
+  if (app.readiness) return app.readiness;
+  if (!app.available) return 'unavailable';
+  if (!app.enabled) return 'pending';
+  if (app.backendStatus === 'config-required') return 'needs_config';
+  if (app.missingCapabilities?.length) return 'limited';
+  return 'ready';
+};
+
+/** Data scope wording shared by every install entry. */
+export const CHANNEL_APP_SCOPE_HINT: Record<'channel' | 'world', string> = {
+  channel: '仅此频道可见，数据只属于这个频道。',
+  world: '出现在世界的所有频道，所有频道共用同一份数据。',
 };
 
 export const CHANNEL_APP_CAPABILITY_LABELS: Record<string, string> = {

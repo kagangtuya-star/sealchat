@@ -30,6 +30,8 @@ import {
   reorderWorkbenchPanel,
   workbenchPanelOccupiesGrid,
 } from './layout'
+import ChannelAppAddDialog from '@/features/channel-app/ChannelAppAddDialog.vue'
+import { useIFormStore } from '@/stores/iform'
 import { loadWorkbenchResources, type WorkbenchCharacterSource, type WorkbenchResourceOption } from './resources'
 import { resolveWorkbenchWebUrl, WORKBENCH_SURFACE_LABELS, workbenchPanelTitle, workbenchSourceChannelId } from './sources'
 import type { WorkbenchDevice, WorkbenchLayout, WorkbenchMobileSize, WorkbenchPanelDevices, WorkbenchRect, WorkbenchSource, WorkbenchSurfaceType } from './types'
@@ -189,6 +191,25 @@ const changeResource = (value: string | null) => {
   patchSource({ resourceId: (value || '').trim(), label: option?.label || '' })
 }
 
+// 布局内就地添加应用：安装到来源频道（或整个世界）后刷新目录并绑定到当前面板。
+const iform = useIFormStore()
+const addAppVisible = ref(false)
+const iformChannelId = computed(() => {
+  const source = panel.value?.source
+  return source ? workbenchSourceChannelId(source, { worldId: props.worldId, channelId: props.channelId }) : ''
+})
+// Capabilities are only known for loaded channels; the server enforces the rest.
+const canManageIFormChannel = computed(() => iform.capabilities[iformChannelId.value]?.manage !== false)
+const bindInstalledApp = async ({ formId }: { formId: string }) => {
+  const panelId = props.panelId
+  const key = resourceContextKey.value
+  const refresh = loadResources()
+  const epoch = resourceEpoch
+  await refresh
+  if (epoch !== resourceEpoch || props.panelId !== panelId || resourceContextKey.value !== key || !isIForm.value) return
+  changeResource(formId)
+}
+
 const channelMissing = computed(() => {
   const id = panel.value?.source.channelId
   return !!id && id !== props.channelId && !props.channelOptions.some(option => option.value === id)
@@ -305,11 +326,12 @@ const changeAccent = (value: string | null) => {
               </NButton>
             </div>
           </NFormItem>
+          <NButton v-if="isIForm" size="small" secondary class="wb-inspector__add-app" @click="addAppVisible = true">添加应用并绑定</NButton>
           <p v-if="isCharacter && !resourceLoading && !resourceError && resourceLoadedKey === resourceContextKey && !resourceOptions.length" class="wb-inspector__hint">
             {{ characterSource === 'snapshot' ? '此频道没有可用的角色卡快照，请选择其他来源频道，或由角色拥有者在该频道同步人物卡。' : '此频道没有可用的个人人物卡。' }}
           </p>
           <p v-else-if="isIForm && !resourceLoading && !resourceError && resourceLoadedKey === resourceContextKey && !resourceOptions.length" class="wb-inspector__hint">
-            请先在所选频道的“频道嵌入窗”中创建或安装控件，再刷新列表。
+            所选频道还没有应用或控件，可点击“添加应用并绑定”直接添加。
           </p>
           <NAlert v-if="resourceError" type="info" :bordered="false" class="wb-inspector__alert">{{ resourceError }}</NAlert>
           <NAlert v-else-if="!panel.source.resourceId" type="warning" :bordered="false" class="wb-inspector__alert">尚未绑定资源，玩家将看到“未绑定”提示。</NAlert>
@@ -481,6 +503,17 @@ const changeAccent = (value: string | null) => {
       </NForm>
       <p class="wb-inspector__hint">风格与强调色基于 --sc-* 主题变量，自动适配日间 / 夜间；更深度的样式可通过界面自定义包的 data-sc-ui="workbench*" hook 覆盖。</p>
     </template>
+    <ChannelAppAddDialog
+      v-if="isIForm"
+      v-model:show="addAppVisible"
+      :world-id="worldId"
+      :channel-id="iformChannelId"
+      :can-manage-channel="canManageIFormChannel"
+      :can-manage-world="iform.canManageWorldShared"
+      :open-after-install="false"
+      :show-widgets="false"
+      @installed="bindInstalledApp"
+    />
   </aside>
 </template>
 
@@ -495,6 +528,7 @@ const changeAccent = (value: string | null) => {
 .wb-inspector__hint { margin: 0; color: var(--sc-text-secondary, #888); font-size: 12px; line-height: 1.5; }
 .wb-inspector__error { margin: -4px 0 0; color: var(--sc-color-error, #d03050); font-size: 12px; }
 .wb-inspector__actions { flex-wrap: wrap; }
+.wb-inspector__add-app { align-self: flex-start; }
 .wb-inspector__section { margin: 6px 0 0; padding-top: 8px; border-top: 1px solid var(--sc-border-mute, rgba(127, 127, 127, .2)); color: var(--sc-text-secondary, #888); font-size: 12px; font-weight: 600; }
 .wb-inspector__order { display: flex; width: 100%; margin: 0; padding: 0; flex-direction: column; gap: 2px; list-style: none; }
 .wb-inspector__order li { display: flex; align-items: center; gap: 2px; }

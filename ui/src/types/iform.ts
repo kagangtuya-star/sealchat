@@ -52,6 +52,7 @@ export interface ChannelIFormApp {
   entryUrl?: string;
   enabled: boolean;
   available: boolean;
+  readiness?: 'unavailable' | 'pending' | 'needs_config' | 'limited' | 'ready';
   capabilities: string[];
   missingCapabilities?: string[];
   backendStatus: 'none' | 'enabled' | 'config-required' | string;

@@ -40,7 +40,10 @@ func isChannelAppUploadPath(requestURI string) bool {
 func channelAppErrorResponse(c *fiber.Ctx, err error) error {
 	var invalid *service.ChannelAppInvalidError
 	var pkgErr *service.EmbedPackageError
+	var conflict *service.ChannelAppConflictError
 	switch {
+	case errors.As(err, &conflict):
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"message": conflict.Error(), "worldAppId": conflict.WorldAppID})
 	case errors.As(err, &invalid):
 		return wrapErrorStatus(c, fiber.StatusBadRequest, nil, invalid.Message)
 	case errors.As(err, &pkgErr):
@@ -266,6 +269,24 @@ func AdminChannelIFormTemplatePackage(c *fiber.Ctx) error {
 		return channelAppErrorResponse(c, err)
 	}
 	return c.JSON(fiber.Map{"appId": pkg.AppID, "version": pkg.Version, "packageHash": pkg.Hash, "publicHash": pkg.PublicHash})
+}
+
+// AdminChannelIFormTemplateCreateFromPackage creates a platform app template
+// directly from an uploaded ZIP, without a placeholder URL/HTML.
+func AdminChannelIFormTemplateCreateFromPackage(c *fiber.Ctx) error {
+	if err := requirePlatformAdmin(c); err != nil {
+		return err
+	}
+	path, err := saveChannelAppUpload(c)
+	if err != nil {
+		return channelAppErrorResponse(c, err)
+	}
+	defer os.Remove(path)
+	template, pkg, err := service.CreateChannelIFormTemplateFromPackage(c.UserContext(), getCurUser(c).ID, path)
+	if err != nil {
+		return channelAppErrorResponse(c, err)
+	}
+	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"item": template, "appId": pkg.AppID, "version": pkg.Version})
 }
 
 // AdminEmbedAssetProbe checks whether Channel App assets may be read directly

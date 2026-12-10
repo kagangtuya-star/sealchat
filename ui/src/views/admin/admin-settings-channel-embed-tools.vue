@@ -32,6 +32,7 @@ const maxEmbedCodeSizeKB = ref(128)
 const embedCodeSizeDraftKB = ref<number | null>(128)
 const modalVisible = ref(false)
 const editingId = ref('')
+const editingAppPackage = ref(false)
 const items = ref<TemplateItem[]>([])
 const backendTemplate = ref<TemplateItem | null>(null)
 const searchText = ref('')
@@ -63,7 +64,7 @@ const columns = [
 const defaultBridgeCapabilities = 'context.read,user.read,members.read,world.admins.read,characters.read,permissions.read,storage.read,storage.write,events.subscribe,events.publish,messages.send,attachments.upload'
 const form = reactive({
   name: '', description: '', url: '', embedCode: '', defaultWidth: 640, defaultHeight: 360,
-  defaultCollapsed: false, defaultFloating: false, allowPopout: true, enabled: true,
+  defaultCollapsed: false, defaultFloating: true, allowPopout: true, enabled: true,
   mediaOptions: { autoPlay: false, autoUnmute: false, autoExpand: false, allowAudio: true, allowVideo: true },
   bridgePolicy: { enabled: true, allowedOrigins: '', capabilities: defaultBridgeCapabilities },
 })
@@ -82,7 +83,8 @@ const setImageUploadCapability = (enabled: boolean) => toggleBridgeCapability('a
 
 const reset = () => {
   editingId.value = ''
-  Object.assign(form, { name: '', description: '', url: '', embedCode: '', defaultWidth: 640, defaultHeight: 360, defaultCollapsed: false, defaultFloating: false, allowPopout: true, enabled: true, mediaOptions: { autoPlay: false, autoUnmute: false, autoExpand: false, allowAudio: true, allowVideo: true }, bridgePolicy: { enabled: true, allowedOrigins: '', capabilities: defaultBridgeCapabilities } })
+  editingAppPackage.value = false
+  Object.assign(form, { name: '', description: '', url: '', embedCode: '', defaultWidth: 640, defaultHeight: 360, defaultCollapsed: false, defaultFloating: true, allowPopout: true, enabled: true, mediaOptions: { autoPlay: false, autoUnmute: false, autoExpand: false, allowAudio: true, allowVideo: true }, bridgePolicy: { enabled: true, allowedOrigins: '', capabilities: defaultBridgeCapabilities } })
 }
 
 const toStringArray = (value: unknown) => {
@@ -102,7 +104,7 @@ const buildPayload = (source: any) => {
     defaultWidth: Number.isFinite(width) && width > 0 ? width : 640,
     defaultHeight: Number.isFinite(height) && height > 0 ? height : 360,
     defaultCollapsed: !!source?.defaultCollapsed,
-    defaultFloating: !!source?.defaultFloating,
+    defaultFloating: source?.defaultFloating ?? true,
     allowPopout: source?.allowPopout !== false,
     mediaOptions: {
       autoPlay: !!source?.mediaOptions?.autoPlay,
@@ -179,6 +181,7 @@ const handleTemplateHtmlUpload = async (event: Event) => {
 const openEdit = async (item: TemplateItem) => {
   if (item.origin !== 'platform') return
   reset()
+  editingAppPackage.value = !!item.appPackage
   const id = item.ref.replace(/^platform:/, '')
   try {
     const { data } = await api.get(`api/v1/admin/channel-embed-tools/templates/${id}`)
@@ -289,11 +292,12 @@ const handleImportFile = async (event: Event) => {
   }
 }
 
-// Attaching a Channel App ZIP turns a platform template into an app template:
-// worlds import it as a world app and follow later package updates.
+// A Channel App ZIP either creates a new app template directly (no target) or
+// is attached to an existing one; worlds import it as a world app and follow
+// later package updates.
 const packageFileInputRef = ref<HTMLInputElement | null>(null)
 let packageTarget: TemplateItem | null = null
-const triggerPackageUpload = (item: TemplateItem) => {
+const triggerPackageUpload = (item: TemplateItem | null) => {
   packageTarget = item
   if (packageFileInputRef.value) {
     packageFileInputRef.value.value = ''
@@ -303,13 +307,17 @@ const triggerPackageUpload = (item: TemplateItem) => {
 const handlePackageUpload = async (event: Event) => {
   const file = (event.target as HTMLInputElement).files?.[0]
   const target = packageTarget
-  if (!file || !target) return
+  if (!file) return
   const body = new FormData()
   body.append('file', file)
   try {
-    const resp = await api.post(`api/v1/admin/channel-embed-tools/templates/${target.ref.replace(/^platform:/, '')}/package`, body, { timeout: 120000 })
+    const url = target
+      ? `api/v1/admin/channel-embed-tools/templates/${target.ref.replace(/^platform:/, '')}/package`
+      : 'api/v1/admin/channel-embed-tools/templates/package'
+    const resp = await api.post(url, body, { timeout: 120000 })
     await load()
-    message.success(`已绑定应用包 ${resp.data?.appId || ''} ${resp.data?.version || ''}`.trim())
+    const label = `${resp.data?.appId || ''} ${resp.data?.version || ''}`.trim()
+    message.success(target ? `已绑定应用包 ${label}` : `已创建平台应用 ${label}，各世界可在「添加应用」中启用`)
   } catch (error: any) {
     message.error(error?.response?.data?.message || '上传应用包失败')
   }
@@ -360,7 +368,8 @@ onMounted(load)
       <n-space>
         <n-button secondary :disabled="loading" @click="openEmbedSettings">嵌入设置</n-button>
         <n-button secondary @click="triggerImport">导入模板</n-button>
-        <n-button type="primary" @click="openCreate">创建平台模板</n-button>
+        <n-button secondary @click="openCreate">创建网页模板</n-button>
+        <n-button type="primary" @click="triggerPackageUpload(null)">上传应用包创建</n-button>
       </n-space>
     </n-space>
     <input ref="importFileInputRef" type="file" accept=".json,application/json" class="template-import-input" @change="handleImportFile">
@@ -400,10 +409,14 @@ onMounted(load)
         </n-space>
       </template>
     </n-modal>
-    <n-modal v-model:show="modalVisible" preset="card" title="平台频道嵌入模板" style="width: min(720px, 94vw);">
+    <n-modal v-model:show="modalVisible" preset="card" :title="editingAppPackage ? '平台应用' : '平台网页模板'" style="width: min(720px, 94vw);">
       <n-form label-placement="left" label-width="110">
         <n-form-item label="名称"><n-input v-model:value="form.name" /></n-form-item>
         <n-form-item label="描述"><n-input v-model:value="form.description" type="textarea" /></n-form-item>
+        <n-alert v-if="editingAppPackage" type="info" :bordered="false" class="mb-3">
+          应用代码来自应用包，权限由各世界的世界管理员审核；需要换代码请使用「更新应用包」。
+        </n-alert>
+        <template v-if="!editingAppPackage">
         <n-form-item label="URL"><n-input v-model:value="form.url" /></n-form-item>
         <n-form-item label="嵌入代码">
           <n-space vertical size="small" style="width: 100%;">
@@ -418,6 +431,7 @@ onMounted(load)
             <n-input v-model:value="form.embedCode" type="textarea" :rows="4" />
           </n-space>
         </n-form-item>
+        </template>
         <n-form-item label="宽 × 高"><n-space><n-input-number v-model:value="form.defaultWidth" :min="1" /><n-input-number v-model:value="form.defaultHeight" :min="1" /></n-space></n-form-item>
         <n-form-item label="默认状态">
           <n-space size="small" :wrap="true">
@@ -435,6 +449,7 @@ onMounted(load)
             </n-switch>
           </n-space>
         </n-form-item>
+        <template v-if="!editingAppPackage">
         <n-form-item label="媒体">
           <n-space size="small" :wrap="true">
             <n-switch v-model:value="form.mediaOptions.allowAudio">
@@ -469,6 +484,7 @@ onMounted(load)
             </n-checkbox>
           </n-space>
         </n-form-item>
+        </template>
       </n-form>
       <template #footer><n-space justify="end"><n-button @click="modalVisible = false">取消</n-button><n-button type="primary" @click="save">保存</n-button></n-space></template>
     </n-modal>

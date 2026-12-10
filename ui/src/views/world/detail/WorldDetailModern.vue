@@ -82,7 +82,7 @@ const sections = computed(() => {
       { key: 'notify', label: '通知' },
       { key: 'manage', label: '管理' },
       { key: 'ui', label: '界面与扩展' },
-      { key: 'channel-apps', label: '频道应用' },
+      { key: 'channel-apps', label: '应用库' },
       { key: 'ribbon', label: '更多跑团功能' },
     );
   }

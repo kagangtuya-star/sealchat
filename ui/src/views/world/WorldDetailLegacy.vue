@@ -171,7 +171,7 @@ const handleLeaveWorld = () => {
           <WorldPresentationSettings :key="worldId" :world-id="worldId" />
           <UICustomizationManager :scope="{ type: 'world', worldId }" :export-name="detail.world.name || worldId" />
         </n-collapse-item>
-        <n-collapse-item name="channel-apps" title="频道应用">
+        <n-collapse-item name="channel-apps" title="应用库">
           <WorldChannelApps :key="worldId" :world-id="worldId" />
         </n-collapse-item>
       </n-collapse>

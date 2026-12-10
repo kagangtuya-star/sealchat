@@ -268,11 +268,11 @@ func AdminChannelIFormTemplateCreate(c *fiber.Ctx) error {
 	if err := requirePlatformAdmin(c); err != nil {
 		return err
 	}
-	var payload channelIFormTemplateWriteRequest
+	payload := channelIFormTemplateWriteRequest{DefaultFloating: true}
 	if err := c.BodyParser(&payload); err != nil {
 		return wrapErrorStatus(c, fiber.StatusBadRequest, err, "请求体解析失败")
 	}
-	if err := validateChannelIFormTemplateWrite(&payload); err != nil {
+	if err := validateChannelIFormTemplateWrite(&payload, false); err != nil {
 		return wrapErrorStatus(c, fiber.StatusBadRequest, err, err.Error())
 	}
 	normalizedURL, err := normalizeURL(payload.Url)
@@ -321,7 +321,8 @@ func AdminChannelIFormTemplateUpdate(c *fiber.Ctx) error {
 	if err := c.BodyParser(&payload); err != nil {
 		return wrapErrorStatus(c, fiber.StatusBadRequest, err, "请求体解析失败")
 	}
-	if err := validateChannelIFormTemplateWrite(&payload); err != nil {
+	// App package templates take their code from the package, not URL/HTML.
+	if err := validateChannelIFormTemplateWrite(&payload, template.PackageHash != ""); err != nil {
 		return wrapErrorStatus(c, fiber.StatusBadRequest, err, err.Error())
 	}
 	normalizedURL, err := normalizeURL(payload.Url)
@@ -434,11 +435,11 @@ func AdminChannelIFormTemplateDelete(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"id": id})
 }
 
-func validateChannelIFormTemplateWrite(payload *channelIFormTemplateWriteRequest) error {
+func validateChannelIFormTemplateWrite(payload *channelIFormTemplateWriteRequest, hasPackage bool) error {
 	if payload == nil || strings.TrimSpace(payload.Name) == "" {
 		return errors.New("模板名称不能为空")
 	}
-	if payload.Url == "" && payload.EmbedCode == "" {
+	if !hasPackage && payload.Url == "" && payload.EmbedCode == "" {
 		return errors.New("需要提供 URL 或嵌入代码")
 	}
 	if payload.Url != "" {

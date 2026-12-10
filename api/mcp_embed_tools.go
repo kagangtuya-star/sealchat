@@ -296,7 +296,7 @@ func mcpEmbedSaveMutation(a *service.MCPActor, ch *model.ChannelModel, in mcpEmb
 		return "", false, err
 	}
 	if in.ResourceID == "" {
-		var payload channelIFormCreateRequest
+		payload := channelIFormCreateRequest{DefaultFloating: true}
 		if err := json.Unmarshal(body, &payload); err != nil {
 			return "", false, mcpFailure("invalid_argument", "请求体解析失败")
 		}

@@ -1187,7 +1187,7 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
             type="button"
             class="sc-icon-button sc-search-button"
             :class="{ 'is-active': iFormButtonActive }"
-            aria-label="频道嵌入窗"
+            aria-label="频道应用"
             :disabled="!chat.curChannel?.id"
             @click="handleIFormButtonClick"
           >
@@ -1195,7 +1195,7 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
             <n-icon :component="BrowsersOutline" size="16" />
           </button>
         </template>
-        <span>频道嵌入窗</span>
+        <span>频道应用</span>
       </n-tooltip>
 
       <n-tooltip placement="bottom" trigger="hover">

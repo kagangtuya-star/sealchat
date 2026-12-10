@@ -123,7 +123,7 @@ func ChannelIFormCreate(c *fiber.Ctx) error {
 	if !canManageIForm(user.ID, channelID) {
 		return wrapErrorStatus(c, fiber.StatusForbidden, nil, "没有权限管理 iForm 控件")
 	}
-	var payload channelIFormCreateRequest
+	payload := channelIFormCreateRequest{DefaultFloating: true}
 	if err := c.BodyParser(&payload); err != nil {
 		return wrapErrorStatus(c, fiber.StatusBadRequest, err, "请求体解析失败")
 	}
@@ -147,8 +147,12 @@ func ChannelIFormUpdate(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	if !canManageIForm(user.ID, channelID) {
-		return wrapErrorStatus(c, fiber.StatusForbidden, nil, "没有权限管理 iForm 控件")
+	canManageChannel := canManageIForm(user.ID, channelID)
+	if !canManageChannel {
+		channel, _ := model.ChannelGet(channelID)
+		if channel == nil || (!service.IsWorldAdmin(channel.WorldID, user.ID) && !pm.CanWithSystemRole(user.ID, pm.PermModAdmin)) {
+			return wrapErrorStatus(c, fiber.StatusForbidden, nil, "没有权限管理 iForm 控件")
+		}
 	}
 	formID := strings.TrimSpace(c.Params("formId"))
 	if formID == "" {
@@ -160,6 +164,11 @@ func ChannelIFormUpdate(c *fiber.Ctx) error {
 	}
 	if form == nil {
 		return wrapErrorStatus(c, fiber.StatusNotFound, nil, "控件不存在")
+	}
+	// World instances use world administration permission in updateChannelIForm;
+	// channel permission remains required for local forms and legacy references.
+	if (form.WorldAppID == "" || form.AppScope != model.ChannelAppScopeWorld) && !canManageChannel {
+		return wrapErrorStatus(c, fiber.StatusForbidden, nil, "没有权限管理 iForm 控件")
 	}
 	var payload channelIFormUpdateRequest
 	if err := c.BodyParser(&payload); err != nil {
@@ -257,6 +266,11 @@ func createChannelIForm(user *model.UserModel, channelID string, payload *channe
 // form) in sourceChannelID. It returns changed=false and the current form when
 // the payload contains no effective updates.
 func updateChannelIForm(user *model.UserModel, form *model.ChannelIFormModel, sourceChannelID string, payload *channelIFormUpdateRequest, body []byte) (*model.ChannelIFormModel, bool, error) {
+	if form.WorldAppID != "" && form.AppScope == model.ChannelAppScopeWorld {
+		if user == nil || (!service.IsWorldAdmin(form.WorldID, user.ID) && !pm.CanWithSystemRole(user.ID, pm.PermModAdmin)) {
+			return nil, false, newIFormMutationError(fiber.StatusForbidden, nil, "只有世界管理员可以修改世界应用实例设置")
+		}
+	}
 	formID := form.ID
 	if strings.TrimSpace(form.TemplateRef) != "" && (jsonFieldPresent(body, "url") || jsonFieldPresent(body, "embedCode")) {
 		return nil, false, newIFormMutationError(fiber.StatusBadRequest, nil, "模板引用控件的 URL 和嵌入代码由模板管理")
@@ -271,20 +285,19 @@ func updateChannelIForm(user *model.UserModel, form *model.ChannelIFormModel, so
 	}
 	var updates map[string]interface{}
 	var err error
-	if strings.TrimSpace(form.TemplateRef) != "" {
+	switch {
+	case strings.TrimSpace(form.WorldAppID) != "":
+		// App instance code and capabilities belong to the world app, so its
+		// empty URL/HTML must not hit the legacy validation; any resent
+		// code/capability fields are ignored.
+		updates, err = buildIFormAppInstanceUpdateMap(payload)
+	case strings.TrimSpace(form.TemplateRef) != "":
 		updates, err = buildIFormReferenceUpdateMap(payload, form, body)
-	} else {
+	default:
 		updates, err = buildIFormUpdateMap(payload, form)
 	}
 	if err != nil {
 		return nil, false, newIFormMutationError(fiber.StatusBadRequest, err, err.Error())
-	}
-	if strings.TrimSpace(form.WorldAppID) != "" {
-		// App instance code and capabilities belong to the world app; the
-		// legacy editor may still resend them, so keep only display fields.
-		for _, key := range []string{"url", "embed_code", "bridge_policy", "template_ref", "template_overrides"} {
-			delete(updates, key)
-		}
 	}
 	if len(updates) == 0 {
 		return form, false, nil
@@ -557,7 +570,7 @@ func resolveEffectiveIFormForMutation(channelID, formID string) (*model.ChannelI
 		if sourceChannelID == "" {
 			sourceChannelID = strings.TrimSpace(item.SourceChannelID)
 		}
-		if sourceChannelID == "" {
+		if sourceChannelID == "" && !(item.WorldAppID != "" && item.AppScope == model.ChannelAppScopeWorld) {
 			return nil, "", nil
 		}
 		return item.ChannelIFormModel, sourceChannelID, nil
@@ -898,6 +911,34 @@ func buildIFormUpdateMap(payload *channelIFormUpdateRequest, current *model.Chan
 	if strings.TrimSpace(finalURL) == "" && strings.TrimSpace(finalEmbed) == "" {
 		return nil, errors.New("需要保留 URL 或嵌入代码")
 	}
+	applyIFormDisplayUpdates(payload, updates)
+	if payload.BridgePolicy != nil {
+		updates["bridge_policy"] = normalizeBridgePolicy(payload.BridgePolicy)
+	}
+	return updates, nil
+}
+
+// buildIFormAppInstanceUpdateMap accepts only the display fields of a Channel
+// App instance. Instance names follow CreateChannelAppInstance's limit.
+func buildIFormAppInstanceUpdateMap(payload *channelIFormUpdateRequest) (map[string]interface{}, error) {
+	updates := map[string]interface{}{}
+	if payload.Name != nil {
+		name := strings.TrimSpace(*payload.Name)
+		if name == "" {
+			return nil, errors.New("名称不能为空")
+		}
+		if utf8.RuneCountInString(name) > 100 {
+			return nil, errors.New("名称长度不能超过100字符")
+		}
+		updates["name"] = name
+	}
+	applyIFormDisplayUpdates(payload, updates)
+	return updates, nil
+}
+
+// applyIFormDisplayUpdates copies the size/state/media fields shared by
+// standalone forms and app instances.
+func applyIFormDisplayUpdates(payload *channelIFormUpdateRequest, updates map[string]interface{}) {
 	if payload.DefaultWidth != nil {
 		updates["default_width"] = sanitizeSize(*payload.DefaultWidth, defaultEmbedWidth)
 	}
@@ -919,10 +960,6 @@ func buildIFormUpdateMap(payload *channelIFormUpdateRequest, current *model.Chan
 	if payload.MediaOptions != nil {
 		updates["media_options"] = normalizeMediaOptions(*payload.MediaOptions)
 	}
-	if payload.BridgePolicy != nil {
-		updates["bridge_policy"] = normalizeBridgePolicy(payload.BridgePolicy)
-	}
-	return updates, nil
 }
 
 func normalizeURL(raw string) (string, error) {
@@ -1209,7 +1246,7 @@ func convertIFormViewToProtocol(item *service.ChannelIFormView) *protocol.Channe
 		protoItem.App = &protocol.ChannelIFormApp{
 			WorldAppID: app.WorldAppID, InstanceID: app.InstanceID, AppID: app.AppID, Name: app.Name, Version: app.Version,
 			Scope: app.Scope, WorldID: app.WorldID, OwnerChannelID: app.OwnerChannelID, PublicHash: app.PublicHash,
-			EntryURL: app.EntryURL, Enabled: app.Enabled, Available: app.Available,
+			EntryURL: app.EntryURL, Enabled: app.Enabled, Available: app.Available, Readiness: app.Readiness,
 			Capabilities: append([]string{}, app.Capabilities...), MissingCapabilities: app.MissingCapabilities,
 			BackendStatus: app.BackendStatus, Generation: app.Generation,
 		}

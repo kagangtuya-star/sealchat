@@ -996,6 +996,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1AuthAdmin.Get("/admin/channel-embed-tools/builtin/:key", AdminChannelIFormBuiltinGet)
 	v1AuthAdmin.Get("/admin/channel-embed-tools/templates/:templateId", AdminChannelIFormTemplateGet)
 	v1AuthAdmin.Post("/admin/channel-embed-tools/templates", AdminChannelIFormTemplateCreate)
+	v1AuthAdmin.Post("/admin/channel-embed-tools/templates/package", AdminChannelIFormTemplateCreateFromPackage)
 	v1AuthAdmin.Patch("/admin/channel-embed-tools/templates/:templateId", AdminChannelIFormTemplateUpdate)
 	v1AuthAdmin.Post("/admin/channel-embed-tools/templates/:templateId/archive", AdminChannelIFormTemplateArchive)
 	v1AuthAdmin.Post("/admin/channel-embed-tools/templates/:templateId/restore", AdminChannelIFormTemplateRestore)
