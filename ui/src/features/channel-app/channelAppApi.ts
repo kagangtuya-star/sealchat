@@ -1,4 +1,4 @@
-import { api } from '@/stores/_config';
+import { api, urlBase } from '@/stores/_config';
 
 export interface ChannelAppConfigField {
   type: 'string' | 'number' | 'boolean';
@@ -38,7 +38,17 @@ export interface WorldChannelApp {
   cdnReady: boolean;
   cdnReason?: string;
   instanceCount: number;
+  /** World admins only: whether an external gateway token exists. */
+  externalTokenConfigured?: boolean;
+  tokenRevision?: number;
   canManage: boolean;
+}
+
+/** Returned once by a token reset; the plaintext is never readable again. */
+export interface ChannelAppTokenReset {
+  token: string;
+  tokenRevision: number;
+  item: WorldChannelApp;
 }
 
 export interface ChannelAppInstance {
@@ -99,6 +109,10 @@ export const channelAppApi = {
     const resp = await api.get<Blob>(`${base(worldId)}/${worldAppId}/export`, { responseType: 'blob' });
     return resp.data;
   },
+  async resetToken(worldId: string, worldAppId: string) {
+    const resp = await api.post<ChannelAppTokenReset>(`${base(worldId)}/${worldAppId}/token/reset`);
+    return resp.data;
+  },
   async listInstances(worldId: string, worldAppId: string) {
     const resp = await api.get<{ items: ChannelAppInstance[] }>(`${base(worldId)}/${worldAppId}/instances`);
     return resp.data.items || [];
@@ -111,6 +125,10 @@ export const channelAppApi = {
     await api.delete(`${base(worldId)}/${worldAppId}/instances/${instanceId}`);
   },
 };
+
+/** Base URL of an instance's external gateway; handler paths are appended. */
+export const channelAppExternalBaseURL = (worldAppId: string, instanceId: string) =>
+  `${window.location.protocol}${urlBase}/api/v1/channel-apps/${encodeURIComponent(worldAppId)}/instances/${encodeURIComponent(instanceId)}/external`;
 
 export const channelAppErrorMessage = (error: unknown, fallback: string) => {
   const data = (error as any)?.response?.data;
@@ -137,7 +155,8 @@ export const CHANNEL_APP_CAPABILITY_LABELS: Record<string, string> = {
   'backend.call': '调用应用后台',
   'secrets.read': '后台读取机密配置',
   'net.fetch': '后台访问外部 HTTP（仅 manifest 声明的来源）',
+  'platform.reverse': '向该平台模板的共享后端发送请求和世界上下文',
   'net.websocket': '后台访问外部 WebSocket（仅 manifest 声明的来源）',
-  'external.rest': '外部 REST 接入（外部网关尚未开放）',
-  'external.ws': '外部 WS 接入（外部网关尚未开放）',
+  'external.rest': '外部 REST 接入（持世界应用 token 的外部系统，无用户身份）',
+  'external.ws': '外部 WebSocket 接入（持世界应用 token 的外部系统，无用户身份）',
 };

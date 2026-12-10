@@ -4,7 +4,7 @@
       <div>
         <h3 class="world-channel-apps__title">频道应用</h3>
         <p class="world-channel-apps__desc">
-          导入多文件前端应用包（ZIP），批准能力并启用后安装为世界实例或由频道管理员安装到频道。应用运行在独立的不透明源 iframe 中；后台脚本本版本只保存、不运行。
+          导入多文件前端应用包（ZIP），批准能力并启用后安装为世界实例或由频道管理员安装到频道。应用运行在独立的不透明源 iframe 中；后台脚本在服务端运行，外部系统可凭世界应用 token 调用已注册的 REST/WebSocket 入口。
         </p>
       </div>
       <n-space size="small">
@@ -69,6 +69,27 @@
               <p v-if="app.configMissing?.length" class="world-channel-apps__warn">缺少必填配置：{{ app.configMissing.join('、') }}</p>
             </div>
 
+            <div v-if="usesExternal(app) && app.canManage" class="world-channel-apps__section">
+              <div class="world-channel-apps__label">外部接入 token</div>
+              <p class="world-channel-apps__meta">
+                {{ app.externalTokenConfigured ? `已生成（第 ${app.tokenRevision} 版）` : '未生成，外部请求全部拒绝' }}。
+                整个世界应用共用一个 token，只能调用本应用实例已注册的外部入口，不代表任何用户。服务端用 <code>Authorization: Bearer</code>，浏览器 WebSocket 在连接后首帧发送 <code>{"type":"auth","token":"…"}</code>；不要放进 URL。
+              </p>
+              <div v-if="issuedToken[app.id]" class="world-channel-apps__token">
+                <n-input :value="issuedToken[app.id]" readonly size="small" type="password" show-password-on="click" />
+                <n-button size="tiny" type="primary" @click="copyToken(app)">复制</n-button>
+                <span class="world-channel-apps__warn">只显示这一次，离开页面后无法再查看。</span>
+              </div>
+              <n-popconfirm @positive-click="resetToken(app)">
+                <template #trigger>
+                  <n-button size="tiny" class="world-channel-apps__save">
+                    {{ app.externalTokenConfigured ? '重置 token' : '生成 token' }}
+                  </n-button>
+                </template>
+                {{ app.externalTokenConfigured ? '旧 token 立即失效，已连接的外部 WebSocket 会被断开。' : '生成后只显示一次，请立即保存。' }}
+              </n-popconfirm>
+            </div>
+
             <div class="world-channel-apps__section">
               <div class="world-channel-apps__label">实例</div>
               <n-space vertical size="small">
@@ -76,6 +97,7 @@
                   <span>{{ instance.name }}</span>
                   <n-tag size="small" :bordered="false">{{ instance.scope === 'world' ? '世界实例（所有频道可见，共享存储）' : `频道实例 ${instance.ownerChannelId}` }}</n-tag>
                   <n-button size="tiny" quaternary type="error" @click="deleteInstance(app, instance)">删除</n-button>
+                  <code v-if="usesExternal(app) && app.canManage" class="world-channel-apps__url" :title="externalURL(app, instance)">{{ externalURL(app, instance) }}/…</code>
                 </div>
               </n-space>
               <n-space size="small" class="world-channel-apps__save">
@@ -113,10 +135,12 @@ import { onMounted, reactive, ref, watch } from 'vue';
 import { useMessage } from 'naive-ui';
 import { api } from '@/stores/_config';
 import type { ChannelIFormTemplateCatalogItem } from '@/types/iform';
+import { copyTextWithFallback } from '@/utils/clipboard';
 import {
   CHANNEL_APP_CAPABILITY_LABELS,
   channelAppApi,
   channelAppErrorMessage,
+  channelAppExternalBaseURL,
   type ChannelAppInstance,
   type WorldChannelApp,
   type WorldChannelAppPatch,
@@ -128,15 +152,20 @@ const apps = ref<WorldChannelApp[]>([]);
 const instances = reactive<Record<string, ChannelAppInstance[]>>({});
 const draftCaps = reactive<Record<string, string[] | undefined>>({});
 const secretDraft = reactive<Record<string, string>>({});
+// Plaintext tokens live only in this component until the page is left.
+const issuedToken = reactive<Record<string, string>>({});
 const templates = ref<ChannelIFormTemplateCatalogItem[]>([]);
 const templateModal = ref(false);
 const loading = ref(false);
 const busy = ref(false);
 const fileInput = ref<HTMLInputElement | null>(null);
 let updateTarget: WorldChannelApp | null = null;
+let loadGeneration = 0;
 
 const capabilityLabel = (cap: string) => CHANNEL_APP_CAPABILITY_LABELS[cap] || cap;
 const requestedCaps = (app: WorldChannelApp) => [...new Set([...app.requestedFrontendCapabilities, ...app.requestedBackendCapabilities])];
+const usesExternal = (app: WorldChannelApp) => app.requestedBackendCapabilities.some((cap) => cap === 'external.rest' || cap === 'external.ws');
+const externalURL = (app: WorldChannelApp, instance: ChannelAppInstance) => channelAppExternalBaseURL(app.id, instance.id);
 const configText = (app: WorldChannelApp, key: string) => {
   const value = app.config?.[key];
   return value === undefined || value === null ? '' : String(value);
@@ -149,15 +178,21 @@ const replaceApp = (item: WorldChannelApp) => {
 };
 
 const load = async () => {
-  if (!props.worldId) return;
+  const generation = ++loadGeneration;
+  const worldId = props.worldId;
+  Object.keys(issuedToken).forEach((key) => delete issuedToken[key]);
+  apps.value = [];
+  if (!worldId) return;
   loading.value = true;
   try {
-    apps.value = await channelAppApi.list(props.worldId);
+    const items = await channelAppApi.list(worldId);
+    if (generation !== loadGeneration) return;
+    apps.value = items;
     await Promise.all(apps.value.map((app) => loadInstances(app)));
   } catch (error) {
     message.error(channelAppErrorMessage(error, '加载频道应用失败'));
   } finally {
-    loading.value = false;
+    if (generation === loadGeneration) loading.value = false;
   }
   try {
     const resp = await api.get<{ items: ChannelIFormTemplateCatalogItem[] }>('api/v1/channel-embed-tools/catalog', { params: { origin: 'platform', pageSize: 100 } });
@@ -238,6 +273,20 @@ const saveSecret = async (app: WorldChannelApp, key: string) => {
 
 const clearSecret = (app: WorldChannelApp, key: string) => patchApp(app, { secrets: { [key]: null } });
 
+const resetToken = (app: WorldChannelApp) => run(async () => {
+  const generation = loadGeneration;
+  const result = await channelAppApi.resetToken(props.worldId, app.id);
+  if (generation !== loadGeneration || (apps.value.find(item => item.id === app.id)?.tokenRevision ?? 0) > result.tokenRevision) return;
+  issuedToken[app.id] = result.token;
+  replaceApp(result.item);
+  message.success('token 已生成，只显示这一次');
+}, '生成 token 失败');
+
+const copyToken = async (app: WorldChannelApp) => {
+  if (await copyTextWithFallback(issuedToken[app.id] || '')) message.success('已复制');
+  else message.error('复制失败，请手动选择');
+};
+
 const createWorldInstance = (app: WorldChannelApp) => run(async () => {
   await channelAppApi.createInstance(props.worldId, app.id, { scope: 'world' });
   await loadInstances(app);
@@ -264,6 +313,7 @@ const exportApp = (app: WorldChannelApp) => run(async () => {
 const removeApp = (app: WorldChannelApp) => run(async () => {
   await channelAppApi.remove(props.worldId, app.id);
   apps.value = apps.value.filter((item) => item.id !== app.id);
+  delete issuedToken[app.id];
   message.success('已卸载');
 }, '卸载失败');
 
@@ -337,6 +387,22 @@ watch(() => props.worldId, load);
   min-width: 120px;
   font-family: monospace;
   font-size: 12px;
+}
+.world-channel-apps__token {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.world-channel-apps__token :deep(.n-input) {
+  flex: 1 1 220px;
+  max-width: 420px;
+}
+.world-channel-apps__url {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+  opacity: 0.75;
 }
 .world-channel-apps__config :deep(.n-input) {
   flex: 1 1 180px;

@@ -5,6 +5,7 @@ import { NButton, NSpace, useMessage, useDialog } from 'naive-ui'
 import { api } from '@/stores/_config'
 import { triggerBlobDownload } from '@/utils/download'
 import { readHtmlFile } from '@/utils/htmlFile'
+import TemplateBackendDialog from './TemplateBackendDialog.vue'
 
 interface TemplateItem {
   ref: string
@@ -32,6 +33,7 @@ const embedCodeSizeDraftKB = ref<number | null>(128)
 const modalVisible = ref(false)
 const editingId = ref('')
 const items = ref<TemplateItem[]>([])
+const backendTemplate = ref<TemplateItem | null>(null)
 const searchText = ref('')
 const importFileInputRef = ref<HTMLInputElement | null>(null)
 const templateHtmlFileInputRef = ref<HTMLInputElement | null>(null)
@@ -53,6 +55,7 @@ const columns = [
       h(NButton, { size: 'small', tertiary: true, onClick: () => exportTemplate(row) }, { default: () => '导出' }),
       h(NButton, { size: 'small', tertiary: true, onClick: () => openEdit(row) }, { default: () => '编辑' }),
       h(NButton, { size: 'small', tertiary: true, onClick: () => triggerPackageUpload(row) }, { default: () => row.appPackage ? '更新应用包' : '上传应用包' }),
+      row.appPackage && h(NButton, { size: 'small', tertiary: true, onClick: () => { backendTemplate.value = row } }, { default: () => '共享后端' }),
       h(NButton, { size: 'small', tertiary: true, onClick: () => setArchived(row, !row.archived) }, { default: () => row.archived ? '恢复' : '归档' }),
       h(NButton, { size: 'small', tertiary: true, type: 'error', onClick: () => deleteTemplate(row) }, { default: () => '删除' }),
     ] }) },
@@ -351,6 +354,7 @@ onMounted(load)
 
 <template>
   <div class="admin-channel-embed-tools">
+    <TemplateBackendDialog v-if="backendTemplate" :key="backendTemplate.ref" :template-id="backendTemplate.ref.slice(9)" :active="!!backendTemplate.enabled && !backendTemplate.archived" @close="backendTemplate = null" />
     <n-space justify="space-between" align="center" class="mb-3">
       <n-input v-model:value="searchText" clearable placeholder="搜索模板名称或描述" style="width: 280px" />
       <n-space>
