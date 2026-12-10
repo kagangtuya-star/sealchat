@@ -14,7 +14,7 @@
   ],
   "backendCapabilities": [
     "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send",
-    "secrets.read", "net.fetch", "net.websocket", "external.rest", "external.ws"
+    "secrets.read", "net.fetch", "net.websocket", "external.rest", "external.ws", "platform.reverse"
   ],
   "threeVersion": "0.185.1",
   "manifests": {

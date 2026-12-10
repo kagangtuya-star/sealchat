@@ -12,7 +12,9 @@
     "test:browser": "node scripts/run-tests.mjs --browser",
     "dev": "node scripts/channel-app.mjs dev templates/basic",
     "build": "node scripts/channel-app.mjs build templates/basic",
-    "pack": "node scripts/channel-app.mjs pack templates/basic"
+    "pack": "node scripts/channel-app.mjs pack templates/basic",
+    "test:parity": "node scripts/run-tests.mjs --only backend-parity",
+    "verify:starter": "node scripts/verify-starter.mjs"
   },
   "engines": { "node": ">=20.11" }
 }

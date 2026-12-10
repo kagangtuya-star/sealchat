@@ -68,10 +68,24 @@ JSON 也可以直接包含数值项而不套 `channelApp`。这些是开发/校�
 
 生产宿主会在 WebSocket 重连或 Worker 前台会话到期后自动取得新会话，控件列表刷新且桥接配置未变时保留 iframe 桥接。只有服务端明确返回顶层 `retryable: true` 的 `SESSION_EXPIRED`（调用尚未进入 Worker）时，宿主才自动重建会话并重试一次；断线、超时和 Worker 执行错误不会自动重放，以免重复推进回合或发送消息。
 
+## 外部系统接入
+
+后台可用 `sealchat.external.rest(method, path, handler)` 和 `sealchat.external.ws(path, { onOpen, onMessage, onClose })` 注册外部入口，世界批准 `external.rest` / `external.ws` 后生效。世界管理员在“频道应用”里生成 token：每个世界应用只有一个，明文只显示一次，服务器只保存哈希；重置后旧 token、已连接的 WebSocket 和尚未开始的请求立即失效。
+
+入口为 `/api/v1/channel-apps/<worldAppId>/instances/<instanceId>/external/<path>`。服务端客户端用 `Authorization: Bearer <token>`（REST 与 WebSocket 握手均可）；浏览器 WebSocket 连接后 5 秒内发送首帧 `{"type":"auth","token":"…"}`。token 不进 URL。外部执行没有用户：`ctx.executionUser` 为 `null`，`messages.send` 等用户动作一律返回 `USER_CONTEXT_REQUIRED`。完整示例、请求/响应格式、限额和关闭码见 [examples/external-sync](examples/external-sync/README.md)。
+
+本地 Dev Host 不模拟外部网关，外部处理器用 `test:parity`（Node/Goja 同一用例）或真实 SealChat 验证。
+
+**平台共享后端反向连接**与上述世界 token 入站网关不同。Dev Host 支持真实的本地后端进程连入，前提是设置独立测试变量 `SEALCHAT_DEV_BACKEND_TOKEN`（至少 32 字节），并将场景应用标记为 `templateRef: "platform:dev"`。默认不开此入口。见[开发一个双世界共享的小应用：完整测试命令](examples/reverse-backend/README.md)。开发工具不模拟平台管理员登录、持久化 token 或出站 HTTPS 签名；正式连接模式和轮换由 Go 网关测试覆盖。
+
 ## 测试与 SDK
+
+运行 `node tools/channel-app/scripts/test-go.mjs api -count=1 -v`（或将 `api` 换为 `service`），可用 Go 当前平台的生产源文件编译专项测试。这个入口不编译无关测试，不能替代标准 `go test ./...`。外部客户端验收需要 Node、Python 和 Chrome 全部可用；CDN 浏览器测试需要字体和三个独立的临时 Chrome 配置目录。Starter 的真实导入由 `verify:starter` 提供 ZIP 后单独执行。
 
 | 命令（仓库根目录） | 用途 |
 | --- | --- |
 | `npm --prefix tools/channel-app test` | 检查 SDK 产物是否与源码一致，并运行协议、多人同步和打包测试。 |
 | `npm --prefix tools/channel-app run test:browser` | 用真实 Chrome/Chromium 测试三个 iframe、权限、重连和资源加载。可用 `CHROME_PATH` 指定浏览器；浏览器缺失时会跳过，不算通过。 |
+| `npm --prefix tools/channel-app run test:parity` | 只运行 Node adapter 与 Goja 的后台合同对比（含 external-sync 示例）；缺少 Go 时 Goja 一半标记为跳过。 |
+| `npm --prefix tools/channel-app run verify:starter` | 把 `templates/basic` 和 `examples/external-sync` 复制到干净临时目录，执行 dev、validate、build、Goja 校验、pack，检查 ZIP 不含 `node_modules`/`.env`/开发 fixture，再通过 `go test` 导入真实世界应用（Local 与隔离 fake S3）。`--skip-go` 时导入步骤记为未验证；`CHANNEL_APP_GO_TEST_FLAGS` 可给该 `go test` 追加参数。 |
 | `npm --prefix tools/channel-app run build:sdk` | 修改 `packages/sdk/src/` 后，重新生成供 SealChat 使用的 IIFE 和 ESM 两份 SDK；仅开发应用时无需运行。 |
