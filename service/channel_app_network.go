@@ -263,11 +263,15 @@ type channelAppFetchArgs struct {
 }
 
 func channelAppFetch(ctx context.Context, origins []string, raw json.RawMessage) (json.RawMessage, error) {
-	limits := ChannelAppRuntimeLimits()
 	var args channelAppFetchArgs
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return nil, channelapp.NewError(channelapp.CodeInvalidParams, "invalid fetch arguments")
 	}
+	return channelAppFetchRequest(ctx, origins, args, true)
+}
+
+func channelAppFetchRequest(ctx context.Context, origins []string, args channelAppFetchArgs, followRedirects bool) (json.RawMessage, error) {
+	limits := ChannelAppRuntimeLimits()
 	target, err := url.Parse(strings.TrimSpace(args.URL))
 	if err != nil || (target.Scheme != "http" && target.Scheme != "https") {
 		return nil, channelapp.NewError(channelapp.CodeInvalidParams, "url must be http(s)")
@@ -325,6 +329,9 @@ func channelAppFetch(ctx context.Context, origins []string, raw json.RawMessage)
 	request.Header.Set("User-Agent", "SealChat-ChannelApp/1")
 	redirects := 0
 	client := &http.Client{Transport: channelAppHTTPTransport, CheckRedirect: func(next *http.Request, _ []*http.Request) error {
+		if !followRedirects {
+			return http.ErrUseLastResponse
+		}
 		redirects++
 		if redirects > channelAppFetchRedirectMax {
 			return channelapp.NewError(channelapp.CodePermissionDenied, "too many redirects")

@@ -18,11 +18,12 @@ import (
 )
 
 var (
-	ErrChannelAppNotFound   = errors.New("频道应用不存在")
-	ErrChannelAppPermission = errors.New("没有权限管理频道应用")
-	ErrChannelAppConflict   = errors.New("世界中已存在同 id 的应用；替换来源请对该应用执行更新")
-	ErrChannelAppInvalid    = errors.New("频道应用参数无效")
-	ErrChannelAppDisabled   = errors.New("世界应用尚未启用")
+	ErrChannelAppNotFound     = errors.New("频道应用不存在")
+	ErrChannelAppPermission   = errors.New("没有权限管理频道应用")
+	ErrChannelAppConflict     = errors.New("世界中已存在同 id 的应用；替换来源请对该应用执行更新")
+	ErrChannelAppInvalid      = errors.New("频道应用参数无效")
+	ErrChannelAppDisabled     = errors.New("世界应用尚未启用")
+	ErrChannelAppTokenChanged = errors.New("token 已再次重置，本次生成的 token 已失效")
 )
 
 // Backend status of an app: no backend, runnable, or waiting for required
@@ -327,6 +328,8 @@ type WorldChannelAppDTO struct {
 	CDNReady                      bool                             `json:"cdnReady"`
 	CDNReason                     string                           `json:"cdnReason,omitempty"`
 	InstanceCount                 int64                            `json:"instanceCount"`
+	ExternalTokenConfigured       bool                             `json:"externalTokenConfigured,omitempty"`
+	TokenRevision                 int64                            `json:"tokenRevision,omitempty"`
 	CanManage                     bool                             `json:"canManage"`
 	CreatedAt                     int64                            `json:"createdAt"`
 	UpdatedAt                     int64                            `json:"updatedAt"`
@@ -375,6 +378,7 @@ func buildWorldChannelAppDTO(app *model.WorldChannelAppModel, canManage bool) *W
 	if !canManage {
 		return dto
 	}
+	dto.ExternalTokenConfigured, dto.TokenRevision = app.TokenHash != "", app.TokenRevision
 	dto.ConfigSchema = manifest.ConfigSchema
 	config := map[string]any{}
 	if app.ConfigJSON != "" {
@@ -736,6 +740,70 @@ func DeleteWorldChannelApp(actorID, worldID, worldAppID string) ([]string, error
 		StopChannelAppWorldApp(worldAppID)
 	}
 	return affected, err
+}
+
+// ChannelAppExternalTokenPrefix marks world-app gateway tokens.
+const ChannelAppExternalTokenPrefix = "scapp_"
+
+// ChannelAppTokenReset carries the only copy of a new gateway token.
+type ChannelAppTokenReset struct {
+	Token         string              `json:"token"`
+	TokenRevision int64               `json:"tokenRevision"`
+	Item          *WorldChannelAppDTO `json:"item"`
+}
+
+// ResetWorldChannelAppToken issues the single external gateway token of a
+// world app, replacing any previous one. Only its SHA-256 and revision are
+// stored; requests, sockets and executions of older revisions stop at once.
+// Effects they already committed stay committed.
+func ResetWorldChannelAppToken(actorID, worldID, worldAppID string) (*ChannelAppTokenReset, error) {
+	if err := requireActiveWorld(worldID); err != nil {
+		return nil, err
+	}
+	if !canManageWorldChannelApps(actorID, worldID) {
+		return nil, ErrChannelAppPermission
+	}
+	secret, err := randomPersonalKey(32)
+	if err != nil {
+		return nil, err
+	}
+	token := ChannelAppExternalTokenPrefix + secret
+	var revision int64
+	err = model.GetDB().Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&model.WorldChannelAppModel{}).Where("world_id = ? AND id = ?", worldID, worldAppID).Updates(map[string]any{
+			"token_hash": personalKeyHash(token), "token_revision": gorm.Expr("token_revision + 1"), "updated_by": actorID, "updated_at": time.Now(),
+		})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return ErrChannelAppNotFound
+		}
+		var revisions []int64
+		if err := tx.Model(&model.WorldChannelAppModel{}).Where("id = ?", worldAppID).Pluck("token_revision", &revisions).Error; err != nil {
+			return err
+		}
+		if len(revisions) != 1 {
+			return ErrChannelAppNotFound
+		}
+		revision = revisions[0]
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	revokeChannelAppExternalToken(worldAppID, revision)
+	app, err := model.WorldChannelAppGet(worldID, worldAppID)
+	if err != nil {
+		return nil, err
+	}
+	if app == nil {
+		return nil, ErrChannelAppNotFound
+	}
+	if app.TokenRevision != revision {
+		return nil, ErrChannelAppTokenChanged
+	}
+	return &ChannelAppTokenReset{Token: token, TokenRevision: revision, Item: buildWorldChannelAppDTO(app, true)}, nil
 }
 
 // ChannelAppInstanceRequest describes a new instance. Display fields only;

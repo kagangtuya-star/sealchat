@@ -23,6 +23,7 @@ func bindChannelAppRoutes(v1Auth fiber.Router) {
 	apps.Delete("/:worldAppId", WorldChannelAppDelete)
 	apps.Post("/:worldAppId/update", WorldChannelAppUpdateSource)
 	apps.Get("/:worldAppId/export", WorldChannelAppExport)
+	apps.Post("/:worldAppId/token/reset", WorldChannelAppTokenReset)
 	apps.Get("/:worldAppId/instances", WorldChannelAppInstanceList)
 	apps.Post("/:worldAppId/instances", WorldChannelAppInstanceCreate)
 	apps.Delete("/:worldAppId/instances/:instanceId", WorldChannelAppInstanceDelete)
@@ -48,7 +49,7 @@ func channelAppErrorResponse(c *fiber.Ctx, err error) error {
 		return wrapErrorStatus(c, fiber.StatusForbidden, nil, err.Error())
 	case errors.Is(err, service.ErrChannelAppNotFound):
 		return wrapErrorStatus(c, fiber.StatusNotFound, nil, err.Error())
-	case errors.Is(err, service.ErrChannelAppConflict):
+	case errors.Is(err, service.ErrChannelAppConflict), errors.Is(err, service.ErrChannelAppTokenChanged):
 		return wrapErrorStatus(c, fiber.StatusConflict, nil, err.Error())
 	case errors.Is(err, service.ErrChannelAppDisabled):
 		return wrapErrorStatus(c, fiber.StatusConflict, nil, err.Error())
@@ -197,6 +198,17 @@ func WorldChannelAppExport(c *fiber.Ctx) error {
 	c.Set(fiber.HeaderContentDisposition, `attachment; filename="`+filename+`"`)
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	return c.Send(data)
+}
+
+// WorldChannelAppTokenReset issues the world app's external gateway token.
+// The plaintext appears only in this response.
+func WorldChannelAppTokenReset(c *fiber.Ctx) error {
+	result, err := service.ResetWorldChannelAppToken(getCurUser(c).ID, c.Params("worldId"), c.Params("worldAppId"))
+	if err != nil {
+		return channelAppErrorResponse(c, err)
+	}
+	c.Set(fiber.HeaderCacheControl, "no-store")
+	return c.JSON(result)
 }
 
 func WorldChannelAppInstanceList(c *fiber.Ctx) error {

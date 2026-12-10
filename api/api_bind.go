@@ -466,6 +466,9 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 		if strings.Contains(requestURI, "/api/v1/worlds/") && strings.Contains(requestURI, "/theater/packages/import") {
 			return fasthttp.RequestConfig{MaxRequestBodySize: service.TheaterPackageRequestBodyLimit()}
 		}
+		if isChannelAppExternalPath(requestURI) {
+			return fasthttp.RequestConfig{MaxRequestBodySize: service.ChannelAppExternalMaxBytes}
+		}
 		if isChannelAppUploadPath(requestURI) && int(channelAppUploadRequestLimit) > bodyLimit {
 			return fasthttp.RequestConfig{MaxRequestBodySize: int(channelAppUploadRequestLimit)}
 		}
@@ -563,6 +566,9 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	// Channel App public frontend trees, managed documents, pinned libraries
 	// and SDK are read by opaque-origin iframes without cookies.
 	bindEmbedAssetPublicRoutes(v1, uiStatic)
+	// Channel App external gateway: the world app token is the only
+	// credential, so these routes must stay ahead of SignCheckMiddleware.
+	bindChannelAppExternalRoutes(v1)
 
 	bindLogProjectRoutes(v1)
 	v1Auth := v1.Group("")
@@ -996,6 +1002,8 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1AuthAdmin.Get("/admin/channel-embed-tools/templates/:templateId/usage", AdminChannelIFormTemplateUsage)
 	v1AuthAdmin.Delete("/admin/channel-embed-tools/templates/:templateId", AdminChannelIFormTemplateDelete)
 	v1AuthAdmin.Post("/admin/channel-embed-tools/templates/:templateId/package", AdminChannelIFormTemplatePackage)
+	v1AuthAdmin.Get("/admin/channel-embed-tools/templates/:templateId/backend", adminTemplateBackend)
+	v1AuthAdmin.Post("/admin/channel-embed-tools/templates/:templateId/backend", adminTemplateBackend)
 	v1AuthAdmin.Get("/admin/character-card-templates", AdminCharacterCardTemplateList)
 	v1AuthAdmin.Get("/admin/character-card-templates/:id", AdminCharacterCardTemplateGet)
 	v1AuthAdmin.Post("/admin/character-card-templates", AdminCharacterCardTemplateCreate)

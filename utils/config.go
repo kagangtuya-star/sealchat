@@ -305,6 +305,8 @@ type ProxyConfig struct {
 // ChannelAppConfig 频道应用后端运行时的部署配置。NetworkAllow 是应用出站网络的
 // 精确私网例外（host:port 或 CIDR:port）；应用仍只能访问自己声明且获准的 origin。
 type ChannelAppConfig struct {
+	PlatformBackends []ChannelAppPlatformBackend `json:"-" yaml:"platformBackends"`
+
 	MaxActiveRuntimes   int      `json:"-" yaml:"maxActiveRuntimes"`
 	MaxRuntimesPerWorld int      `json:"-" yaml:"maxRuntimesPerWorld"`
 	NetworkAllow        []string `json:"-" yaml:"networkAllow"`
@@ -321,6 +323,12 @@ type ChannelAppConfig struct {
 	MaxPayloadBytes     int      `json:"-" yaml:"maxPayloadBytes"`
 	MaxCallStackSize    int      `json:"-" yaml:"maxCallStackSize"`
 	MaxLogBytes         int      `json:"-" yaml:"maxLogBytes"`
+}
+
+type ChannelAppPlatformBackend struct {
+	TemplateRef string `json:"-" yaml:"templateRef"`
+	Endpoint    string `json:"-" yaml:"endpoint"`
+	KeyEnv      string `json:"-" yaml:"keyEnv"`
 }
 
 // LoginBackgroundConfig 登录页背景配置

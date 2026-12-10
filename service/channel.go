@@ -710,14 +710,25 @@ func ChannelArchive(channelIDs []string, userID string, includeChildren bool) er
 		return errors.New("没有可归档的频道")
 	}
 
-	return model.GetDB().Transaction(func(tx *gorm.DB) error {
+	err := model.GetDB().Transaction(func(tx *gorm.DB) error {
+		var foreignCount int64
+		if err := tx.Model(&model.ChannelModel{}).Where("id IN ? AND (world_id <> ? OR world_id IS NULL)", targetIDs, worldID).Count(&foreignCount).Error; err != nil {
+			return err
+		}
+		if foreignCount != 0 {
+			return errors.New("仅支持归档同一世界的频道")
+		}
 		if err := tx.Model(&model.ChannelModel{}).
-			Where("id IN ? AND status = ?", targetIDs, model.ChannelStatusActive).
+			Where("id IN ? AND world_id = ? AND status = ?", targetIDs, worldID, model.ChannelStatusActive).
 			Update("status", model.ChannelStatusArchived).Error; err != nil {
 			return err
 		}
 		return setTheaterRoomsStatus(tx, targetIDs, "archived")
 	})
+	if err == nil {
+		RevokeChannelAppExternalChannels(targetIDs)
+	}
+	return err
 }
 
 // ChannelUnarchive 恢复归档频道，世界管理员/拥有者可操作
@@ -868,6 +879,7 @@ func ChannelPermanentDelete(channelIDs []string, userID string) error {
 		for _, instanceID := range appInstanceIDs {
 			StopChannelAppInstance(instanceID)
 		}
+		RevokeChannelAppExternalChannels(targetIDs)
 	}
 	return err
 }

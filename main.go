@@ -381,6 +381,7 @@ func main() {
 		MaxActiveRuntimes:   config.ChannelApp.MaxActiveRuntimes,
 		MaxRuntimesPerWorld: config.ChannelApp.MaxRuntimesPerWorld,
 		NetworkAllow:        config.ChannelApp.NetworkAllow,
+		PlatformBackends:    config.ChannelApp.PlatformBackends,
 		Limits:              config.ChannelApp.RuntimeLimits(),
 	}); err != nil {
 		log.Printf("频道应用后端运行时启动失败: %v", err)

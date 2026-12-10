@@ -53,7 +53,7 @@ var (
 // Capabilities a manifest may request. Frontend ones map onto the existing
 // Channel Extension Context; backend ones are stored for round two only.
 var ChannelAppFrontendCapabilities = append(append([]string(nil), ChannelExtensionCapabilities...), "backend.call")
-var ChannelAppBackendCapabilities = []string{"storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send", "secrets.read", "net.fetch", "net.websocket", "external.rest", "external.ws"}
+var ChannelAppBackendCapabilities = []string{"storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send", "secrets.read", "net.fetch", "net.websocket", "external.rest", "external.ws", "platform.reverse"}
 
 type EmbedPackageError struct{ Message string }
 

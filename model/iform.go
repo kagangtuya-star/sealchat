@@ -95,7 +95,8 @@ type ChannelIFormTemplateModel struct {
 	CreatedBy        string                   `json:"createdBy"`
 	UpdatedBy        string                   `json:"updatedBy"`
 	// PackageHash marks a channel app template; URL/EmbedCode templates keep it empty.
-	PackageHash string `json:"packageHash,omitempty" gorm:"size:64;index"`
+	PackageHash        string `json:"packageHash,omitempty" gorm:"size:64;index"`
+	ReverseBackendHash string `json:"-" gorm:"size:64"`
 }
 
 func (*ChannelIFormTemplateModel) TableName() string { return "channel_iform_templates" }

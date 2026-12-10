@@ -262,3 +262,9 @@ channelApp:
   # 明确开放给应用的内网服务，必须精确到端口：host:port 或 CIDR:port。
   # 应用仍只能访问自己 manifest network.origins 声明且获世界批准的目标。
   networkAllow: []              # 例如 ["127.0.0.1:11434", "10.0.5.0/24:8080"]
+  # 每个平台模板可绑定一个共享 HTTPS 接收端，跨世界复用；密钥只从服务进程环境读取。
+  platformBackends: []
+  # platformBackends:
+  #   - templateRef: "platform:模板记录ID"
+  #     endpoint: "https://apps.example.org/sealchat/events"
+  #     keyEnv: "SEALCHAT_EVENTS_SIGNING_KEY"

@@ -339,8 +339,11 @@ func AdminChannelIFormTemplateUpdate(c *fiber.Ctx) error {
 	}
 	template.UpdatedBy = user.ID
 	template.Normalize()
-	if err := model.GetDB().Save(&template).Error; err != nil {
+	if err := model.GetDB().Omit("ReverseBackendHash").Save(&template).Error; err != nil {
 		return wrapErrorStatus(c, fiber.StatusInternalServerError, err, "更新频道嵌入模板失败")
+	}
+	if !template.Enabled {
+		service.DisconnectTemplateBackend(id)
 	}
 	return c.JSON(fiber.Map{"item": template})
 }
@@ -367,8 +370,11 @@ func setChannelIFormTemplateArchived(c *fiber.Ctx, archived bool) error {
 	}
 	template.Archived = archived
 	template.UpdatedBy = getCurUser(c).ID
-	if err := model.GetDB().Save(&template).Error; err != nil {
+	if err := model.GetDB().Omit("ReverseBackendHash").Save(&template).Error; err != nil {
 		return wrapErrorStatus(c, fiber.StatusInternalServerError, err, "更新模板状态失败")
+	}
+	if archived {
+		service.DisconnectTemplateBackend(id)
 	}
 	return c.JSON(fiber.Map{"item": template})
 }
@@ -424,6 +430,7 @@ func AdminChannelIFormTemplateDelete(c *fiber.Ctx) error {
 	if result.RowsAffected == 0 {
 		return wrapErrorStatus(c, fiber.StatusNotFound, gorm.ErrRecordNotFound, "模板不存在")
 	}
+	service.DisconnectTemplateBackend(id)
 	return c.JSON(fiber.Map{"id": id})
 }
 

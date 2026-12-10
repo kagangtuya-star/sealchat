@@ -230,7 +230,11 @@ func (r *Runtime) backgroundChannel() string {
 }
 
 func (r *Runtime) newExecution(kind ExecutionKind, source, userID, channelID, lease string, deadline time.Time) *Execution {
-	deadlineCtx, cancelDeadline := context.WithDeadline(r.baseCtx, deadline)
+	return r.executionWithParent(r.baseCtx, kind, source, userID, channelID, lease, deadline)
+}
+
+func (r *Runtime) executionWithParent(parent context.Context, kind ExecutionKind, source, userID, channelID, lease string, deadline time.Time) *Execution {
+	deadlineCtx, cancelDeadline := context.WithDeadline(parent, deadline)
 	ctx, cancelCause := context.WithCancelCause(deadlineCtx)
 	exec := &Execution{
 		info: ExecutionInfo{ID: newExecutionID(), Kind: kind, Source: source, UserID: userID, ChannelID: channelID, Lease: lease, Deadline: deadline},
@@ -454,7 +458,18 @@ func (r *Runtime) startInvocation(job *invocationJob) {
 	if inv.Kind != ExecutionForeground && channelID == "" {
 		channelID = r.backgroundChannel()
 	}
-	exec := r.newExecution(inv.Kind, source, inv.UserID, channelID, inv.Lease, job.deadline)
+	parent := r.baseCtx
+	if inv.Kind == ExecutionExternal {
+		parent = job.ctx
+	}
+	exec := r.executionWithParent(parent, inv.Kind, source, inv.UserID, channelID, inv.Lease, job.deadline)
+	var onSettle func(*Error)
+	if inv.Kind == ExecutionExternal {
+		// External credentials can be revoked mid-execution (token reset):
+		// end the execution at once so its later Host calls are rejected.
+		stop := context.AfterFunc(r.baseCtx, func() { exec.end(context.Cause(r.baseCtx)) })
+		onSettle = func(*Error) { stop() }
+	}
 	if inv.Target.Type == TargetExternalWS {
 		extra = map[string]goja.Value{}
 	}
@@ -468,7 +483,7 @@ func (r *Runtime) startInvocation(job *invocationJob) {
 			extra["connection"] = r.externalConnection(value)
 		}
 		return []goja.Value{r.makeContext(exec, extra), value}, nil
-	}, respond, job.ctx, nil)
+	}, respond, job.ctx, onSettle)
 }
 
 // eventDispatcher runs every handler of a topic within one execution and

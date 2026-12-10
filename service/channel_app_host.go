@@ -338,9 +338,36 @@ func (h *channelAppHost) Call(ctx context.Context, exec *channelapp.Execution, o
 		}
 		return port.SendMessage(ctx, message)
 	case channelapp.OpNetFetch:
+		if text("url") == "sealchat:platform-backend" {
+			id, platform := strings.CutPrefix(resolved.WorldApp.TemplateRef, "platform:")
+			if !platform {
+				return nil, channelapp.NewError(channelapp.CodePermissionDenied, "platform template required")
+			}
+			template, err := templateBackendRecord(id)
+			if err != nil || !template.Enabled || template.Archived {
+				return nil, channelapp.NewError(channelapp.CodeContextChanged, "platform template unavailable")
+			}
+			if template.ReverseBackendHash != "" {
+				if !stringSetContains(capabilities, "platform.reverse") {
+					return nil, channelapp.NewError(channelapp.CodeCapabilityDenied, "platform.reverse is not approved")
+				}
+				return callReverseBackend(ctx, template, resolved, info.ChannelID, args)
+			}
+			m := channelAppRuntimes
+			m.mu.Lock()
+			backend, ok := m.backends[resolved.WorldApp.TemplateRef]
+			m.mu.Unlock()
+			if !ok {
+				return nil, channelapp.NewError(channelapp.CodePermissionDenied, "no platform backend bound to this template")
+			}
+			return backend.call(ctx, resolved, info.ChannelID, args)
+		}
 		return channelAppFetch(ctx, channelAppNetworkOrigins(resolved), args)
 	case channelapp.OpExternalWSSend, channelapp.OpExternalWSClose:
-		return nil, channelapp.NewError(channelapp.CodeNotSupported, "external websocket connections are not available yet")
+		if !stringSetContains(capabilities, channelapp.TargetExternalWS) {
+			return nil, channelapp.NewError(channelapp.CodeCapabilityDenied, "external.ws is not approved for this app")
+		}
+		return channelAppExternalSocketOp(h.instanceID, op, input)
 	}
 	return nil, channelapp.NewError(channelapp.CodeNotSupported, "%s is not supported by the backend host", op)
 }
