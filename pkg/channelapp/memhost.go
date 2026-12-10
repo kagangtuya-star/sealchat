@@ -24,6 +24,7 @@ type MemoryHost struct {
 	Capabilities map[string]bool
 	Messages     []MemoryMessage
 	Events       []MemoryEvent
+	Frames       []MemoryFrame
 	Logs         []string
 	Calls        int
 }
@@ -48,6 +49,17 @@ type MemoryEvent struct {
 	Topic   string          `json:"topic"`
 	Payload json.RawMessage `json:"payload"`
 }
+
+// MemoryFrame records external.ws.send / external.ws.close on a gateway
+// connection; Close is set for a close.
+type MemoryFrame struct {
+	ConnectionID string `json:"connectionId"`
+	Data         string `json:"data,omitempty"`
+	Close        int    `json:"close,omitempty"`
+}
+
+// MemoryExternalFrameBytes mirrors the gateway frame limit.
+const MemoryExternalFrameBytes = 64 * 1024
 
 func NewMemoryHost() *MemoryHost {
 	return &MemoryHost{docs: map[string]*memoryDocument{}, revoked: map[string]bool{}, Config: map[string]any{}, Secrets: map[string]string{}}
@@ -78,7 +90,7 @@ var memoryOpCapability = map[string]string{
 	OpStorageGet: "storage.read", OpStorageList: "storage.read", OpStorageSnapshot: "storage.read",
 	OpStorageSet: "storage.write", OpStorageDelete: "storage.write",
 	OpEventsPublish: "events.publish", OpSecretsGet: "secrets.read", OpMessagesSend: "messages.send",
-	OpNetFetch: "net.fetch",
+	OpNetFetch: "net.fetch", OpExternalWSSend: TargetExternalWS, OpExternalWSClose: TargetExternalWS,
 }
 
 func (h *MemoryHost) Call(ctx context.Context, exec *Execution, op string, args json.RawMessage) (json.RawMessage, error) {
@@ -230,6 +242,29 @@ func (h *MemoryHost) Call(ctx context.Context, exec *Execution, op string, args 
 		}
 		h.Messages = append(h.Messages, record)
 		return json.Marshal(map[string]any{"userId": record.UserID, "channelId": record.ChannelID, "text": record.Text})
+	case OpExternalWSSend, OpExternalWSClose:
+		connectionID := text("connectionId")
+		if connectionID == "" {
+			return nil, NewError(CodeNotFound, "external connection is closed")
+		}
+		frame := MemoryFrame{ConnectionID: connectionID}
+		if op == OpExternalWSClose {
+			frame.Close = 1000
+			if raw := input["code"]; len(raw) > 0 && string(raw) != "null" {
+				if err := json.Unmarshal(raw, &frame.Close); err != nil || (frame.Close != 1000 && (frame.Close < 4000 || frame.Close > 4999)) {
+					return nil, NewError(CodeInvalidParams, "close code must be 1000 or 4000-4999")
+				}
+			}
+		} else {
+			if err := json.Unmarshal(input["data"], &frame.Data); err != nil {
+				return nil, NewError(CodeInvalidParams, "send data must be a string")
+			}
+			if len(frame.Data) > MemoryExternalFrameBytes {
+				return nil, NewError(CodePayloadTooLarge, "frame exceeds %d bytes", MemoryExternalFrameBytes)
+			}
+		}
+		h.Frames = append(h.Frames, frame)
+		return json.RawMessage("null"), nil
 	}
 	return nil, NewError(CodeNotSupported, "%s is not available in the memory host", op)
 }

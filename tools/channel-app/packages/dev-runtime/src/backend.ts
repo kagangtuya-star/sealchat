@@ -1025,7 +1025,13 @@ const MEMORY_OP_CAPABILITY: Record<string, string> = {
   'storage.get': 'storage.read', 'storage.list': 'storage.read', 'storage.snapshot': 'storage.read',
   'storage.set': 'storage.write', 'storage.delete': 'storage.write',
   'events.publish': 'events.publish', 'secrets.get': 'secrets.read', 'messages.send': 'messages.send', 'net.fetch': 'net.fetch',
+  'external.ws.send': 'external.ws', 'external.ws.close': 'external.ws',
 }
+
+// MemoryBackendFrame records external.ws.send / external.ws.close; close is
+// set for a close (mirrors channelapp.MemoryFrame).
+export type MemoryBackendFrame = { connectionId: string; data?: string; close?: number }
+export const EXTERNAL_FRAME_BYTES = 64 * 1024
 
 // MemoryBackendHost mirrors channelapp.MemoryHost: storage CAS, capability
 // checks, foreground-only messages and revocable leases. It backs the
@@ -1038,6 +1044,7 @@ export class MemoryBackendHost implements BackendHost {
   capabilities: Set<string> | null = null
   readonly messages: MemoryBackendMessage[] = []
   readonly events: Array<{ topic: string; payload: unknown }> = []
+  readonly frames: MemoryBackendFrame[] = []
   readonly logs: string[] = []
   calls = 0
 
@@ -1119,6 +1126,21 @@ export class MemoryBackendHost implements BackendHost {
         }
         this.messages.push(record)
         return { userId: record.userId, channelId: record.channelId, text: record.text }
+      }
+      case 'external.ws.send':
+      case 'external.ws.close': {
+        const connectionId = text('connectionId')
+        if (!connectionId) throw new BackendError('NOT_FOUND', 'external connection is closed')
+        if (op === 'external.ws.close') {
+          const code = input.code ?? 1000
+          if (typeof code !== 'number' || !Number.isInteger(code) || (code !== 1000 && (code < 4000 || code > 4999))) throw new BackendError('INVALID_PARAMS', 'close code must be 1000 or 4000-4999')
+          this.frames.push({ connectionId, close: code })
+          return null
+        }
+        if (typeof input.data !== 'string') throw new BackendError('INVALID_PARAMS', 'send data must be a string')
+        if (Buffer.byteLength(input.data) > EXTERNAL_FRAME_BYTES) throw new BackendError('PAYLOAD_TOO_LARGE', `frame exceeds ${EXTERNAL_FRAME_BYTES} bytes`)
+        this.frames.push({ connectionId, data: input.data })
+        return null
       }
     }
     throw new BackendError('NOT_SUPPORTED', `${op} is not available in the memory host`)

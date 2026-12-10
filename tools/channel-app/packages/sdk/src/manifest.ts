@@ -16,7 +16,7 @@ export const CHANNEL_EXTENSION_CAPABILITIES = [
 export const CHANNEL_APP_FRONTEND_CAPABILITIES = [...CHANNEL_EXTENSION_CAPABILITIES, 'backend.call'] as const
 export const CHANNEL_APP_BACKEND_CAPABILITIES = [
   'storage.read', 'storage.write', 'events.subscribe', 'events.publish', 'messages.send',
-  'secrets.read', 'net.fetch', 'net.websocket', 'external.rest', 'external.ws',
+  'secrets.read', 'net.fetch', 'net.websocket', 'external.rest', 'external.ws', 'platform.reverse',
 ] as const
 
 const ID_PATTERN = /^[A-Za-z0-9._-]{1,100}$/

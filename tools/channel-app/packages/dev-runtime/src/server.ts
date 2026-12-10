@@ -49,6 +49,7 @@ export interface InspectorRecord {
 export const RESERVED_TOPICS = new Set(['message.created', 'message.updated', 'message.deleted', 'permissions.changed', 'session.closed', 'session.opened', 'application.updated'])
 
 export class DevApp {
+  templateRef = ''
   readonly id: string
   readonly world: DevWorld
   readonly manifest: ChannelAppManifestV1
@@ -304,6 +305,7 @@ class DevBackendHost implements BackendHost {
         return { id: result.messageId, channelId: session.channelId, userId: info.userId, clientId, createdAt: server.scheduler.now() }
       }
       case 'net.fetch':
+        if (input.url === 'sealchat:platform-backend' && server.reverseBackend) return server.reverseBackend.call(this.instance, exec, input, server.backendLimits)
         throw new BackendError('NOT_SUPPORTED', 'net.fetch is not emulated by the Dev Runtime')
     }
     throw new BackendError('NOT_SUPPORTED', `${op} is not available`)
@@ -443,6 +445,7 @@ export class DevWorld {
 export interface DevServerOptions { seed?: number; clock?: ClockMode; inspectorLimit?: number; backendLimits?: Partial<BackendLimits> }
 
 export class DevServer {
+  reverseBackend?: import('./reverse').DevReverseBackend
   readonly backendLimits: BackendLimits
   readonly scheduler: Scheduler
   readonly storage: DevStorage

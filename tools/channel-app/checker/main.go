@@ -67,6 +67,7 @@ type report struct {
 	Results       []stepResult              `json:"results,omitempty"`
 	Messages      []map[string]string       `json:"messages,omitempty"`
 	Events        []channelapp.MemoryEvent  `json:"events,omitempty"`
+	Frames        []channelapp.MemoryFrame  `json:"frames,omitempty"`
 }
 
 func main() {
@@ -168,6 +169,7 @@ func run(workerPath, casesPath, limitsPath string) (report, bool) {
 		out.Messages = append(out.Messages, item)
 	}
 	out.Events = append(out.Events, host.Events...)
+	out.Frames = append(out.Frames, host.Frames...)
 	return out, true
 }
 

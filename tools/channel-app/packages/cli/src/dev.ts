@@ -75,7 +75,7 @@ export async function startDev(projectDir: string, options: { port?: number; sta
     await vite.listen()
     appUrl = vite.resolvedUrls.local[0]
   }
-  const http = await startDevHttpServer({ server: runtime, hostDir, appDir, appUrl, manifest, threeDir: path.join(dependencyPackageDir('three'), 'build'), port: options.port })
+  const http = await startDevHttpServer({ server: runtime, hostDir, appDir, appUrl, manifest, threeDir: path.join(dependencyPackageDir('three'), 'build'), port: options.port, reverseToken: process.env.SEALCHAT_DEV_BACKEND_TOKEN })
   return {
     runtime, http,
     async close() {

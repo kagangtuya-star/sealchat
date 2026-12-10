@@ -15,6 +15,7 @@ import type { ChannelAppManifestV1 } from '../../sdk/src/types'
 import type { DevServer, WorldRole } from './server'
 import type { HostSession } from './session'
 import { acceptWebSocket, type DevSocket } from './ws'
+import { DEV_BACKEND_PATH, DevReverseBackend } from './reverse'
 
 export const DEV_SANDBOX_CSP = 'sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads allow-pointer-lock'
 
@@ -38,6 +39,7 @@ export interface DevHttpOptions {
   threeDir?: string
   port?: number
   host?: string
+  reverseToken?: string
 }
 
 export interface DevHttpServer {
@@ -59,6 +61,9 @@ export function startDevHttpServer(options: DevHttpOptions): Promise<DevHttpServ
   const host = options.host || '127.0.0.1'
   const entry = options.manifest.frontend.entry.replace(/^frontend\//, '')
   const runtime = options.server
+  const reverse = options.reverseToken ? new DevReverseBackend() : undefined
+  if (reverse && (host !== '127.0.0.1' || Buffer.byteLength(options.reverseToken!) < 32)) throw Error('reverse backend requires loopback and a development token of at least 32 bytes')
+  runtime.reverseBackend = reverse
   const sockets = new Set<DevSocket>()
   let base = ''
 
@@ -117,6 +122,17 @@ export function startDevHttpServer(options: DevHttpOptions): Promise<DevHttpServ
   httpServer.on('upgrade', (req, socket) => {
     const url = new URL(req.url || '/', 'http://local')
     const origin = req.headers.origin
+    if (reverse && url.pathname === DEV_BACKEND_PATH) {
+      if (origin || req.headers.authorization !== `Bearer ${options.reverseToken}`) { socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n'); return }
+      if (reverse.connected) { socket.end('HTTP/1.1 409 Conflict\r\n\r\n'); return }
+      const ws = acceptWebSocket(req, socket)
+      if (!ws) return
+      reverse.attach(ws, runtime.backendLimits)
+      sockets.add(ws)
+      const detach = ws.onClose
+      ws.onClose = () => { sockets.delete(ws); detach?.() }
+      return
+    }
     if (url.pathname !== '/__devhost/ws' || url.searchParams.get('token') !== token || origin !== base) {
       socket.end('HTTP/1.1 403 Forbidden\r\n\r\n')
       return

@@ -174,11 +174,12 @@ func (r *Runtime) Instance() InstanceInfo { return r.instance }
 
 // Registrations returns the frozen handler table.
 func (r *Runtime) Registrations() Registrations {
+	// Copies keep empty lists non-nil so they serialize as [] like the Node adapter.
 	result := r.registrations
-	result.RPC = append([]string(nil), result.RPC...)
-	result.Events = append([]string(nil), result.Events...)
-	result.ExternalREST = append([]RouteKey(nil), result.ExternalREST...)
-	result.ExternalWS = append([]string(nil), result.ExternalWS...)
+	result.RPC = append(make([]string, 0, len(result.RPC)), result.RPC...)
+	result.Events = append(make([]string, 0, len(result.Events)), result.Events...)
+	result.ExternalREST = append(make([]RouteKey, 0, len(result.ExternalREST)), result.ExternalREST...)
+	result.ExternalWS = append(make([]string, 0, len(result.ExternalWS)), result.ExternalWS...)
 	return result
 }
 
