@@ -2,7 +2,7 @@
 
 平台管理员在“平台管理 → MCP 接入”开启服务并配置模块上限，使用标题栏的保存按钮。默认关闭。用户在共用的“个人信息 → Personal API Keys / MCP”自行创建 Key，无审批、世界或频道绑定。默认授权只读、有效期 90 天，可明确选择不过期；每用户最多 10 个未撤销 Key。
 
-地址为公开站点基础路径加 `/mcp`，例如 `https://chat.example/mcp` 或子路径部署的 `https://chat.example/sealchat/mcp`。它与旧 `agt_` 世界访问链接无关。`config.yaml` 的 `domain` 可用 `;` 分隔多个公开域名，例如 `https://chat.example;https://chat-tunnel.example`；第一个域名仍作为需要单一公开地址的默认主域名，MCP Host/Origin 校验接受配置中的任意域名。反向代理应保留站点基础路径，并在既有 `proxy.trustedProxies` 中配置可信代理，由可信代理提供 HTTPS 协议头；默认仅信任本机回环代理 `127.0.0.1` 与 `::1`，Docker/远程代理仍需显式配置实际地址或网段。公网 HTTP 拒绝访问。MCP 路由只接受当前请求对应的已配置站点 Origin，无 Origin 的非浏览器请求可以访问。
+地址为公开站点基础路径加 `/mcp`，例如 `https://chat.example/mcp`、`http://chat.example:3212/mcp` 或子路径部署的 `https://chat.example/sealchat/mcp`。它与旧 `agt_` 世界访问链接无关。`config.yaml` 的 `domain` 可用 `;` 分隔多个公开域名，例如 `https://chat.example;https://chat-tunnel.example`；第一个域名仍作为需要单一公开地址的默认主域名，MCP Host/Origin 校验接受配置中的任意域名。反向代理应保留站点基础路径，并在既有 `proxy.trustedProxies` 中配置可信代理，由可信代理提供真实 Host 与协议头；默认仅信任本机回环代理 `127.0.0.1` 与 `::1`，Docker/远程代理仍需显式配置实际地址或网段。HTTP 与 HTTPS 请求均放行（Origin 仍须匹配当前请求协议与已配置域名，无 Origin 的非浏览器请求可以访问）。
 
 这是 Go SDK v1.8.0 的 MCP Streamable HTTP，使用无会话状态及 JSON 响应。握手、协议版本协商与 JSON-RPC 格式由 SDK 处理。只声明 Tools；没有 Resources、Prompts、Sampling 或通用 Tasks。
 
@@ -40,7 +40,7 @@ SealChat MCP 同时支持 **Personal API Key / PAT** 和 **OAuth 2.1 Authorizati
 
 每次调用仍取 **平台 AllowedScopes ∩ OAuth 原授权 scopes ∩ 当前实时业务权限**。平台关闭某 scope 不改写原 grant，但立即影响 `tools/list`、`tools/call` 与上传；刷新不自动扩大授权。用户禁用、删除、BOT 状态、凭证撤销或到期均拒绝后续调用。MCP 关闭时 discovery 仍可读取，authorize/token 不签发权限，MCP 返回既有 `503 mcp_disabled`。
 
-多 domain 的 OAuth issuer 是**当前已匹配 config.domain 的 HTTPS origin**，resource 是 `origin + <webUrl>/mcp`，不固定使用主域名。请求 Host 必须先匹配已配置域名；仅信任现有 trusted proxy 提供的 forwarded Host/proto。domainA 与 domainB 各自独立签发，domainA 的 code、refresh 和 access token 不能用于 domainB。OAuth 始终要求 HTTPS；PAT 既有本机回环开发例外保留。
+多 domain 的 OAuth issuer 是**当前已匹配 config.domain 的请求 origin**（支持 HTTP 与 HTTPS），resource 是 `origin + <webUrl>/mcp`，不固定使用主域名。请求 Host 必须先匹配已配置域名；仅信任现有 trusted proxy 提供的 forwarded Host/proto。不同域名或不同协议（HTTP 与 HTTPS）各自独立签发，彼此的 code、refresh 和 access token 不能跨域名或跨协议复用。
 
 临时 authorization request/code 保存在带 mutex 的进程内存中；**服务重启会使进行中的授权流程失效**，需要从 ChatGPT 重新连接。多实例部署应使 authorize、consent 与 code exchange 落到同一进程；持久 grant 刷新使用数据库条件更新防止并发重放。现有数据库清理 worker 删除 refresh 到期超过 7 天的 grant，不增加独立 worker。
 
@@ -56,7 +56,7 @@ OAuth 直接调用缺少 scope 的工具时，仅当工具要求的 scopes 仍�
 
 1. 确认 MCP 已开启、模块 scopes 已开放，ChatGPT 选择 OAuth 且没有 client secret。
 2. 在实际连接域名读取两个根 discovery 路径，核对 issuer、resource、authorize/token URL 和 HTTPS；子路径部署的反向代理也要转发根 well-known 路径。
-3. `invalid_host` 检查 `config.domain` 和代理 Host；`https_required` 检查 trusted proxy 与 forwarded proto，不通过信任任意 Host 解决。
+3. `invalid_host` 检查 `config.domain` 和代理 Host；若在 HTTPS 反代后仍识别为 `http://`，检查 `proxy.trustedProxies` 与 `X-Forwarded-Proto`，不通过信任任意 Host 解决。
 4. `invalid_scope` 检查请求是否只含 30 个已知 scope 且平台当前开放；`invalid_client/invalid_request` 检查固定 client/redirect、resource、S256 和 form 编码。
 5. `expired/invalid_grant` 检查授权超时、服务重启、跨 domain、code 重放、verifier、连接撤销和 refresh rotation，重新连接获取新请求。MCP 401 可先查看 `resource_metadata` challenge，再检查用户状态和 access token 到期；503 检查平台开关，429 检查公开端点 IP 限流或共用用户限流。authorize 的 `temporarily_unavailable` 也可能是 CIMD 不可达/不符合必要能力或临时 store 已满。
 
@@ -174,7 +174,7 @@ ChatGPT 仍填写原公开 `/mcp` 地址并选择 OAuth/CIMD，无需新建 clie
 
 `audio_update` 须传 `expectedScopeType/expectedScopeId/expectedRevision`，对应最近 `audio_state` 的 `scopeType/scopeId/revision`；作用范围变化也会冲突，不以相同 revision 混淆两个范围。未提交的音轨、位置、循环、倍速、场景和 `worldPlaybackEnabled` 保留；改变播放范围须显式提交 `worldPlaybackEnabled`。更新结果返回真实影响范围和新 revision。
 
-HTTP 层区分 401（MCP 凭证无效）、403（Origin/HTTPS/上传 scope）、503（平台停用）和 429（限流）。进入工具执行后的参数、权限、资源修订冲突等返回 SDK `CallToolResult`：`isError=true`，`structuredContent` 与文本内容含稳定 `code/message`，例如 `invalid_argument`、`scope_denied`、`forbidden`、`not_found`、`conflict`、`rate_limited`、`operation_failed`。未知协议方法及错误版本按 SDK 处理。所有带用户数据响应禁止共享缓存。
+HTTP 层区分 401（MCP 凭证无效）、403（Host/Origin/上传 scope）、503（平台停用）和 429（限流）。进入工具执行后的参数、权限、资源修订冲突等返回 SDK `CallToolResult`：`isError=true`，`structuredContent` 与文本内容含稳定 `code/message`，例如 `invalid_argument`、`scope_denied`、`forbidden`、`not_found`、`conflict`、`rate_limited`、`operation_failed`。未知协议方法及错误版本按 SDK 处理。所有带用户数据响应禁止共享缓存。
 
 默认每用户每分钟 120 次业务调用，其中写入最多 30 次；多个 PAT/OAuth grant 共用用户额度。HTTP 请求另有有界保护额度。限流不替代 AI 配额或文件大小限制。写入日志仅包含追踪 requestId、公开凭证 ID（兼容原 `keyId` 字段）、credentialType、操作人、工具、目标、结果和耗时；requestId 不是幂等键。`sealchat_me.keyId` 同样返回当前 PAT 或 OAuth grant 的公开记录 ID，不返回 secret。
 
