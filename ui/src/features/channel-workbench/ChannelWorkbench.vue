@@ -29,6 +29,7 @@ import TheaterFloatingHost from '@/views/theater/host/TheaterFloatingHost.vue'
 import type { TheaterFloatingWindowSummary } from '@/views/theater/host/theater-floating-window'
 import { openInternalSurfaceLink } from '@/utils/internalSurfaceLink'
 import { useChatStore } from '@/stores/chat'
+import type { ChannelSearchTarget } from '@/stores/channelSearch'
 import { useUserStore } from '@/stores/user'
 import type { SChannel } from '@/types'
 import WorkbenchPanelView from './WorkbenchPanel.vue'
@@ -83,6 +84,7 @@ const props = defineProps<{
   worldId: string
   immersive: boolean
   designing?: boolean
+  visible?: boolean
   /** 宿主处于窄屏外壳（隐藏侧栏等）；只影响工具栏入口，面板编排由 appliedDevice 决定。 */
   isMobile: boolean
 }>()
@@ -90,6 +92,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:immersive': [value: boolean]
   'update:designing': [value: boolean]
+  'search-channels-change': [value: { channelId: string; channels: ChannelSearchTarget[] }]
 }>()
 
 const chat = useChatStore()
@@ -460,6 +463,24 @@ const resolvedSources = computed(() => {
   for (const panel of panels.value) map[panel.id] = resolveWorkbenchSource(panel, sourceContext.value)
   return map
 })
+// 顶部搜索属于布局中的聊天来源，不属于外层布局频道的消息流。
+const searchChannels = computed<ChannelSearchTarget[]>(() => {
+  const current = view.value
+  if (!current || current.channelId !== channelId.value) return []
+  const layout = current.canManage && mode.value !== 'preview'
+    ? current.layout
+    : filterWorkbenchForPlayer(current.layout, current.presentation)
+  const targets = new Map<string, ChannelSearchTarget>()
+  for (const panel of layout.panels) {
+    if (panel.source.type !== 'chat' || isChannelMissing(panel)) continue
+    const id = (panel.source.channelId || '').trim() || channelId.value
+    targets.set(id, { id, name: channelIndex.value.get(id) || id })
+  }
+  return [...targets.values()]
+})
+watch([channelId, searchChannels], ([id, channels]) => {
+  emit('search-channels-change', { channelId: id, channels })
+}, { immediate: true })
 
 const designIssues = computed(() => {
   const issues: Record<string, string> = {}
@@ -747,7 +768,7 @@ const toggleBrowserFullscreen = async () => {
   }
 }
 const handleKeydown = (event: KeyboardEvent) => {
-  if (event.key !== 'Escape' || event.defaultPrevented) return
+  if (props.visible === false || event.key !== 'Escape' || event.defaultPrevented) return
   if (document.querySelector('.n-modal-container .n-modal, .n-dialog')) return
   if (focusedPanelId.value && !spotlightActive.value) {
     localView.value.focusedPanelId = ''
@@ -1251,6 +1272,7 @@ onBeforeUnmount(() => {
       :world-id="worldId"
       :channel-id="channelId"
       :dock-minimized-characters="isMobile"
+      :visible="visible !== false"
       @windows-change="summaries => (floatingSummaries = summaries)"
     />
     <WorkbenchTransferModal

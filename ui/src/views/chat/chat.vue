@@ -265,6 +265,7 @@ import type { MessageImageEditorResult } from '@/composables/useMessageImageEdit
 import { ensurePinyinLoaded, matchKeywords, matchText, type KeywordMatchResult } from '@/utils/pinyinMatch';
 import { generateIFormEmbedLink } from '@/utils/iformEmbedLink';
 import { resolvePublicLinkBase } from '@/utils/publicLinkBase';
+import { generateMessageLink } from '@/utils/messageLink';
 import { buildMessageCursor } from '@/utils/messageCursor';
 import {
   buildInternalSurfaceResourceKey,
@@ -321,13 +322,16 @@ const EmojiPickerModal = defineAsyncComponent(() => import('./components/EmojiPi
 
 interface ChatProps {
   hideComposer?: boolean;
-  /** 关闭宿主 UI（包括 Teleport 浮层），保留 Chat 的 Store / WS 生命周期。 */
+  /** 关闭消息流及其专属 UI；频道工具可由 channelToolsVisible 独立启用。 */
   uiVisible?: boolean;
+  /** 消息流隐藏时，仍承载顶部工具栏打开的搜索与频道应用。 */
+  channelToolsVisible?: boolean;
 }
 
 const props = withDefaults(defineProps<ChatProps>(), {
   hideComposer: false,
   uiVisible: true,
+  channelToolsVisible: false,
 });
 
 // const uploadImages = useObservable<Thumb[]>(
@@ -9174,6 +9178,13 @@ const handleSearchJump = async (payload: { messageId: string; displayOrder?: num
     }
   }
 
+  // 布局频道先恢复消息流 DOM，再复用现有上下文加载、滚动和高亮。
+  if (!props.uiVisible && props.channelToolsVisible) {
+    emit('show-channel-messages');
+    await nextTick();
+    if (!isSearchJumpTokenActive(requestToken) || !props.uiVisible) return false;
+  }
+
   // 如果没有 createdAt，尝试通过 API 获取消息详情，失败时继续走上下文定位
   let enrichedPayload = { ...payload };
   if (enrichedPayload.createdAt === undefined && chat.curChannel?.id) {
@@ -9250,6 +9261,21 @@ const handleSearchJump = async (payload: { messageId: string; displayOrder?: num
     searchJumping.value = false;
   }
   return true;
+};
+
+// 仅布局频道的搜索结果在新标签页定位；消息链接等其他跳转仍复用原逻辑。
+const handleSearchResultJump = (payload: Parameters<typeof handleSearchJump>[0]) => {
+  if (!props.channelToolsVisible) return handleSearchJump(payload);
+  const worldId = chat.currentWorldId;
+  const channelId = payload.channelId || chat.curChannel?.id;
+  if (!worldId || !channelId || !payload.messageId) {
+    message.warning('未找到要跳转的消息');
+    return;
+  }
+  const url = generateMessageLink({ worldId, channelId, messageId: payload.messageId }, {
+    base: window.location.origin + window.location.pathname,
+  });
+  window.open(url, '_blank', 'noopener,noreferrer');
 };
 
 const initialMessageJumpReady = ref(false);
@@ -15026,7 +15052,7 @@ const scrollToBottom = () => {
   });
 }
 
-const emit = defineEmits(['drawer-show'])
+const emit = defineEmits(['drawer-show', 'show-channel-messages'])
 
 let firstLoad = false;
 let disposeChatMessageHandlers: (() => void) | null = null;
@@ -17911,7 +17937,6 @@ onBeforeUnmount(() => {
       </div>
     </Transition>
 
-    <IFormEmbedInstances />
     <IFormPanelHost />
 
     <div
@@ -20060,8 +20085,6 @@ onBeforeUnmount(() => {
     @refresh="fetchArchivedMessages"
   />
 
-  <ChatSearchPanel @jump-to-message="handleSearchJump" />
-
   <ExportManagerModal
     v-model:visible="exportManagerVisible"
     :channel-id="chat.curChannel?.id"
@@ -20151,7 +20174,6 @@ onBeforeUnmount(() => {
       />
     </template>
   </DiceTrayFloatingWindow>
-  <IFormFloatingWindows />
   <InlineChatSplitWindow
     v-for="split in inlineChatSplits"
     :key="split.paneId"
@@ -20166,7 +20188,6 @@ onBeforeUnmount(() => {
     @close="closeInlineChatSplit(split.paneId)"
     @focus="focusInlineChatSplit(split.paneId)"
   />
-  <IFormDrawer />
 
   <GlassBackgroundPanel v-if="glassBackgroundPanelVisible" @close="glassBackgroundPanelVisible = false" />
   <ShortcutCommandModal
@@ -20245,6 +20266,12 @@ onBeforeUnmount(() => {
     :world-id="chat.currentWorldId"
     :channel-id="chat.curChannel.id"
   />
+  </template>
+  <template v-if="uiVisible || channelToolsVisible">
+    <ChatSearchPanel @jump-to-message="handleSearchResultJump" />
+    <IFormEmbedInstances />
+    <IFormFloatingWindows />
+    <IFormDrawer />
   </template>
 </template>
 

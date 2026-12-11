@@ -58,10 +58,12 @@ const props = withDefaults(defineProps<{
   /** workbench：布局频道的个人浮窗层，内部窗口按世界校验，支持临时（不持久化）窗口。 */
   hostMode?: 'stage' | 'viewport' | 'workbench'
   dockMinimizedCharacters?: boolean
+  visible?: boolean
 }>(), {
   chatFrame: null,
   hostMode: 'stage',
   dockMinimizedCharacters: false,
+  visible: true,
 })
 
 const hostMode = computed(() => props.hostMode)
@@ -792,7 +794,7 @@ defineExpose({ openResource, openCustomWindow, updateCustomWindow, setWindowHidd
 
 <template>
   <Teleport to="body" :disabled="hostMode === 'stage'">
-    <div ref="hostRef" class="theater-floating-host" :class="`theater-floating-host--${hostMode}`" aria-label="小剧场浮窗层">
+    <div v-show="visible" ref="hostRef" class="theater-floating-host" :class="`theater-floating-host--${hostMode}`" aria-label="小剧场浮窗层">
     <section
       v-for="item in windows"
       v-show="!item.hidden"
