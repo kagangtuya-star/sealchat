@@ -2531,7 +2531,7 @@ nav a:first-of-type {
   }
   .sc-app-shell { background: var(--sc-glass-page) !important; }
 
-  @include ordinary-glass-surface('.sc-header, .sc-sidebar, .chat-root-container > .chat:not(.chat--has-background), .chat-root-container > .edit-area, .action-ribbon, .world-lobby-root, .world-console-panel, .clue-box, .chat-search-panel, .dice-tray-floating-window, .sc-workbench-panel:not(.is-minimal), .sc-glass-settings-panel, .sc-overlay, .n-modal, .n-dialog, .n-drawer, .n-popover, .n-dropdown-menu, .n-base-select-menu') {
+  @include ordinary-glass-surface('.sc-header, .sc-sidebar, .chat-root-container > .chat:not(.chat--has-background), .chat-root-container > .edit-area, .action-ribbon, .world-lobby-root, .world-console-panel, .clue-box, .chat-search-panel, .dice-tray-floating-window, .sc-workbench-panel:not(.is-minimal), .wb-toolbar, .wb-tabs, .wb-inspector, .wb-immersive-dock, .sc-glass-settings-panel, .sc-overlay, .n-modal, .n-dialog, .n-drawer, .n-popover, .n-dropdown-menu, .n-base-select-menu') {
     background: var(--sc-glass-surface) !important;
     border-color: var(--sc-glass-border) !important;
     box-shadow: var(--sc-glass-shadow);
@@ -2552,7 +2552,7 @@ nav a:first-of-type {
     backdrop-filter: blur(var(--sc-glass-effective-blur)) saturate(var(--sc-glass-saturation));
     -webkit-backdrop-filter: blur(var(--sc-glass-effective-blur)) saturate(var(--sc-glass-saturation));
   }
-  .sc-header { background: var(--sc-glass-header) !important; }
+  .sc-header, .wb-toolbar, .wb-tabs { background: var(--sc-glass-header) !important; }
   .sc-sidebar { background: var(--sc-glass-sidebar) !important; }
   .chat-root-container > .edit-area { background: var(--sc-glass-input) !important; }
 

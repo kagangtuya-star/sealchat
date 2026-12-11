@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { NAlert, NBadge, NButton, NDropdown, NEmpty, NIcon, NSpin, NTooltip, useDialog, useMessage, type DropdownOption, type SelectOption } from 'naive-ui'
 import {
@@ -82,12 +82,14 @@ const props = defineProps<{
   channel: SChannel
   worldId: string
   immersive: boolean
+  designing?: boolean
   /** 宿主处于窄屏外壳（隐藏侧栏等）；只影响工具栏入口，面板编排由 appliedDevice 决定。 */
   isMobile: boolean
 }>()
 
 const emit = defineEmits<{
   'update:immersive': [value: boolean]
+  'update:designing': [value: boolean]
 }>()
 
 const chat = useChatStore()
@@ -103,6 +105,21 @@ const { view, loading, error, reload, saveLayout, applyPresentation } = useChann
 const canManage = computed(() => view.value?.canManage === true)
 const mode = ref<'view' | 'design' | 'preview'>('view')
 const transferVisible = ref(false)
+const headerActionsTarget = ref<HTMLElement | null>(null)
+const headerStatusTarget = ref<HTMLElement | null>(null)
+const dockMenuVisible = ref(false)
+const syncHeaderTargets = () => {
+  if (typeof document === 'undefined') return
+  headerActionsTarget.value = document.getElementById('sc-workbench-header-actions')
+  headerStatusTarget.value = document.getElementById('sc-workbench-header-status')
+}
+const useDesignToolbar = computed(() => mode.value === 'design')
+const useHeaderIntegration = computed(() => !useDesignToolbar.value && !props.immersive && !!headerActionsTarget.value)
+const useFloatingDock = computed(() => !useDesignToolbar.value && !useHeaderIntegration.value)
+watch(() => mode.value === 'design', (value) => {
+  emit('update:designing', value)
+}, { immediate: true })
+watch([() => props.immersive, mode], () => { void nextTick(syncHeaderTargets) })
 
 // ---------------------------------------------------------------------------
 // 本地显示状态
@@ -692,6 +709,16 @@ const panelStyle = (panel: WorkbenchPanel) => {
   if (focusedPanelId.value === panel.id) return { gridColumn: '1 / -1', gridRow: '1 / -1', zIndex: 5 }
   return { gridColumn: `${panel.rect.x + 1} / span ${panel.rect.w}`, gridRow: `${panel.rect.y + 1} / span ${panel.rect.h}` }
 }
+const layoutGap = computed(() => displayLayout.value?.grid.gap ?? 8)
+const isFlushLayout = computed(() => (
+  mode.value !== 'design'
+  && minimalActionsPlacement.value !== 'outside'
+  && (
+    layoutVariant.value === 'tabs'
+    || !!focusedPanelId.value
+    || (layoutVariant.value === 'grid' && layoutGap.value === 0)
+  )
+))
 const rootStyle = computed(() => {
   const accent = displayLayout.value?.settings.accent
   return accent ? { '--sc-workbench-accent': accent } : {}
@@ -799,6 +826,8 @@ onMounted(() => {
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('resize', handleWindowResize)
   document.addEventListener('fullscreenchange', handleFullscreenChange)
+  syncHeaderTargets()
+  void nextTick(syncHeaderTargets)
   measureContainer()
   if (typeof ResizeObserver !== 'undefined' && rootRef.value) {
     resizeObserver = new ResizeObserver((entries) => {
@@ -810,6 +839,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  emit('update:designing', false)
   flushDraftPersist()
   resizeObserver?.disconnect()
   resizeObserver = null
@@ -832,109 +862,228 @@ onBeforeUnmount(() => {
     :data-sc-workbench-layout="layoutVariant"
     :data-sc-panel-style="displayLayout?.settings.panelStyle || 'default'"
     :data-sc-minimal-actions-placement="minimalActionsPlacement"
+    :data-sc-workbench-flush="isFlushLayout ? 'true' : undefined"
     :data-sc-immersive="immersive ? 'true' : undefined"
     :style="rootStyle"
   >
-    <header class="wb-toolbar" data-sc-ui="workbench-toolbar">
-      <span class="wb-toolbar__title">
-        <NIcon aria-hidden="true"><LayoutGrid /></NIcon>
-        <strong>{{ channel.name }}</strong>
-        <span v-if="mode === 'design'" class="wb-toolbar__tag">设计中{{ dirty ? ' · 未保存' : '' }}</span>
-        <span v-else-if="mode === 'preview'" class="wb-toolbar__tag">玩家视角 · {{ DEVICE_NAMES[appliedDevice] }}</span>
+    <Teleport v-if="useHeaderIntegration && headerStatusTarget && (mode === 'preview' || devicePreference !== 'auto')" :to="headerStatusTarget">
+      <span class="wb-hdr-group" :style="rootStyle">
         <button
-          v-if="mode !== 'design' && devicePreference !== 'auto'"
+          v-if="mode === 'preview'"
           type="button"
-          class="wb-toolbar__tag wb-toolbar__tag--action"
+          class="wb-hdr-tag"
+          title="当前处于玩家视角，点击退出"
+          @click="mode = 'view'"
+        >
+          <span>玩家视角 · {{ DEVICE_NAMES[appliedDevice] }}</span>
+          <NIcon size="12" aria-hidden="true"><X /></NIcon>
+        </button>
+        <button
+          v-if="devicePreference !== 'auto'"
+          type="button"
+          class="wb-hdr-tag"
           title="已手动固定浏览布局，点击恢复自动选择"
           @click="setDevicePreference('auto')"
         >
-          {{ DEVICE_NAMES[appliedDevice] }}布局 · 手动
+          <span>{{ DEVICE_NAMES[appliedDevice] }}布局 · 手动</span>
+          <NIcon size="12" aria-hidden="true"><X /></NIcon>
         </button>
       </span>
+    </Teleport>
 
-      <template v-if="mode === 'design'">
-        <span class="wb-toolbar__group">
-          <span class="wb-device-switch" role="radiogroup" aria-label="编辑目标">
-            <NTooltip v-for="device in EDIT_DEVICES" :key="device">
-              <template #trigger>
-                <button
-                  type="button"
-                  role="radio"
-                  class="wb-device-switch__item"
-                  :class="{ 'is-active': editDevice === device }"
-                  :aria-checked="editDevice === device"
-                  :aria-label="`编辑${DEVICE_NAMES[device]}布局`"
-                  @click="switchEditDevice(device)"
-                >
-                  <NIcon><DeviceDesktop v-if="device === 'desktop'" /><DeviceMobile v-else /></NIcon>
-                </button>
-              </template>
-              编辑并预览{{ DEVICE_NAMES[device] }}布局（面板内容两端共享，未保存修改切换后保留）
-            </NTooltip>
-          </span>
-          <NDropdown trigger="click" :options="addOptions" @select="addPanel">
-            <NButton size="small" type="primary" secondary>
-              <template #icon><NIcon><LayoutGridAdd /></NIcon></template>
-              添加面板
-            </NButton>
-          </NDropdown>
-          <NTooltip><template #trigger><NButton size="small" quaternary :disabled="!undoStack.length" aria-label="撤销" @click="undo"><template #icon><NIcon><ArrowBackUp /></NIcon></template></NButton></template>撤销</NTooltip>
-          <NTooltip><template #trigger><NButton size="small" quaternary :disabled="!redoStack.length" aria-label="重做" @click="redo"><template #icon><NIcon><ArrowForwardUp /></NIcon></template></NButton></template>重做</NTooltip>
-          <NTooltip v-if="editDevice === 'desktop'"><template #trigger><NButton size="small" quaternary aria-label="自动排列" @click="draft && applyDraft(autoArrangeWorkbench(draft))"><template #icon><NIcon><Wand /></NIcon></template></NButton></template>自动排列（紧凑填充空隙）</NTooltip>
-          <NTooltip v-else><template #trigger><NButton size="small" quaternary aria-label="按桌面阅读顺序排列" @click="sortDraftByDesktopOrder"><template #icon><NIcon><SortAscendingNumbers /></NIcon></template></NButton></template>手机顺序按桌面阅读顺序（上→下、左→右）重排</NTooltip>
-          <NButton size="small" quaternary @click="transferVisible = true">
-            <template #icon><NIcon><Template /></NIcon></template>
-            模板 / 导入导出
-          </NButton>
-          <NBadge v-if="Object.keys(designIssues).length" :value="Object.keys(designIssues).length" type="warning">
-            <NButton size="small" quaternary @click="selectNextIssue">
-              <template #icon><NIcon><Link /></NIcon></template>
-              待绑定
-            </NButton>
-          </NBadge>
-        </span>
-        <span class="wb-toolbar__group">
-          <NButton size="small" @click="cancelDesign">取消</NButton>
-          <NButton size="small" type="primary" :loading="saving" :disabled="!dirty" @click="save">
-            <template #icon><NIcon><DeviceFloppy /></NIcon></template>
-            保存
-          </NButton>
-        </span>
-      </template>
-
-      <template v-else>
-        <span class="wb-toolbar__group">
-          <NButton v-if="!isMobile" size="small" quaternary @click="enterTheater">
-            <template #icon><NIcon><Movie /></NIcon></template>
-            小剧场
-          </NButton>
-          <template v-if="canManage">
-            <NButton size="small" :type="mode === 'preview' ? 'primary' : 'default'" :secondary="mode === 'preview'" :quaternary="mode !== 'preview'" :aria-pressed="mode === 'preview'" @click="mode = mode === 'preview' ? 'view' : 'preview'">
-              <template #icon><NIcon><Eye /></NIcon></template>
-              玩家视角
-            </NButton>
-            <NButton v-if="!isMobile" size="small" quaternary :disabled="!view" @click="enterDesign">
-              <template #icon><NIcon><Pencil /></NIcon></template>
-              设计
-            </NButton>
+    <Teleport v-if="useHeaderIntegration && headerActionsTarget" :to="headerActionsTarget">
+      <span class="wb-hdr-group" :style="rootStyle">
+        <NTooltip v-if="!isMobile" placement="bottom">
+          <template #trigger>
+            <button type="button" class="wb-hdr-btn" aria-label="进入小剧场" @click="enterTheater">
+              <NIcon size="16"><Movie /></NIcon>
+            </button>
           </template>
-          <NTooltip>
+          进入小剧场
+        </NTooltip>
+        <template v-if="canManage">
+          <NTooltip placement="bottom">
             <template #trigger>
-              <NButton size="small" quaternary :aria-pressed="immersive" :aria-label="immersive ? '退出沉浸模式' : '沉浸模式'" @click="setImmersive(!immersive)">
-                <template #icon><NIcon><Minimize v-if="immersive" /><Maximize v-else /></NIcon></template>
-                <span v-if="immersive">退出沉浸</span>
-              </NButton>
+              <button
+                type="button"
+                class="wb-hdr-btn"
+                :class="{ 'is-active': mode === 'preview' }"
+                :aria-pressed="mode === 'preview'"
+                :aria-label="mode === 'preview' ? '退出玩家视角' : '玩家视角'"
+                @click="mode = mode === 'preview' ? 'view' : 'preview'"
+              >
+                <NIcon size="16"><Eye /></NIcon>
+              </button>
             </template>
-            {{ immersive ? '退出沉浸（Esc）' : '沉浸模式：隐藏导航与侧栏' }}
+            {{ mode === 'preview' ? '退出玩家视角' : '玩家视角（模拟玩家所见）' }}
           </NTooltip>
-          <NDropdown trigger="click" :options="moreOptions" placement="bottom-end" @select="handleMore">
-            <NButton size="small" quaternary aria-label="更多">
-              <template #icon><NIcon><DotsVertical /></NIcon></template>
-            </NButton>
-          </NDropdown>
+          <NTooltip v-if="!isMobile" placement="bottom">
+            <template #trigger>
+              <button
+                type="button"
+                class="wb-hdr-btn wb-hdr-btn--pill"
+                :disabled="!view"
+                aria-label="设计布局"
+                @click="enterDesign"
+              >
+                <NIcon size="15"><Pencil /></NIcon>
+                <span class="wb-hdr-btn__label">设计</span>
+              </button>
+            </template>
+            设计布局
+          </NTooltip>
+        </template>
+        <NTooltip placement="bottom">
+          <template #trigger>
+            <button
+              type="button"
+              class="wb-hdr-btn"
+              :aria-pressed="immersive"
+              aria-label="沉浸模式"
+              @click="setImmersive(true)"
+            >
+              <NIcon size="16"><Maximize /></NIcon>
+            </button>
+          </template>
+          沉浸模式：隐藏导航与侧栏
+        </NTooltip>
+        <NDropdown trigger="click" :options="moreOptions" placement="bottom-end" @select="handleMore">
+          <button type="button" class="wb-hdr-btn" aria-label="更多布局操作" title="更多">
+            <NIcon size="16"><DotsVertical /></NIcon>
+          </button>
+        </NDropdown>
+      </span>
+    </Teleport>
+
+    <header v-if="useDesignToolbar" class="wb-toolbar" data-sc-ui="workbench-toolbar">
+      <span class="wb-toolbar__title">
+        <NIcon aria-hidden="true"><LayoutGrid /></NIcon>
+        <strong>{{ channel.name }}</strong>
+        <span class="wb-toolbar__tag">设计中{{ dirty ? ' · 未保存' : '' }}</span>
+      </span>
+
+      <span class="wb-toolbar__group">
+        <span class="wb-device-switch" role="radiogroup" aria-label="编辑目标">
+          <NTooltip v-for="device in EDIT_DEVICES" :key="device">
+            <template #trigger>
+              <button
+                type="button"
+                role="radio"
+                class="wb-device-switch__item"
+                :class="{ 'is-active': editDevice === device }"
+                :aria-checked="editDevice === device"
+                :aria-label="`编辑${DEVICE_NAMES[device]}布局`"
+                @click="switchEditDevice(device)"
+              >
+                <NIcon><DeviceDesktop v-if="device === 'desktop'" /><DeviceMobile v-else /></NIcon>
+              </button>
+            </template>
+            编辑并预览{{ DEVICE_NAMES[device] }}布局（面板内容两端共享，未保存修改切换后保留）
+          </NTooltip>
         </span>
-      </template>
+        <NDropdown trigger="click" :options="addOptions" @select="addPanel">
+          <NButton size="small" type="primary" secondary>
+            <template #icon><NIcon><LayoutGridAdd /></NIcon></template>
+            添加面板
+          </NButton>
+        </NDropdown>
+        <NTooltip><template #trigger><NButton size="small" quaternary :disabled="!undoStack.length" aria-label="撤销" @click="undo"><template #icon><NIcon><ArrowBackUp /></NIcon></template></NButton></template>撤销</NTooltip>
+        <NTooltip><template #trigger><NButton size="small" quaternary :disabled="!redoStack.length" aria-label="重做" @click="redo"><template #icon><NIcon><ArrowForwardUp /></NIcon></template></NButton></template>重做</NTooltip>
+        <NTooltip v-if="editDevice === 'desktop'"><template #trigger><NButton size="small" quaternary aria-label="自动排列" @click="draft && applyDraft(autoArrangeWorkbench(draft))"><template #icon><NIcon><Wand /></NIcon></template></NButton></template>自动排列（紧凑填充空隙）</NTooltip>
+        <NTooltip v-else><template #trigger><NButton size="small" quaternary aria-label="按桌面阅读顺序排列" @click="sortDraftByDesktopOrder"><template #icon><NIcon><SortAscendingNumbers /></NIcon></template></NButton></template>手机顺序按桌面阅读顺序（上→下、左→右）重排</NTooltip>
+        <NButton size="small" quaternary @click="transferVisible = true">
+          <template #icon><NIcon><Template /></NIcon></template>
+          模板 / 导入导出
+        </NButton>
+        <NBadge v-if="Object.keys(designIssues).length" :value="Object.keys(designIssues).length" type="warning">
+          <NButton size="small" quaternary @click="selectNextIssue">
+            <template #icon><NIcon><Link /></NIcon></template>
+            待绑定
+          </NButton>
+        </NBadge>
+      </span>
+      <span class="wb-toolbar__group">
+        <NButton size="small" @click="cancelDesign">取消</NButton>
+        <NButton size="small" type="primary" :loading="saving" :disabled="!dirty" @click="save">
+          <template #icon><NIcon><DeviceFloppy /></NIcon></template>
+          保存
+        </NButton>
+      </span>
     </header>
+
+    <div
+      v-if="useFloatingDock"
+      class="wb-immersive-dock"
+      :class="{ 'is-open': dockMenuVisible || mode === 'preview' || devicePreference !== 'auto' }"
+      data-sc-ui="workbench-toolbar"
+      role="toolbar"
+      aria-label="工作台操作"
+    >
+      <button
+        v-if="mode === 'preview'"
+        type="button"
+        class="wb-hdr-tag"
+        title="当前处于玩家视角，点击退出"
+        @click="mode = 'view'"
+      >
+        <span>玩家视角</span>
+        <NIcon size="12" aria-hidden="true"><X /></NIcon>
+      </button>
+      <button
+        v-if="devicePreference !== 'auto'"
+        type="button"
+        class="wb-hdr-tag"
+        title="已手动固定浏览布局，点击恢复自动选择"
+        @click="setDevicePreference('auto')"
+      >
+        <span>{{ DEVICE_NAMES[appliedDevice] }}</span>
+        <NIcon size="12" aria-hidden="true"><X /></NIcon>
+      </button>
+      <template v-if="canManage">
+        <NTooltip placement="bottom">
+          <template #trigger>
+            <button
+              type="button"
+              class="wb-hdr-btn"
+              :class="{ 'is-active': mode === 'preview' }"
+              :aria-pressed="mode === 'preview'"
+              :aria-label="mode === 'preview' ? '退出玩家视角' : '玩家视角'"
+              @click="mode = mode === 'preview' ? 'view' : 'preview'"
+            >
+              <NIcon size="15"><Eye /></NIcon>
+            </button>
+          </template>
+          {{ mode === 'preview' ? '退出玩家视角' : '玩家视角' }}
+        </NTooltip>
+        <NTooltip v-if="!isMobile" placement="bottom">
+          <template #trigger>
+            <button type="button" class="wb-hdr-btn" :disabled="!view" aria-label="设计布局" @click="enterDesign">
+              <NIcon size="15"><Pencil /></NIcon>
+            </button>
+          </template>
+          设计布局
+        </NTooltip>
+      </template>
+      <NTooltip v-if="immersive" placement="bottom">
+        <template #trigger>
+          <button
+            type="button"
+            class="wb-hdr-btn wb-hdr-btn--pill"
+            aria-label="退出沉浸模式"
+            @click="setImmersive(false)"
+          >
+            <NIcon size="15"><Minimize /></NIcon>
+            <span class="wb-hdr-btn__label">退出沉浸</span>
+          </button>
+        </template>
+        退出沉浸（Esc）
+      </NTooltip>
+      <NDropdown v-model:show="dockMenuVisible" trigger="click" :options="moreOptions" placement="bottom-end" @select="handleMore">
+        <button type="button" class="wb-hdr-btn" aria-label="更多布局操作" title="更多">
+          <NIcon size="15"><DotsVertical /></NIcon>
+        </button>
+      </NDropdown>
+    </div>
 
     <div v-if="spotlight && spotlightPanel && mode !== 'design'" class="wb-spotlight" data-sc-ui="workbench-spotlight" role="status">
       <NIcon aria-hidden="true"><Presentation /></NIcon>
@@ -1038,7 +1187,7 @@ onBeforeUnmount(() => {
           </NEmpty>
         </div>
         <template v-else>
-          <div class="wb-scroll" :class="{ 'is-focused': !!focusedPanelId, 'is-grid': layoutVariant === 'grid', 'is-stack': layoutVariant === 'stack' }">
+          <div class="wb-scroll" :class="{ 'is-focused': !!focusedPanelId, 'is-grid': layoutVariant === 'grid', 'is-stack': layoutVariant === 'stack', 'is-tabs': layoutVariant === 'tabs', 'is-flush': isFlushLayout }">
             <div class="wb-grid" :class="`wb-grid--${layoutVariant}`" :style="gridStyle">
               <WorkbenchPanelView
                 v-for="panel in panels"
@@ -1117,28 +1266,41 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.sc-workbench-root { display: flex; height: 100%; min-height: 0; flex-direction: column; color: var(--sc-text-primary, inherit); background: var(--sc-workbench-canvas-bg, var(--sc-bg-page, var(--sc-bg-surface))); }
-.wb-toolbar { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; min-height: 44px; padding: 4px 10px; border-bottom: 1px solid var(--sc-border-mute, rgba(127, 127, 127, .2)); background: var(--sc-workbench-toolbar-bg, var(--sc-bg-header, var(--sc-bg-surface))); }
+.sc-workbench-root { position: relative; display: flex; height: 100%; min-height: 0; flex-direction: column; color: var(--sc-text-primary, inherit); background: var(--sc-workbench-canvas-bg, var(--sc-bg-page, var(--sc-bg-surface))); }
+.wb-toolbar { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; min-height: 44px; padding: 4px 12px; border-bottom: 1px solid var(--sc-border-mute, rgba(127, 127, 127, .2)); background: color-mix(in srgb, var(--sc-workbench-toolbar-bg, var(--sc-bg-header, var(--sc-bg-surface))) 92%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
 .wb-toolbar__title { display: inline-flex; min-width: 0; align-items: center; gap: 6px; }
 .wb-toolbar__title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wb-toolbar__tag { padding: 1px 8px; border-radius: 999px; color: var(--sc-workbench-accent, var(--primary-color, #3b82f6)); background: color-mix(in srgb, var(--sc-workbench-accent, var(--primary-color, #3b82f6)) 12%, transparent); font-size: 12px; white-space: nowrap; }
 .wb-toolbar__group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.wb-spotlight { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 12px; border-bottom: 1px solid color-mix(in srgb, var(--sc-workbench-accent, var(--primary-color, #3b82f6)) 35%, transparent); color: var(--sc-text-primary, inherit); background: color-mix(in srgb, var(--sc-workbench-accent, var(--primary-color, #3b82f6)) 10%, var(--sc-bg-surface, transparent)); font-size: 13px; }
+.wb-hdr-group { display: inline-flex; align-items: center; gap: 0.25rem; }
+.wb-hdr-tag { display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 8px; border: 1px solid color-mix(in srgb, var(--sc-workbench-accent, var(--primary-color, #3b82f6)) 32%, transparent); border-radius: 999px; color: var(--sc-workbench-accent, var(--primary-color, #3b82f6)); background: color-mix(in srgb, var(--sc-workbench-accent, var(--primary-color, #3b82f6)) 12%, transparent); font-size: 11px; font-weight: 600; line-height: 1; white-space: nowrap; cursor: pointer; transition: background-color .15s ease, border-color .15s ease; }
+.wb-hdr-tag:hover, .wb-hdr-tag:focus-visible { background: color-mix(in srgb, var(--sc-workbench-accent, var(--primary-color, #3b82f6)) 20%, transparent); border-color: color-mix(in srgb, var(--sc-workbench-accent, var(--primary-color, #3b82f6)) 50%, transparent); outline: none; }
+.wb-hdr-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; width: 30px; height: 30px; padding: 0; border: 1px solid transparent; border-radius: 999px; color: var(--sc-text-secondary, inherit); background: transparent; font-size: 12px; font-weight: 500; line-height: 1; cursor: pointer; transition: color .15s ease, background-color .15s ease, border-color .15s ease, transform .15s ease; }
+.wb-hdr-btn:hover, .wb-hdr-btn:focus-visible { color: var(--sc-workbench-accent, #0ea5e9); background: color-mix(in srgb, var(--sc-workbench-accent, #0ea5e9) 12%, transparent); outline: none; }
+.wb-hdr-btn:disabled { opacity: .45; cursor: not-allowed; }
+.wb-hdr-btn.is-active { color: var(--sc-workbench-accent, #0369a1); border-color: color-mix(in srgb, var(--sc-workbench-accent, #0ea5e9) 38%, transparent); background: color-mix(in srgb, var(--sc-workbench-accent, #0ea5e9) 18%, transparent); }
+.wb-hdr-btn--pill { width: auto; height: 28px; padding: 0 9px; border-color: color-mix(in srgb, var(--sc-border-mute, rgba(127, 127, 127, .35)) 85%, transparent); color: var(--sc-text-primary, inherit); background: color-mix(in srgb, var(--sc-bg-surface, #fff) 45%, transparent); }
+.wb-hdr-btn--pill:hover, .wb-hdr-btn--pill:focus-visible { border-color: color-mix(in srgb, var(--sc-workbench-accent, #0ea5e9) 45%, transparent); background: color-mix(in srgb, var(--sc-workbench-accent, #0ea5e9) 14%, transparent); }
+.wb-immersive-dock { position: absolute; top: 8px; right: 10px; z-index: 20; display: inline-flex; align-items: center; gap: 2px; padding: 3px 5px; border: 1px solid color-mix(in srgb, var(--sc-border-mute, rgba(127, 127, 127, .3)) 85%, transparent); border-radius: 999px; background: color-mix(in srgb, var(--sc-workbench-toolbar-bg, var(--sc-bg-header, var(--sc-bg-surface, #fff))) 78%, transparent); box-shadow: 0 4px 16px rgba(0, 0, 0, .14); backdrop-filter: blur(12px) saturate(1.2); -webkit-backdrop-filter: blur(12px) saturate(1.2); opacity: .44; transition: opacity .18s ease, box-shadow .18s ease; }
+.wb-immersive-dock:hover, .wb-immersive-dock:focus-within, .wb-immersive-dock.is-open { opacity: 1; box-shadow: 0 6px 20px rgba(0, 0, 0, .2); }
+.wb-spotlight { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px; padding: 3px 10px; border-bottom: 1px solid color-mix(in srgb, var(--sc-workbench-accent, var(--primary-color, #3b82f6)) 30%, transparent); color: var(--sc-text-primary, inherit); background: color-mix(in srgb, var(--sc-workbench-accent, var(--primary-color, #3b82f6)) 10%, var(--sc-bg-surface, transparent)); font-size: 12px; }
 .wb-spotlight > :deep(.n-icon) { color: var(--sc-workbench-accent, var(--primary-color, #3b82f6)); }
 .wb-notice { flex: none; border-radius: 0; }
 .wb-notice :deep(.n-button) { margin-left: 6px; }
 .wb-stage { position: relative; display: flex; flex: 1; min-height: 0; flex-direction: column; }
-.wb-scroll { position: relative; flex: 1; min-height: 0; padding: var(--sc-workbench-padding, 10px); overflow: auto; scrollbar-width: none; -ms-overflow-style: none; }
+.wb-scroll { position: relative; flex: 1; min-height: 0; padding: var(--sc-workbench-padding, 4px); overflow: auto; scrollbar-width: none; -ms-overflow-style: none; }
 .wb-scroll::-webkit-scrollbar { width: 0; height: 0; display: none; }
-.sc-workbench-root[data-sc-minimal-actions-placement='outside'] .wb-scroll { padding: max(var(--sc-workbench-padding, 10px), 8px); }
+.wb-scroll.is-flush { padding: 0; }
+.sc-workbench-root[data-sc-minimal-actions-placement='outside'] .wb-scroll { padding: max(var(--sc-workbench-padding, 8px), 8px); }
 .wb-scroll.is-focused,
-.wb-scroll.is-grid { overflow: hidden; }
+.wb-scroll.is-grid,
+.wb-scroll.is-tabs { overflow: hidden; }
 .wb-grid--grid { display: grid; height: 100%; min-height: 0; }
 .wb-grid--tabs { height: 100%; }
 .wb-grid--tabs > .sc-workbench-panel { height: 100%; }
 /* 纵向堆叠：高度相对工作台可视区（cqh），旧浏览器回退到 vh。 */
 .wb-scroll.is-stack { container-type: size; }
-.wb-grid--stack { display: flex; flex-direction: column; gap: 10px; }
+.wb-grid--stack { display: flex; flex-direction: column; gap: 6px; }
 .wb-grid--stack > .sc-workbench-panel { height: max(60vh, 320px); height: max(60cqh, 320px); flex: none; }
 .wb-grid--stack > .sc-workbench-panel[data-sc-mobile-size='compact'] { height: max(36vh, 200px); height: max(36cqh, 200px); }
 .wb-grid--stack > .sc-workbench-panel[data-sc-mobile-size='tall'] { height: max(80vh, 420px); height: max(85cqh, 360px); }
@@ -1155,7 +1317,6 @@ onBeforeUnmount(() => {
 .wb-state p { margin: 0; }
 .wb-state__actions { display: inline-flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 .wb-state--overlay { position: absolute; inset: 0; }
-.wb-toolbar__tag--action { border: 0; font: inherit; font-size: 12px; cursor: pointer; }
 .wb-device-switch { display: inline-flex; padding: 2px; margin-right: 4px; border: 1px solid var(--sc-border-mute, rgba(127, 127, 127, .25)); border-radius: 8px; }
 .wb-device-switch__item { display: inline-grid; width: 28px; height: 24px; padding: 0; place-items: center; border: 0; border-radius: 6px; color: var(--sc-text-secondary, inherit); background: transparent; cursor: pointer; }
 .wb-device-switch__item.is-active { color: var(--sc-workbench-accent, var(--primary-color, #3b82f6)); background: color-mix(in srgb, var(--sc-workbench-accent, var(--primary-color, #3b82f6)) 14%, transparent); }
@@ -1169,14 +1330,28 @@ onBeforeUnmount(() => {
 .wb-design-shell > .wb-scroll { min-height: 0; }
 
 /* 布局级面板风格；全部基于 --sc-* 令牌，日间 / 夜间自动适配。 */
-.sc-workbench-root[data-sc-panel-style='flat'] :deep(.wb-panel:not(.is-minimal)) { border-color: transparent; box-shadow: none; }
+.sc-workbench-root[data-sc-workbench-flush='true'] :deep(.wb-panel) { border-radius: 0; }
+.sc-workbench-root[data-sc-workbench-flush='true'] :deep(.wb-panel:not(.is-minimal)) { box-shadow: none; }
+.sc-workbench-root[data-sc-panel-style='flat'] :deep(.wb-panel:not(.is-minimal)) { border-color: transparent; border-radius: var(--sc-workbench-panel-radius, 4px); box-shadow: none; }
 .sc-workbench-root[data-sc-panel-style='outlined'] :deep(.wb-panel:not(.is-minimal)) { border-color: var(--sc-border-strong, rgba(127, 127, 127, .45)); box-shadow: none; }
 .sc-workbench-root[data-sc-panel-style='outlined'] :deep(.wb-panel:not(.is-minimal) .wb-panel__header) { background: transparent; }
 .sc-workbench-root[data-sc-panel-style='glass'] :deep(.wb-panel:not(.is-minimal)) { border-color: color-mix(in srgb, var(--sc-border-mute, #888) 60%, transparent); background: color-mix(in srgb, var(--sc-bg-surface, #fff) 72%, transparent); backdrop-filter: blur(12px) saturate(1.2); -webkit-backdrop-filter: blur(12px) saturate(1.2); }
 .sc-workbench-root[data-sc-panel-style='glass'] :deep(.wb-panel:not(.is-minimal) .wb-panel__header) { background: transparent; }
 
+@media (hover: none) {
+  .wb-immersive-dock { opacity: 1; }
+}
+@media (max-width: 899px) {
+  .wb-hdr-btn--pill { width: 30px; padding: 0; border-color: transparent; background: transparent; }
+  .wb-hdr-btn__label { display: none; }
+}
 @media (max-width: 699px) {
   .wb-toolbar { padding: 4px 8px; }
-  .wb-scroll { padding: 8px; }
+  .wb-scroll { padding: var(--sc-workbench-padding, 4px); }
+  .wb-scroll.is-flush { padding: 0; }
+  .wb-hdr-tag { max-width: 112px; overflow: hidden; text-overflow: ellipsis; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wb-immersive-dock, .wb-hdr-btn, .wb-hdr-tag { transition: none; }
 }
 </style>

@@ -476,7 +476,14 @@ const changeAccent = (value: string | null) => {
             <NInputNumber :value="layout.grid.rows" :min="minimumWorkbenchRows(layout)" :max="WORKBENCH_LIMITS.maxRows" @update:value="changeRows" />
           </NFormItem>
           <NFormItem label="面板间距（px）">
-            <NInputNumber :value="layout.grid.gap" :min="0" :max="WORKBENCH_LIMITS.maxGap" @update:value="changeGap" />
+            <div class="wb-inspector__gap-control">
+              <NInputNumber :value="layout.grid.gap" :min="0" :max="WORKBENCH_LIMITS.maxGap" @update:value="changeGap" />
+              <div class="wb-inspector__gap-presets" role="group" aria-label="快捷间距">
+                <NButton size="tiny" :type="layout.grid.gap === 0 ? 'primary' : 'default'" :secondary="layout.grid.gap === 0" :quaternary="layout.grid.gap !== 0" @click="changeGap(0)">贴合</NButton>
+                <NButton size="tiny" :type="layout.grid.gap === 4 ? 'primary' : 'default'" :secondary="layout.grid.gap === 4" :quaternary="layout.grid.gap !== 4" @click="changeGap(4)">紧凑</NButton>
+                <NButton size="tiny" :type="layout.grid.gap === 8 ? 'primary' : 'default'" :secondary="layout.grid.gap === 8" :quaternary="layout.grid.gap !== 8" @click="changeGap(8)">标准</NButton>
+              </div>
+            </div>
           </NFormItem>
         </template>
         <p class="wb-inspector__section">外观（两端共用）</p>
@@ -523,6 +530,8 @@ const changeAccent = (value: string | null) => {
 .wb-inspector__header small { color: var(--sc-text-secondary, #888); font-family: monospace; }
 .wb-inspector__form { display: flex; flex-direction: column; gap: 10px; }
 .wb-inspector__row { display: flex; width: 100%; align-items: center; gap: 6px; }
+.wb-inspector__gap-control { display: flex; width: 100%; flex-direction: column; gap: 6px; }
+.wb-inspector__gap-presets { display: flex; gap: 4px; }
 .wb-inspector__rect { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .wb-inspector__alert { font-size: 12px; }
 .wb-inspector__hint { margin: 0; color: var(--sc-text-secondary, #888); font-size: 12px; line-height: 1.5; }

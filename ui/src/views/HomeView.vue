@@ -46,12 +46,18 @@ const isWorkbenchChannel = computed(() => (
   && !!chat.currentWorldId
 ))
 const workbenchImmersive = ref(false)
+const workbenchDesigning = ref(false)
 const immersiveActive = computed(() => isWorkbenchChannel.value && workbenchImmersive.value)
+const workbenchHeaderHidden = computed(() => immersiveActive.value || (isWorkbenchChannel.value && workbenchDesigning.value))
 watch(() => [chat.curChannel?.id, chat.currentWorldId], () => {
   workbenchImmersive.value = false
+  workbenchDesigning.value = false
 })
 watch(isWorkbenchChannel, (value) => {
-  if (!value) workbenchImmersive.value = false
+  if (!value) {
+    workbenchImmersive.value = false
+    workbenchDesigning.value = false
+  }
 })
 
 // 讨论区面板：首次打开后保持挂载（关闭时仅隐藏），保留其中 iframe 的会话状态。
@@ -418,8 +424,8 @@ onBeforeUnmount(() => {
 
 <template>
   <main class="h-screen sc-app-shell" :class="{ 'sc-app-shell--immersive': immersiveActive }">
-    <n-layout-header v-show="!immersiveActive" class="sc-layout-header">
-      <chat-header :sidebar-collapsed="computedCollapsed" @toggle-sidebar="toggleSidebar" />
+    <n-layout-header v-show="!workbenchHeaderHidden" class="sc-layout-header">
+      <chat-header :sidebar-collapsed="computedCollapsed" :workbench-active="isWorkbenchChannel" @toggle-sidebar="toggleSidebar" />
     </n-layout-header>
 
     <n-layout
@@ -427,7 +433,7 @@ onBeforeUnmount(() => {
       :class="{ 'sc-layout-root--observer': chat.isObserver }"
       has-sider
       position="absolute"
-      :style="{ marginTop: immersiveActive ? '0' : '3.5rem' }"
+      :style="{ marginTop: workbenchHeaderHidden ? '0' : '3.5rem' }"
     >
       <n-layout-sider
         class="sc-layout-sider"
@@ -473,6 +479,7 @@ onBeforeUnmount(() => {
               v-if="isWorkbenchChannel && chat.curChannel"
               v-show="!deepLinkPending && !deepLinkError"
               v-model:immersive="workbenchImmersive"
+              v-model:designing="workbenchDesigning"
               :channel="chat.curChannel"
               :world-id="chat.currentWorldId"
               :is-mobile="isMobileViewport"

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRaw, watch } from 'vue'
-import { NAlert, NButton, NButtonGroup, NCheckbox, NDropdown, NIcon, NInput, NSpace, NTag, NTooltip, useMessage } from 'naive-ui'
-import { AlertCircle, CircleCheck, CloudLock, CloudUpload, Folder, LayoutBoard, Refresh, Rotate2, Search, Star } from '@vicons/tabler'
+import { NAlert, NButton, NButtonGroup, NCheckbox, NDropdown, NIcon, NInput, NSpace, NTag, NTooltip, useMessage, type DropdownOption } from 'naive-ui'
+import { AlertCircle, CircleCheck, CloudLock, CloudUpload, DotsVertical, Folder, LayoutBoard, Refresh, Rotate2, Search, Star } from '@vicons/tabler'
 import { api } from '@/stores/_config'
 import { chatEvent, useChatStore } from '@/stores/chat'
 import { useDisplayStore } from '@/stores/display'
@@ -65,6 +65,10 @@ let searchTimer: ReturnType<typeof setTimeout> | null = null
 let focusListener: (() => void) | null = null
 let sourceRequest: Promise<void> | null = null
 let sourceRequestWorldId = ''
+const boardRoot = ref<HTMLElement | null>(null)
+const isCompactToolbar = ref(false)
+let toolbarResizeObserver: ResizeObserver | null = null
+const hasLayoutBackup = ref(false)
 let layoutBackup: Record<string, { x: number; y: number; width?: number; pinned?: boolean }> | null = null
 let lifecycleRequestId = ''
 const editorRef = ref<InstanceType<typeof WorldClueEditorModal> | null>(null)
@@ -112,6 +116,7 @@ async function switchScope(next: WorldClueBoardScope) {
     cancelConnection()
     temporaryPlacementMap.clear()
     layoutBackup = null
+    hasLayoutBackup.value = false
     await board.load(worldId, { scope: next, force: next === 'shared' })
     if (props.worldId !== worldId || String(user.info.id || '') !== userId || scope.value !== next) return
     await nextTick()
@@ -182,6 +187,24 @@ const folderDropdownOptions = computed(() => [
   ...clueOptions.value.map(option => ({ label: option.label, key: option.value })),
 ])
 const selectedFolderLabel = computed(() => clueOptions.value.find(option => option.value === selectedFolderId.value)?.label || '全部文件夹')
+const compactActionOptions = computed<DropdownOption[]>(() => {
+  const locked = interactionLocked.value || boardReadonly.value || switchingScope.value
+  return [
+    { key: 'arrange-current', label: '整理当前视图', disabled: locked },
+    { key: 'arrange-selected', label: '整理所选', disabled: locked || !selectedIds.value.size },
+    { key: 'restore-layout', label: '恢复布局', disabled: locked || !hasLayoutBackup.value },
+    { type: 'divider', key: 'filter-divider' },
+    { key: 'toggle-only-search', label: `${onlySearchResults.value ? '✓ ' : ''}仅显示搜索结果` },
+  ]
+})
+function handleCompactAction(key: string | number) {
+  switch (key) {
+    case 'arrange-current': arrangeCurrent(); break
+    case 'arrange-selected': arrangeSelected(); break
+    case 'restore-layout': restoreLayout(); break
+    case 'toggle-only-search': onlySearchResults.value = !onlySearchResults.value; break
+  }
+}
 
 function relationId(source: string, target: string, kind: string, label = '') {
   let hash = 2166136261
@@ -628,9 +651,12 @@ function arrangeSelected() {
 function arrangeFor(targetIds: Set<string>) {
   if (interactionLocked.value || boardReadonly.value || switchingScope.value) return
   if (!targetIds.size) return
-  if (!layoutBackup) layoutBackup = scope.value === 'shared'
-    ? Object.fromEntries(nodeLayouts.value.map(node => [node.id, { x: node.x, y: node.y, width: node.width, pinned: node.pinned }]))
-    : { ...(session.value?.document.placements || {}) }
+  if (!layoutBackup) {
+    layoutBackup = scope.value === 'shared'
+      ? Object.fromEntries(nodeLayouts.value.map(node => [node.id, { x: node.x, y: node.y, width: node.width, pinned: node.pinned }]))
+      : { ...(session.value?.document.placements || {}) }
+    hasLayoutBackup.value = true
+  }
   const visibleNodes = nodeLayouts.value.filter(node => !hiddenIds.value.has(node.id))
   const positions = arrangeLayouts(visibleNodes, targetIds, relations.value)
   if (scope.value === 'shared') { if (positions.size) board.putSharedPlacements(Object.fromEntries(positions)); return }
@@ -644,6 +670,7 @@ function restoreLayout() {
   if (!layoutBackup) return
   const backup = layoutBackup
   layoutBackup = null
+  hasLayoutBackup.value = false
   if (scope.value === 'shared') { board.putSharedPlacements(backup); return }
   updateBoard(document => { document.placements = { ...backup } })
 }
@@ -808,10 +835,21 @@ watch(() => [props.worldId, user.info.id] as const, () => {
   interactionLocked.value = false
   temporaryPlacementMap.clear()
   layoutBackup = null
+  hasLayoutBackup.value = false
   void initialLoad()
 })
 
 onMounted(() => {
+  if (typeof ResizeObserver !== 'undefined' && boardRoot.value) {
+    const syncCompact = (width: number) => {
+      if (width > 0) isCompactToolbar.value = width < 860
+    }
+    syncCompact(boardRoot.value.getBoundingClientRect().width)
+    toolbarResizeObserver = new ResizeObserver((entries) => {
+      syncCompact(entries[entries.length - 1]?.contentRect.width || 0)
+    })
+    toolbarResizeObserver.observe(boardRoot.value)
+  }
   board.startRealtime()
   void initialLoad()
   const handleConnected = () => { void refreshSource(); if (!drawingUnsaved.value) void board.refreshOnFocus() }
@@ -853,6 +891,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  toolbarResizeObserver?.disconnect()
+  toolbarResizeObserver = null
   initialEpoch += 1
   if (searchTimer) clearTimeout(searchTimer)
   sourceEpoch.value += 1
@@ -866,10 +906,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="world-clue-board-app">
+  <section ref="boardRoot" class="world-clue-board-app" :class="{ 'is-compact-toolbar': isCompactToolbar }">
     <header class="world-clue-board-app__toolbar">
       <div class="world-clue-board-app__title">
-        <strong>线索板</strong><span>已载入 {{ loadedCount }} 条</span>
+        <strong :title="`线索板（已载入 ${loadedCount} 条）`">线索板</strong><span v-if="!isCompactToolbar">已载入 {{ loadedCount }} 条</span>
         <NButtonGroup><NButton size="small" :type="scope === 'personal' ? 'primary' : 'default'" :disabled="switchingScope" @click="switchScope('personal')">个人</NButton><NButton size="small" :type="scope === 'shared' ? 'primary' : 'default'" :disabled="switchingScope" @click="switchScope('shared')">协作</NButton></NButtonGroup>
         <NTooltip v-if="scope === 'shared'">
           <template #trigger>
@@ -897,12 +937,26 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </div>
-        <NCheckbox v-model:checked="onlySearchResults">仅显示结果</NCheckbox>
-        <NButtonGroup>
-          <NButton size="small" :disabled="interactionLocked || boardReadonly || switchingScope" @click="arrangeCurrent"><template #icon><LayoutBoard /></template>整理当前视图</NButton>
-          <NButton size="small" :disabled="interactionLocked || boardReadonly || switchingScope || !selectedIds.size" @click="arrangeSelected">整理所选</NButton>
-          <NButton size="small" :disabled="interactionLocked || boardReadonly || switchingScope || !layoutBackup" @click="restoreLayout"><template #icon><Rotate2 /></template>恢复</NButton>
-        </NButtonGroup>
+        <template v-if="isCompactToolbar">
+          <NDropdown trigger="click" :options="compactActionOptions" placement="bottom-end" @select="handleCompactAction">
+            <NTooltip>
+              <template #trigger>
+                <button type="button" class="world-clue-board-app__filter-button" :class="{ 'is-active': onlySearchResults }" aria-label="更多画板操作">
+                  <NIcon :size="18"><DotsVertical /></NIcon>
+                </button>
+              </template>
+              整理与筛选
+            </NTooltip>
+          </NDropdown>
+        </template>
+        <template v-else>
+          <NCheckbox v-model:checked="onlySearchResults">仅显示结果</NCheckbox>
+          <NButtonGroup>
+            <NButton size="small" :disabled="interactionLocked || boardReadonly || switchingScope" @click="arrangeCurrent"><template #icon><LayoutBoard /></template>整理当前视图</NButton>
+            <NButton size="small" :disabled="interactionLocked || boardReadonly || switchingScope || !selectedIds.size" @click="arrangeSelected">整理所选</NButton>
+            <NButton size="small" :disabled="interactionLocked || boardReadonly || switchingScope || !hasLayoutBackup" @click="restoreLayout"><template #icon><Rotate2 /></template>恢复</NButton>
+          </NButtonGroup>
+        </template>
       </div>
     </header>
     <NAlert v-if="searchError" type="warning" closable @close="searchError = ''">{{ searchError }}</NAlert>
@@ -979,18 +1033,19 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .world-clue-board-app { position: relative; display: flex; width: 100%; height: 100%; min-height: 0; flex-direction: column; color: var(--sc-text-primary); background: var(--sc-bg-surface); }
-.world-clue-board-app__toolbar { position: relative; z-index: 70; display: flex; min-height: 54px; align-items: center; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--sc-border-mute); background: color-mix(in srgb, var(--sc-bg-elevated) 94%, transparent); }
-.world-clue-board-app__title { display: flex; min-width: max-content; align-items: center; gap: 8px; }
+.world-clue-board-app__toolbar { position: relative; z-index: 70; display: flex; min-height: 40px; align-items: center; gap: 8px; padding: 4px 10px; border-bottom: 1px solid var(--sc-border-mute); background: color-mix(in srgb, var(--sc-bg-elevated) 94%, transparent); }
+.world-clue-board-app__title { display: flex; min-width: max-content; align-items: center; gap: 6px; }
 .world-clue-board-app__title span { color: var(--sc-text-secondary); font-size: 12px; }
 .world-clue-board-app__sync-status { display: inline-grid; width: 24px; height: 28px; flex: 0 0 24px; place-items: center; color: var(--sc-text-secondary); }
 .world-clue-board-app__sync-status.is-readonly { color: var(--sc-text-secondary); }
 .world-clue-board-app__sync-status.is-error { color: var(--error-color, #d03050); }
 .world-clue-board-app__sync-status.is-syncing { color: var(--warning-color, #f0a020); }
 .world-clue-board-app__sync-status.is-synced { color: var(--success-color, #18a058); }
-.world-clue-board-app__toolbar-actions { display: flex; min-width: 0; flex: 1; align-items: center; justify-content: flex-end; gap: 7px; flex-wrap: wrap; }
-.world-clue-board-app__filter-button { display: grid; width: 30px; height: 30px; padding: 0; place-items: center; color: var(--sc-text-secondary); border: 1px solid transparent; border-radius: 7px; background: transparent; cursor: pointer; }
+.world-clue-board-app__toolbar-actions { display: flex; min-width: 0; flex: 1; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: nowrap; }
+.world-clue-board-app__filter-button { display: grid; width: 28px; height: 28px; padding: 0; place-items: center; color: var(--sc-text-secondary); border: 1px solid transparent; border-radius: 7px; background: transparent; cursor: pointer; }
 .world-clue-board-app__filter-button:hover, .world-clue-board-app__filter-button.is-active { color: var(--primary-color, #3388de); border-color: color-mix(in srgb, var(--primary-color, #3388de) 45%, transparent); background: color-mix(in srgb, var(--primary-color, #3388de) 14%, transparent); }
-.world-clue-board-app__search { position: relative; width: 210px; }
+.world-clue-board-app__search { position: relative; width: 200px; min-width: 96px; }
+.world-clue-board-app.is-compact-toolbar .world-clue-board-app__search { flex: 0 1 160px; width: auto; }
 .world-clue-board-app__search-results { position: absolute; top: calc(100% + 5px); right: 0; width: min(360px, calc(100vw - 28px)); max-height: 360px; padding: 5px; overflow-y: auto; border: 1px solid var(--sc-border-mute); border-radius: 9px; background: var(--sc-bg-elevated); box-shadow: 0 10px 28px #0004; }
 .world-clue-board-app__search-results button { display: flex; width: 100%; flex-direction: column; gap: 2px; padding: 7px 9px; text-align: left; color: var(--sc-text-primary); border: 0; border-radius: 6px; background: transparent; cursor: pointer; }
 .world-clue-board-app__search-results button:hover, .world-clue-board-app__search-results button:focus-visible { background: color-mix(in srgb, var(--primary-color, #3388de) 12%, transparent); outline: none; }
@@ -1005,5 +1060,5 @@ onBeforeUnmount(() => {
 .world-clue-board-app__body > .clue-board-canvas { position: absolute; inset: 0; }
 .world-clue-board-app__body > .clue-board-inspector { position: absolute; z-index: 5; top: 12px; right: 12px; }
 .world-clue-board-app__loading { display: grid; width: 100%; height: 100%; place-items: center; color: var(--sc-text-secondary); }
-@media (max-width: 760px) { .world-clue-board-app__toolbar { align-items: flex-start; flex-direction: column; } .world-clue-board-app__title { min-width: 0; flex-wrap: wrap; } .world-clue-board-app__toolbar-actions { width: 100%; justify-content: flex-start; } .world-clue-board-app__hint { flex-basis: 100%; } }
+@media (max-width: 460px) { .world-clue-board-app__toolbar { align-items: flex-start; flex-direction: column; } .world-clue-board-app__title { min-width: 0; flex-wrap: wrap; } .world-clue-board-app__toolbar-actions { width: 100%; justify-content: flex-start; } .world-clue-board-app__search { flex: 1; } .world-clue-board-app__hint { flex-basis: 100%; } }
 </style>

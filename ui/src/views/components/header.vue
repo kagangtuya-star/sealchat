@@ -31,8 +31,9 @@ const AdminSettings = defineAsyncComponent(() => import('../admin/admin-settings
 
 const { t } = useI18n()
 
-const props = withDefaults(defineProps<{ sidebarCollapsed?: boolean }>(), {
+const props = withDefaults(defineProps<{ sidebarCollapsed?: boolean; workbenchActive?: boolean }>(), {
   sidebarCollapsed: false,
+  workbenchActive: false,
 })
 
 const sidebarCollapsed = computed(() => props.sidebarCollapsed)
@@ -1044,7 +1045,7 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
   <div
     class="sc-header flex justify-between items-center w-full px-2"
     data-sc-ui="header"
-    :class="{ 'sc-header--observer': isObserver && !channelTitleExpanded, 'sc-header--title-expanded': channelTitleExpanded }"
+    :class="{ 'sc-header--observer': isObserver && !channelTitleExpanded, 'sc-header--title-expanded': channelTitleExpanded, 'sc-header--workbench': props.workbenchActive }"
     style="height: 3.5rem;"
   >
     <div class="sc-channel-heading">
@@ -1071,6 +1072,11 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
             {{ channelAggregateBadge.label }}
           </span>
         </div>
+        <span
+          v-if="props.workbenchActive && !isObserver"
+          id="sc-workbench-header-status"
+          class="sc-workbench-header-status"
+        />
       </div>
 
       <!-- <n-button>登录</n-button>
@@ -1089,6 +1095,12 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
     </div>
 
     <div v-if="!isObserver" class="sc-actions flex items-center">
+      <div
+        v-if="props.workbenchActive"
+        id="sc-workbench-header-actions"
+        class="sc-workbench-header-actions"
+        data-sc-ui="workbench-toolbar"
+      />
       <n-popover trigger="click" placement="bottom-end" :show="presencePopoverVisible"
         @update:show="presencePopoverVisible = $event">
         <template #trigger>
@@ -1210,7 +1222,7 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
         <span>频道应用</span>
       </n-tooltip>
 
-      <n-tooltip placement="bottom" trigger="hover">
+      <n-tooltip v-if="!props.workbenchActive" placement="bottom" trigger="hover">
         <template #trigger>
           <button type="button" class="sc-icon-button action-toggle-button" :class="{ 'is-active': actionRibbonActive }"
             @click="toggleActionRibbon" :aria-pressed="actionRibbonActive" aria-label="更多跑团功能">
@@ -1664,6 +1676,31 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
   gap: 0.45rem;
 }
 
+.sc-workbench-header-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-left: 0.5rem;
+  flex: 0 0 auto;
+}
+
+.sc-workbench-header-status:empty {
+  display: none;
+}
+
+.sc-workbench-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  padding-right: 0.45rem;
+  margin-right: 0.1rem;
+  border-right: 1px solid var(--sc-border-mute);
+}
+
+.sc-workbench-header-actions:empty {
+  display: none;
+}
+
 .sc-channel-heading {
   min-width: 0;
   flex: 0 1 auto;
@@ -2005,6 +2042,16 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
 @media (max-width: 640px) {
   .sc-actions {
     gap: 0.32rem;
+  }
+
+  .sc-workbench-header-status {
+    margin-left: 0.3rem;
+  }
+
+  .sc-workbench-header-actions {
+    gap: 0.12rem;
+    padding-right: 0.3rem;
+    margin-right: 0.05rem;
   }
 
   .sc-header--observer {

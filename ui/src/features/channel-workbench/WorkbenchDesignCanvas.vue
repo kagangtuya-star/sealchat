@@ -224,7 +224,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .wb-design { position: relative; display: grid; min-height: 100%; touch-action: none; user-select: none; }
 .wb-design__cell { border-radius: 4px; background: color-mix(in srgb, var(--sc-text-secondary, #888) 8%, transparent); pointer-events: none; }
-.wb-design__panel { position: relative; z-index: 1; display: flex; min-width: 0; min-height: 0; gap: 6px; padding: 8px 10px; overflow: hidden; border: 1px solid var(--sc-border-strong, rgba(127, 127, 127, .35)); border-radius: var(--sc-workbench-panel-radius, 10px); color: var(--sc-text-primary, inherit); background: var(--sc-workbench-panel-bg, var(--sc-bg-elevated, #fff)); cursor: grab; outline: none; }
+.wb-design__panel { position: relative; z-index: 1; display: flex; min-width: 0; min-height: 0; gap: 6px; padding: 8px 10px; overflow: hidden; border: 1px solid var(--sc-border-strong, rgba(127, 127, 127, .35)); border-radius: var(--sc-workbench-panel-radius, 6px); color: var(--sc-text-primary, inherit); background: var(--sc-workbench-panel-bg, var(--sc-bg-elevated, #fff)); cursor: grab; outline: none; }
 .wb-design__panel:focus-visible, .wb-design__panel.is-selected { border-color: var(--sc-workbench-accent, var(--primary-color, #3b82f6)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--sc-workbench-accent, var(--primary-color, #3b82f6)) 40%, transparent); }
 .wb-design__panel.has-issue { border-style: dashed; border-color: var(--sc-color-warning, #f0a020); }
 .wb-design__panel.is-dragging { opacity: .45; }
