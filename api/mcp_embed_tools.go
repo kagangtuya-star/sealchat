@@ -86,6 +86,8 @@ type mcpEmbedSummaryDTO struct {
 	SharedRef        bool                           `json:"sharedRef"`
 	UpdatedAt        int64                          `json:"updatedAt"`
 	Theater          mcpEmbedTheaterRef             `json:"theater"`
+	// App summarizes a Channel App instance; absent for ordinary embeds.
+	App *service.ChannelAppView `json:"app,omitempty"`
 }
 
 type mcpEmbedDetailDTO struct {
@@ -165,6 +167,21 @@ func mcpEmbedFind(channelID, formID string) (*service.ChannelIFormView, error) {
 func mcpEmbedTheaterURLs(ctx context.Context, worldID, channelID, formID string) (string, []string, string) {
 	query := url.Values{"world": {worldID}, "channel": {channelID}}
 	internalPath := "#/internal/iform/" + url.PathEscape(formID) + "?" + query.Encode()
+	base := "/" + strings.Trim(mcpConfigSnapshot().WebUrl, "/")
+	if base != "/" {
+		base += "/"
+	}
+	urls := mcpBuildPublicURLs(ctx, base+internalPath)
+	if len(urls) == 0 {
+		return "", nil, internalPath
+	}
+	return urls[0], urls[1:], internalPath
+}
+
+// mcpBuildPublicURLs prefixes an absolute site path with each configured
+// public origin, primary domain first; the current MCP origin is only a
+// fallback when no public origin is configured.
+func mcpBuildPublicURLs(ctx context.Context, sitePath string) []string {
 	cfg := mcpConfigSnapshot()
 	scheme := "https"
 	requestOrigin := ""
@@ -178,18 +195,11 @@ func mcpEmbedTheaterURLs(ctx context.Context, worldID, channelID, formID string)
 	if len(origins) == 0 && requestOrigin != "" {
 		origins = []string{requestOrigin}
 	}
-	base := "/" + strings.Trim(cfg.WebUrl, "/")
-	if base != "/" {
-		base += "/"
-	}
 	urls := make([]string, 0, len(origins))
 	for _, origin := range origins {
-		urls = append(urls, origin+base+internalPath)
+		urls = append(urls, origin+sitePath)
 	}
-	if len(urls) == 0 {
-		return "", nil, internalPath
-	}
-	return urls[0], urls[1:], internalPath
+	return urls
 }
 
 func mcpEmbedSummary(ctx context.Context, worldID, channelID string, item *service.ChannelIFormView) mcpEmbedSummaryDTO {
@@ -208,6 +218,7 @@ func mcpEmbedSummary(ctx context.Context, worldID, channelID string, item *servi
 		TemplateMissing: item.TemplateMissing, TemplateArchived: item.TemplateArchived,
 		WorldShared: item.WorldShared, SharedRef: item.SharedRef, UpdatedAt: form.UpdatedAt.UnixMilli(),
 		Theater: mcpEmbedTheaterRef{WorldID: worldID, ChannelID: channelID, FormID: form.ID, URL: primary, AlternateURLs: alternates, InternalPath: internalPath},
+		App:     item.App,
 	}
 }
 
@@ -276,12 +287,12 @@ func mcpEmbedWriteRefResult(ctx context.Context, ch *model.ChannelModel, formID 
 	})
 }
 
-func mcpEmbedWriteResult(ctx context.Context, a *service.MCPActor, ch *model.ChannelModel, formID string, changed bool) (any, error) {
+func mcpEmbedWriteResult(ctx context.Context, a *service.MCPActor, ch *model.ChannelModel, formID string, changed bool, readScope string) (any, error) {
 	item, err := mcpEmbedFind(ch.ID, formID)
 	if err != nil {
 		return nil, err
 	}
-	if a.Allows("embed:read") {
+	if a.Allows(readScope) {
 		return struct {
 			mcpItem[mcpEmbedDetailDTO]
 			Changed bool `json:"changed"`
@@ -325,6 +336,12 @@ func mcpEmbedSaveMutation(a *service.MCPActor, ch *model.ChannelModel, in mcpEmb
 }
 
 func mcpEmbedSave(ctx context.Context, a *service.MCPActor, in mcpEmbedSaveInput) (any, error) {
+	return mcpEmbedSaveProjected(ctx, a, in, "embed:read")
+}
+
+// mcpEmbedSaveProjected returns the full detail only when readScope is granted,
+// so write-only credentials never read back existing source code.
+func mcpEmbedSaveProjected(ctx context.Context, a *service.MCPActor, in mcpEmbedSaveInput, readScope string) (any, error) {
 	ch, err := mcpEmbedChannel(a, in.WorldID, in.ChannelID)
 	if err != nil {
 		return nil, err
@@ -349,7 +366,7 @@ func mcpEmbedSave(ctx context.Context, a *service.MCPActor, in mcpEmbedSaveInput
 		if err != nil {
 			return nil, err
 		}
-		result, projectionErr := mcpEmbedWriteResult(ctx, a, ch, formID, changed)
+		result, projectionErr := mcpEmbedWriteResult(ctx, a, ch, formID, changed, readScope)
 		if projectionErr != nil {
 			// The embed mutation and upload consumption are already durable.
 			// Return the stable write reference instead of encouraging a replay.
@@ -361,7 +378,7 @@ func mcpEmbedSave(ctx context.Context, a *service.MCPActor, in mcpEmbedSaveInput
 	if err != nil {
 		return nil, err
 	}
-	return mcpEmbedWriteResult(ctx, a, ch, formID, changed)
+	return mcpEmbedWriteResult(ctx, a, ch, formID, changed, readScope)
 }
 
 func mcpEmbedTools() []mcpToolSpec {

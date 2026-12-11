@@ -8,6 +8,7 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 
+	"sealchat/model"
 	"sealchat/service"
 )
 
@@ -111,13 +112,22 @@ func channelAppImportSource(c *fiber.Ctx) (service.ChannelAppImportSource, func(
 }
 
 func broadcastChannelAppChannels(c *fiber.Ctx, channelIDs []string) {
-	_ = broadcastIFormSnapshotsForChannels(getCurUser(c), channelIDs)
+	broadcastChannelAppChannelsByUser(getCurUser(c), channelIDs)
 }
 
 func broadcastWorldChannelAppChange(c *fiber.Ctx, worldID, worldAppID string) {
+	broadcastWorldChannelAppChangeByUser(getCurUser(c), worldID, worldAppID)
+}
+
+// The ByUser variants serve transports without a Fiber context (MCP).
+func broadcastChannelAppChannelsByUser(user *model.UserModel, channelIDs []string) {
+	_ = broadcastIFormSnapshotsForChannels(user, channelIDs)
+}
+
+func broadcastWorldChannelAppChangeByUser(user *model.UserModel, worldID, worldAppID string) {
 	channels, err := service.ChannelAppAffectedChannels(worldID, worldAppID)
 	if err == nil {
-		broadcastChannelAppChannels(c, channels)
+		broadcastChannelAppChannelsByUser(user, channels)
 	}
 }
 
