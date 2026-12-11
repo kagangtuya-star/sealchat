@@ -14,7 +14,7 @@ Key 只用于 `/mcp` 和专用上传端点，不能认证账号或平台管理 A
 
 关闭平台后可以在个人信息查看和撤销已有 Key，但不能新建、编辑或轮换。停用模块只使对应授权暂时无效，保留 Key 保存的 scopes；编辑时允许保留或删除已有授权，但不能新增当前平台未开放的 scope。撤销、降权或关闭平台阻止后续调用，不能回滚已提交写入或取消已接受的原生 AI 任务。轮换使旧 secret 立即失效，不延长到期时间。
 
-SealChat MCP 同时支持 **Personal API Key / PAT** 和 **OAuth 2.1 Authorization Code + PKCE**。PAT 适合 Claude、Codex 和支持自定义 Bearer 的普通 MCP Client；OAuth 主要用于 ChatGPT 等标准 OAuth MCP Client。两种凭证最终解析成同一个 `MCPActor`，复用相同工具、24 个 scopes、实时业务 ACL、限流和审计日志。OAuth access/refresh token 不能认证普通 SealChat REST API，也不会转换成网页登录 token。
+SealChat MCP 同时支持 **Personal API Key / PAT** 和 **OAuth 2.1 Authorization Code + PKCE**。PAT 适合 Claude、Codex 和支持自定义 Bearer 的普通 MCP Client；OAuth 主要用于 ChatGPT 等标准 OAuth MCP Client。两种凭证最终解析成同一个 `MCPActor`，复用相同工具、30 个 scopes、实时业务 ACL、限流和审计日志。OAuth access/refresh token 不能认证普通 SealChat REST API，也不会转换成网页登录 token。
 
 ## ChatGPT OAuth
 
@@ -57,7 +57,7 @@ OAuth 直接调用缺少 scope 的工具时，仅当工具要求的 scopes 仍�
 1. 确认 MCP 已开启、模块 scopes 已开放，ChatGPT 选择 OAuth 且没有 client secret。
 2. 在实际连接域名读取两个根 discovery 路径，核对 issuer、resource、authorize/token URL 和 HTTPS；子路径部署的反向代理也要转发根 well-known 路径。
 3. `invalid_host` 检查 `config.domain` 和代理 Host；`https_required` 检查 trusted proxy 与 forwarded proto，不通过信任任意 Host 解决。
-4. `invalid_scope` 检查请求是否只含 24 个已知 scope 且平台当前开放；`invalid_client/invalid_request` 检查固定 client/redirect、resource、S256 和 form 编码。
+4. `invalid_scope` 检查请求是否只含 30 个已知 scope 且平台当前开放；`invalid_client/invalid_request` 检查固定 client/redirect、resource、S256 和 form 编码。
 5. `expired/invalid_grant` 检查授权超时、服务重启、跨 domain、code 重放、verifier、连接撤销和 refresh rotation，重新连接获取新请求。MCP 401 可先查看 `resource_metadata` challenge，再检查用户状态和 access token 到期；503 检查平台开关，429 检查公开端点 IP 限流或共用用户限流。authorize 的 `temporarily_unavailable` 也可能是 CIMD 不可达/不符合必要能力或临时 store 已满。
 
 真实 ChatGPT OAuth 联调仍需要部署域名、HTTPS/代理配置及根 well-known 路由；默认模式还需要服务器可访问固定 CIMD URL，显式兼容模式无需这项出站访问。本地 stub/HTTP 测试不代表 ChatGPT 端到端连接已验证。
@@ -77,7 +77,7 @@ ChatGPT 仍填写原公开 `/mcp` 地址并选择 OAuth/CIMD，无需新建 clie
 
 ## Scopes 与工具
 
-原有 28 个工具、17 个 scope ID 保持不变；小剧场第一期新增 7 个工具及 5 个 scopes；频道嵌入（小剧场第二期）新增 4 个工具及 `embed:read`、`embed:write` 2 个 scopes。模块的“读写”明确展开为下表中的读取与写入 scopes，不使用通配符。Theater 与频道嵌入模块默认关闭；控制、截图、聊天副作用额外授权默认关闭。旧 Key 不会自动获得新增 scopes，`theater:write` 也不包含 `embed:write`。
+原有 28 个工具、17 个 scope ID 保持不变；小剧场第一期新增 7 个工具及 5 个 scopes；频道嵌入（小剧场第二期）新增 4 个工具及 `embed:read`、`embed:write` 2 个 scopes。模块的“读写”明确展开为下表中的读取与写入 scopes，不使用通配符。Theater 与频道嵌入模块默认关闭；控制、截图、聊天副作用额外授权默认关闭。旧 Key 不会自动获得新增 scopes，`theater:write` 也不包含 `embed:write`。频道应用与布局频道新增 4 个工具（`channel_app_read`、`channel_app_manage`、`workbench_read`、`workbench_edit`）及 6 个 scopes，合计 47 个工具、30 个 scopes；两个模块默认关闭（`mcp.channelApp` / `mcp.workbench` 为 `off`），`channel_app:admin` 与 `channel_app:token` 是默认关闭的额外授权，只在 `channelApp: write` 且分别开启 `channelAppAdmin` / `channelAppToken` 时开放。
 
 | Scope | 工具 |
 | --- | --- |
@@ -107,6 +107,12 @@ ChatGPT 仍填写原公开 `/mcp` 地址并选择 OAuth/CIMD，无需新建 clie
 | `theater:chat` | control 执行保存的 `chat.send/insert/random-table` 时的额外权限，不是通用发送接口 |
 | `embed:read` | `embed_read`、`embed_catalog` |
 | `embed:write` | `embed_save`、`embed_delete`；仍需频道 iForm 管理权限，不含平台模板管理 |
+| `channel_app:read` | `channel_app_read`（catalog、template_get、world_list、world_get、instance_list） |
+| `channel_app:write` | `channel_app_manage` 的世界应用、实例与网页控件操作 |
+| `channel_app:admin`（额外） | `channel_app_manage` 的 `platform_template_*`，仍需实时平台管理员权限 |
+| `channel_app:token`（额外） | `channel_app_manage` 的 `world_token_reset`；与 `channel_app:admin` 同时需要才能 `platform_template_backend_set` |
+| `workbench:read` | `workbench_read`（get、catalog、export） |
+| `workbench:write` | `workbench_edit`（set_mode、save_layout、patch_layout、apply_document、presentation） |
 
 `tools/list` 返回当前 Key 与平台上限允许的工具；直接调用隐藏工具仍拒绝。`sealchat_capabilities` 描述能力上限，具体世界、频道及资源仍实时校验。`world_list` 默认列出已加入且未归档的世界，显式 `includePublic` 只增加公开元数据，不授予内容权限。`channel_list` 只返回实际可见频道。
 
@@ -182,8 +188,9 @@ HTTP 层区分 401（MCP 凭证无效）、403（Origin/HTTPS/上传 scope）、
 | `audio` | 复用实际 Audio 服务的 `maxUploadSizeMB`、MIME allowlist 和可选未知格式解码规则；消费时再次检测和解码 | `file:write` + `audio:write` | `audio_asset_import` 或 `theater_asset.audio_import` |
 | `theater_media` | 图片/视频分别采用 TheaterMedia `imageMaxSizeMB`/`videoMaxSizeMB`，`maxBytes` 是二者较大值；不受全局图片限制截断 | `file:write` + `theater:write` | `theater_asset.media_import/appearance_import` |
 | `text` | 最大 1 MiB，小型文本/HTML MIME；embed 消费另受平台源码上限（默认 128 KiB）限制 | `file:write` | `embed_save.sourceUploadId` |
+| `channel_app` | 最大 32 MiB，按实际字节魔数只接受 ZIP；不进图片压缩器，原样暂存 | `file:write` + `channel_app:write` | `channel_app_manage` 的 `packageUploadId`（world_import/world_update_source/world_install/platform_template_create/update） |
 
-未知 profile 返回 `invalid_argument`。显式 profile 通过返回路径中的 query 传递，例如 `?profile=theater_media`，不放入 multipart 字段。profile 只控制传输约束，不代表业务归属；Audio/Theater 在实际消费时仍执行自身格式、范围、配额及实时权限检查。使用 `audio` 上传 Theater BGM 时上传需要 `audio:write`，导入另需 `theater:write`。已有 attachment 上传仍可交给原生业务检测并转换为 Audio/Theater 资源。
+`channel_app` 上传只做传输与 ZIP 类型检查；消费时由原生应用包校验（条目、路径、manifest v1 与后台 Worker 编译）再次完整校验。消费失败会解除认领，可修正参数后用同一 uploadId 重试（例如改用 `updateExisting: true`），成功消费后删除临时附件且不可重放。未知 profile 返回 `invalid_argument`。显式 profile 通过返回路径中的 query 传递，例如 `?profile=theater_media`，不放入 multipart 字段。profile 只控制传输约束，不代表业务归属；Audio/Theater 在实际消费时仍执行自身格式、范围、配额及实时权限检查。使用 `audio` 上传 Theater BGM 时上传需要 `audio:write`，导入另需 `theater:write`。已有 attachment 上传仍可交给原生业务检测并转换为 Audio/Theater 资源。
 
 ```bash
 curl 'https://chat.example/sealchat/api/v1/mcp/uploads?profile=theater_media' \
@@ -257,4 +264,95 @@ appearance_import 的 purpose 还支持 portrait-decoration、dialogue-frame，�
 
 5. 用 apply 返回的新 revision 调用 `theater_control({"worldId":"WORLD","scopeType":"world","inputChannelId":"CHAT","operation":"apply_scene","sceneId":"rain-1","expectedRevision":1,"mutationId":"rain-switch-1"})`，其中 expectedRevision 同样替换成真实值，并具有 theater:control 及场景切换权限。原生切场景与浏览器渲染、音乐播放继续遵守 Theater 的既有行为；服务端切换本身不额外触发共享 Audio 播放副作用。
 
-已检查工具注册表中的文件语义：线索媒体和角色头像保留 Attachment 绑定；Audio、Theater 媒体/音频/演出资源及 embed 源码提供上述薄适配。Theater 包导入、平台模板管理等原生能力未作为通用 MCP 能力开放。战报、术语、便签仍为纯文本工具，不新增附件字段，也没有通用 attachment_confirm。
+已检查工具注册表中的文件语义：线索媒体和角色头像保留 Attachment 绑定；Audio、Theater 媒体/音频/演出资源、embed 源码及频道应用 ZIP 提供上述薄适配。Theater 包导入未作为 MCP 能力开放；平台级频道应用模板只能经 `channel_app_manage` 在额外 `channel_app:admin` 授权与实时平台管理员权限下管理。战报、术语、便签仍为纯文本工具，不新增附件字段，也没有通用 attachment_confirm。
+
+## 频道应用（channel_app）
+
+完整设计见 [MCP 频道应用与布局频道](mcp-channel-app-workbench.md)。两个工具都是原生世界应用、实例、iForm 与平台模板流程的薄外观，权限、校验、存储和 WebSocket 广播与网页端完全一致。
+
+- `channel_app_read`（`channel_app:read`）：`catalog` 返回平台/内置模板目录、前后端 capabilities、与 `tools/channel-app --limits` 同构的 `runtimeLimits` 及 `packageLimits`；`template_get` 读取 `builtin:<key>` / `platform:<id>`；`world_list` / `world_get` 读取世界应用（非世界管理员不含 config、configSchema、secretsConfigured）；`instance_list` 按 `worldAppId` 列实例（附外部网关地址）或按 `channelId` 列频道有效控件并标注 `kind`（`app_instance` / `template_embed` / `web_widget`），`id` 可直接作为布局面板 `surface: "iform"` 的 `resourceId`。
+- `channel_app_manage`（`channel_app:write`）：世界级 `world_import`、`world_update_source`、`world_configure`、`world_install`、`world_uninstall`，`world_token_reset`（另需 `channel_app:token`，返回一次性 `scapp_` Token）；实例 `instance_create` / `instance_update` / `instance_delete`；网页控件 `widget_save` / `widget_delete` / `widget_world_share`；平台模板 `platform_template_create` / `update` / `archive` / `delete`（另需 `channel_app:admin`），`platform_template_backend_set`（同时需要 `channel_app:admin` 与 `channel_app:token`，`reverse` 返回一次性 `scrb_` Token 与 `reverseWsUrl`）。
+- 参数按 `operation` 生成严格 `oneOf` schema，其他 operation 的字段直接拒绝。`secrets` 只写不读，任何响应和 `mcp_write` 审计日志都不回显 secrets、Token 或源码；一次性 Token 只出现在签发它的那次响应中。仅有写入 scope 时只返回最小写引用。
+- OAuth 凭证调用需要额外 scope 的子操作时，若平台已开放该 scope，返回标准 `insufficient_scope` challenge；PAT 保持 `forbidden`。
+- 冲突返回 `conflict` 与 `details.worldAppId`；`world_install` 是幂等一站式部署：source（导入，或 `updateExisting: true` 时升级同 `manifest.id` 的世界应用）→ configure（`approveRequested` 批准包声明的全部能力，或 `approvedCapabilities` + `capabilityMode`）→ instance（`instanceStrategy: ensure` 复用已有实例）。source 成功后即消费 ZIP，后续阶段失败不回滚，错误 `details` 返回 `{ worldAppId, stage, sourceAction }`，用 `worldAppId` 重试即可续做。
+
+## 布局频道（workbench）
+
+- `workbench_read`（`workbench:read`）：`get`（省略 operation 时默认）返回 `ChannelWorkbenchView`（`displayMode`、`layout`、`layoutRevision`、`presentation`、`presentationRevision`、`canManage`）；非管理者只拿到对其可见的面板，不含显隐覆写表。`catalog` 是不读业务数据的静态协议目录：限制、枚举、`patchOps`、`resourceIdHints` 与内置预设 `character-wall` / `map-chat` / `blank` 的完整文档。`export` 生成 `sealchat.workbench` v1 文档：`template`（默认）去掉资源绑定（线索画板 `main` 与外部网页地址保留），`design` 保留资源描述与来源频道。
+- `workbench_edit`（`workbench:write`，需频道管理权限：世界管理员、频道信息管理或平台管理员）：
+  - `set_mode`：`displayMode` 为 `""`/`chat`（聊天形态）或 `workbench`；变化时刷新世界频道树并返回 `changed`。
+  - `save_layout`：全量保存 `layout`。
+  - `patch_layout`：`steps` 为 1–64 个按序原子执行的增量操作，任一步失败整体不落库，错误返回 `invalid_argument` 与 `details.stepIndex`。
+  - `apply_document`：导入 `document`（导出文档）或 `presetId`（二选一）；`template` 文档先去掉绑定，再按 `bindings`（`{ panelId: { resourceId, channelId, label, url, title } }`）覆盖；绑定不存在的面板、给非内部面板绑定 `resourceId` 或给非网页面板绑定 `url` 均拒绝。
+  - 以上三者都要求 `expectedRevision`（`get` 返回的 `layoutRevision`，从未保存的频道为 0）；修订不符返回 `conflict` 与 `details.currentLayoutRevision`；`dryRun: true` 只校验并返回预览 `layout` 与 `valid: true`，不写库、不广播、不递增修订。成功写入广播 `channel-workbench-updated`。
+  - `presentation`：`action` 为 `visibility`（`panelId` + `visibility: shown|hidden|default`）、`spotlight`（对玩家隐藏的面板需 `reveal: true` 同时揭示）、`clear-spotlight`、`reset`。
+- 仅有 `workbench:write` 时只返回 `{ worldId, channelId, layoutRevision, dryRun }` 或 `presentationRevision`，不回显布局内容。私聊频道一律返回 `invalid_argument`。
+
+`patch_layout` 步骤（只修改提交的字段）：
+
+| op | 字段 | 语义（与前端编辑器一致） |
+| --- | --- | --- |
+| `grid.update` | `columns`（12/24）、`rows`（4–60）、`gap`（0–32） | 改列数按比例缩放 `x/w`，缩放后重叠自动重排；行数不能小于桌面面板占用的最低行，仅手机面板被夹回网格 |
+| `settings.update` | `mobileMode`、`panelStyle`、`minimalActionsPlacement`、`accent` | 空字符串清除 |
+| `panel.add` | `source`（必填）、`id`、`title`、`rect`、`hiddenByDefault`、`chrome`、`devices`、`mobileSize` | `id` 省略自动生成 `p-xxxxxx`；`chrome` 省略为 `minimal`；`rect` 只给 `w/h`（或省略，按来源默认 chat 6×6、theater 12×7、其他 8×6，12 列减半）时首次适配找空位，放不下先减半再扩行（最多 60 行）；同时给 `x/y` 则按指定位置放置，越界或重叠报错；`devices: mobile` 不占桌面网格 |
+| `panel.update` | `panelId`（必填）及 `title`、`rect`（可部分）、`source`（整体替换）、`hiddenByDefault`、`chrome`、`devices`、`mobileSize` | `devices` 从 `mobile` 切回桌面且原位置冲突、又未给 `rect` 时自动找空位/扩行，仍放不下报错 |
+| `panel.remove` | `panelId` | 面板不存在报错 |
+| `panel.reorder` | `panelIds` | 必须与全部面板一一对应；只改数组顺序（手机标签/堆叠顺序），不改桌面位置 |
+| `layout.auto_arrange` | — | 按桌面阅读顺序无重叠重排，必要时扩行；保留数组顺序与仅手机面板 |
+| `layout.sort_mobile_by_desktop` | — | 按桌面阅读顺序重排数组，仅手机面板保持原槽位 |
+
+面板资源约定：`surface: iform` 的 `resourceId` 为频道控件或应用实例 ID；`note` 为便签 ID；`clue` 为世界线索 ID；`clue-board` 固定 `main`；`character` 为 `snapshot:<channelId>:<identityId>`；`chat` / `theater` 用可选 `channelId`（省略即布局频道自身）；`web` 用 http(s) `url` 与 `display: embed|link`。布局只保存资源描述，从不保存生成后的 URL。
+
+## 示例：本地打包 → 远端部署 → 编排布局频道
+
+以下为 CLI 包装 MCP 的完整流程；Key 需要 `file:write`、`channel_app:read`、`channel_app:write`、`workbench:read`、`workbench:write`，且操作人是目标世界管理员。
+
+1. 本地开发与打包，并与远端预算对齐：
+
+```bash
+node tools/channel-app/scripts/channel-app.mjs pack ./my-app --limits ./limits.json
+```
+
+`limits.json` 可直接取自 `channel_app_read({"operation":"catalog","appPackageOnly":true})` 返回的 `runtimeLimits`。
+
+2. 上传 ZIP（multipart，`profile=channel_app`），响应 `id` 即 `packageUploadId`：
+
+```bash
+curl 'https://chat.example/sealchat/api/v1/mcp/uploads?profile=channel_app' \
+  -H 'Authorization: Bearer sc_mcp_<publicId>.<secret>' \
+  -F 'file=@./my-app/dist/pack/my-app-1.0.0.zip'
+```
+
+3. 一站式部署到世界并在频道内确保一个实例（重复执行时用 `updateExisting: true` 升级代码、复用实例并保留 config/secrets）：
+
+```json
+{"operation":"world_install","worldId":"WORLD","packageUploadId":"UPLOAD_ID","updateExisting":true,
+ "approveRequested":true,"config":{"title":"战斗面板"},"secrets":{"apiKey":"<only-sent-never-returned>"},
+ "installScope":"channel","channelId":"CHAT","instanceStrategy":"ensure","name":"战斗面板"}
+```
+
+交给 `channel_app_manage`，保存返回的 `worldAppId` 与 `instanceId`；`warnings` 会列出缺失的必填配置键或未批准能力。需要外部网关时再调用 `{"operation":"world_token_reset","worldId":"WORLD","worldAppId":"APP"}`（`channel_app:token`），一次性保存返回的 `scapp_` Token。
+
+4. 读取布局修订：`workbench_read({"worldId":"WORLD","channelId":"CHAT"})` 的 `item.layoutRevision`（未保存过为 0）。先 `dryRun` 预览，再用相同参数去掉 `dryRun` 提交，把模板占位面板绑定到刚部署的实例：
+
+```json
+{"operation":"apply_document","worldId":"WORLD","channelId":"CHAT","expectedRevision":0,"dryRun":true,
+ "document":{"kind":"sealchat.workbench","version":1,"exportType":"template","exportedAt":"2026-12-10T00:00:00.000Z","name":"应用 + 聊天",
+   "layout":{"version":1,"grid":{"columns":24,"rows":12,"gap":8},"settings":{"mobileMode":"tabs"},"panels":[
+     {"id":"app","title":"应用","rect":{"x":0,"y":0,"w":16,"h":12},"chrome":"minimal","source":{"type":"surface","surface":"iform"}},
+     {"id":"chat","title":"聊天","rect":{"x":16,"y":0,"w":8,"h":12},"chrome":"minimal","source":{"type":"chat"}}]}},
+ "bindings":{"app":{"resourceId":"INSTANCE_ID","title":"战斗面板"}}}
+```
+
+也可以用 `"presetId":"map-chat"` 代替 `document`，再用 `patch_layout` 微调：
+
+```json
+{"operation":"patch_layout","worldId":"WORLD","channelId":"CHAT","expectedRevision":1,"steps":[
+  {"op":"panel.add","id":"board","title":"战斗面板","rect":{"w":8,"h":6},"source":{"type":"surface","surface":"iform","resourceId":"INSTANCE_ID"}},
+  {"op":"panel.update","panelId":"note","hiddenByDefault":true},
+  {"op":"layout.sort_mobile_by_desktop"}]}
+```
+
+5. 布局保存后再启用布局形态，避免成员短暂看到空白工作台：`workbench_edit({"operation":"set_mode","worldId":"WORLD","channelId":"CHAT","displayMode":"workbench"})`。跑团中可用 `presentation` 实时揭示或聚焦面板，例如 `{"operation":"presentation","worldId":"WORLD","channelId":"CHAT","action":"spotlight","panelId":"note","reveal":true}`。
+
+任何一步返回 `conflict` 时，按 `details.currentLayoutRevision`（布局）或 `details.worldAppId`（应用）重读后重试；不要自动重放非幂等写入。
