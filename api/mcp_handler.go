@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -161,8 +163,13 @@ func mcpSpec[T any](name, description string, scopes []string, write, destructiv
 		if len(arguments) == 0 {
 			arguments = json.RawMessage("{}")
 		}
-		if json.Unmarshal(arguments, &instance) != nil || resolved.Validate(instance) != nil {
-			return mcpToolError(mcpFailure("invalid_argument", "参数不符合工具 schema")), nil
+		if err := json.Unmarshal(arguments, &instance); err != nil {
+			return mcpToolError(mcpFailureWithDetails("invalid_argument", "参数不符合工具 schema", map[string]any{
+				"reason": "arguments must be valid JSON",
+			})), nil
+		}
+		if err := resolved.Validate(instance); err != nil {
+			return mcpToolError(mcpFailureWithDetails("invalid_argument", "参数不符合工具 schema", mcpSchemaValidationDetails(schema, instance))), nil
 		}
 		if fields, ok := instance.(map[string]any); ok {
 			for _, name := range []string{"worldId", "channelId", "resourceId", "targetUserId"} {
@@ -172,7 +179,7 @@ func mcpSpec[T any](name, description string, scopes []string, write, destructiv
 			}
 		}
 		if err := decodeMCPJSON(arguments, &in); err != nil {
-			return mcpToolError(mcpFailure("invalid_argument", "参数格式无效或含未知字段")), nil
+			return mcpToolError(mcpFailureWithDetails("invalid_argument", "参数格式无效或含未知字段", mcpDecodeErrorDetails(err))), nil
 		}
 		if actor == nil || !actor.Allows(scopes...) {
 			return mcpScopeToolError(ctx, actor, scopes), nil
@@ -220,6 +227,374 @@ func mcpSpec[T any](name, description string, scopes []string, write, destructiv
 		return mcpResult(v, false), nil
 	}
 	return spec
+}
+
+const (
+	mcpSchemaMaxReportedItems = 10
+	mcpSchemaMaxKeyLen        = 64
+)
+
+func mcpSafeFieldName(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if strings.HasPrefix(trimmed, "sc_mcp_") || strings.HasPrefix(trimmed, "scapp_") || strings.HasPrefix(trimmed, "scrb_") {
+		return "[redacted]"
+	}
+	if len(name) > mcpSchemaMaxKeyLen {
+		return name[:mcpSchemaMaxKeyLen] + "..."
+	}
+	return name
+}
+
+func mcpJSONValueType(v any) string {
+	switch n := v.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return "boolean"
+	case float64:
+		if !math.IsNaN(n) && !math.IsInf(n, 0) && math.Trunc(n) == n {
+			return "integer"
+		}
+		return "number"
+	case string:
+		return "string"
+	case []any:
+		return "array"
+	case map[string]any:
+		return "object"
+	default:
+		return "unknown"
+	}
+}
+
+func mcpTypeMatches(actual string, s *jsonschema.Schema) (bool, string) {
+	if s.Type != "" {
+		if actual == s.Type || (actual == "integer" && s.Type == "number") {
+			return true, ""
+		}
+		return false, s.Type
+	}
+	if len(s.Types) > 0 {
+		for _, want := range s.Types {
+			if actual == want || (actual == "integer" && want == "number") {
+				return true, ""
+			}
+		}
+		return false, strings.Join(s.Types, "|")
+	}
+	return true, ""
+}
+
+func mcpValuesEqual(a, b any) bool {
+	ja, errA := json.Marshal(a)
+	jb, errB := json.Marshal(b)
+	return errA == nil && errB == nil && string(ja) == string(jb)
+}
+
+func mcpBranchOperations(branches []*jsonschema.Schema) []string {
+	ops := []string{}
+	seen := map[string]bool{}
+	for _, b := range branches {
+		if b == nil || b.Properties == nil {
+			continue
+		}
+		prop := b.Properties["operation"]
+		if prop == nil {
+			continue
+		}
+		if prop.Const != nil {
+			if s, ok := (*prop.Const).(string); ok && !seen[s] {
+				seen[s] = true
+				ops = append(ops, s)
+			}
+		}
+		for _, v := range prop.Enum {
+			if s, ok := v.(string); ok && !seen[s] {
+				seen[s] = true
+				ops = append(ops, s)
+			}
+		}
+	}
+	sort.Strings(ops)
+	return ops
+}
+
+func mcpMatchOperationBranch(branches []*jsonschema.Schema, op string) *jsonschema.Schema {
+	for _, b := range branches {
+		if b == nil || b.Properties == nil {
+			continue
+		}
+		prop := b.Properties["operation"]
+		if prop == nil {
+			continue
+		}
+		if prop.Const != nil {
+			if s, ok := (*prop.Const).(string); ok && s == op {
+				return b
+			}
+		}
+		for _, v := range prop.Enum {
+			if s, ok := v.(string); ok && s == op {
+				return b
+			}
+		}
+	}
+	return nil
+}
+
+func mcpDefaultOperationBranch(branches []*jsonschema.Schema) *jsonschema.Schema {
+	var found *jsonschema.Schema
+	for _, b := range branches {
+		if b == nil {
+			continue
+		}
+		requiresOp := false
+		for _, req := range b.Required {
+			if req == "operation" {
+				requiresOp = true
+				break
+			}
+		}
+		if !requiresOp {
+			if found != nil {
+				return nil
+			}
+			found = b
+		}
+	}
+	return found
+}
+
+func mcpInspectObjectFields(prefix string, fields map[string]any, target *jsonschema.Schema, depth int, missing *[]string, unknown *[]string, invalid *[]map[string]any) {
+	if target == nil {
+		return
+	}
+	joinPath := func(k string) string {
+		if prefix == "" {
+			return k
+		}
+		return prefix + "." + k
+	}
+	for _, req := range target.Required {
+		if _, ok := fields[req]; !ok && len(*missing) < mcpSchemaMaxReportedItems {
+			*missing = append(*missing, joinPath(req))
+		}
+	}
+	if target.If != nil && target.Then != nil && len(target.If.Properties) > 0 {
+		matchedIf := true
+		for k, cond := range target.If.Properties {
+			val, ok := fields[k]
+			if !ok || (cond.Const != nil && !mcpValuesEqual(val, *cond.Const)) {
+				matchedIf = false
+				break
+			}
+		}
+		if matchedIf {
+			for _, req := range target.Then.Required {
+				if _, ok := fields[req]; !ok && len(*missing) < mcpSchemaMaxReportedItems {
+					*missing = append(*missing, joinPath(req))
+				}
+			}
+		}
+	}
+
+	keys := make([]string, 0, len(fields))
+	for k := range fields {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	disallowExtra := target.AdditionalProperties != nil && target.AdditionalProperties.Not != nil
+	for _, k := range keys {
+		propSchema := target.Properties[k]
+		if propSchema == nil {
+			if disallowExtra && len(*unknown) < mcpSchemaMaxReportedItems {
+				*unknown = append(*unknown, joinPath(mcpSafeFieldName(k)))
+			}
+			continue
+		}
+		mcpInspectSchemaValue(joinPath(k), fields[k], propSchema, depth, missing, unknown, invalid)
+	}
+}
+
+func mcpInspectSchemaValue(fieldPath string, val any, prop *jsonschema.Schema, depth int, missing *[]string, unknown *[]string, invalid *[]map[string]any) {
+	if prop == nil || len(*invalid) >= mcpSchemaMaxReportedItems {
+		return
+	}
+	actualType := mcpJSONValueType(val)
+	if ok, expected := mcpTypeMatches(actualType, prop); !ok {
+		*invalid = append(*invalid, map[string]any{
+			"field":    fieldPath,
+			"reason":   "invalid_type",
+			"expected": expected,
+			"actual":   actualType,
+		})
+		return
+	}
+	if prop.Const != nil && !mcpValuesEqual(val, *prop.Const) {
+		*invalid = append(*invalid, map[string]any{
+			"field":   fieldPath,
+			"reason":  "invalid_const",
+			"allowed": []any{*prop.Const},
+		})
+		return
+	}
+	if len(prop.Enum) > 0 {
+		matched := false
+		for _, allowed := range prop.Enum {
+			if mcpValuesEqual(val, allowed) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			*invalid = append(*invalid, map[string]any{
+				"field":   fieldPath,
+				"reason":  "invalid_enum",
+				"allowed": prop.Enum,
+			})
+			return
+		}
+	}
+	if depth >= 2 {
+		return
+	}
+	if obj, ok := val.(map[string]any); ok && len(prop.Properties) > 0 {
+		mcpInspectObjectFields(fieldPath, obj, prop, depth+1, missing, unknown, invalid)
+		return
+	}
+	if arr, ok := val.([]any); ok {
+		if prop.MinItems != nil && len(arr) < *prop.MinItems {
+			*invalid = append(*invalid, map[string]any{
+				"field":    fieldPath,
+				"reason":   "min_items",
+				"minItems": *prop.MinItems,
+			})
+			return
+		}
+		if prop.MaxItems != nil && len(arr) > *prop.MaxItems {
+			*invalid = append(*invalid, map[string]any{
+				"field":    fieldPath,
+				"reason":   "max_items",
+				"maxItems": *prop.MaxItems,
+			})
+			return
+		}
+		if prop.Items != nil {
+			for i, item := range arr {
+				itemPath := fmt.Sprintf("%s[%d]", fieldPath, i)
+				itemSchema := prop.Items
+				if len(itemSchema.OneOf) > 0 {
+					if m, ok := item.(map[string]any); ok {
+						if kind, ok := m["kind"].(string); ok {
+							for _, b := range itemSchema.OneOf {
+								if kp := b.Properties["kind"]; kp != nil && len(kp.Enum) == 1 && kp.Enum[0] == kind {
+									itemSchema = b
+									break
+								}
+							}
+						}
+					}
+				}
+				before := len(*missing) + len(*unknown) + len(*invalid)
+				mcpInspectSchemaValue(itemPath, item, itemSchema, depth+1, missing, unknown, invalid)
+				if len(*missing)+len(*unknown)+len(*invalid) > before {
+					break
+				}
+			}
+		}
+	}
+}
+
+func mcpSchemaValidationDetails(schema *jsonschema.Schema, instance any) map[string]any {
+	fields, ok := instance.(map[string]any)
+	if !ok {
+		return map[string]any{"reason": "arguments must be a JSON object"}
+	}
+
+	details := map[string]any{}
+	target := schema
+	if len(schema.OneOf) > 0 {
+		allowedOps := mcpBranchOperations(schema.OneOf)
+		opRaw, hasOp := fields["operation"]
+		if hasOp {
+			op, isStr := opRaw.(string)
+			if !isStr || op == "" {
+				details["invalidFields"] = []map[string]any{{"field": "operation", "reason": "invalid_type", "expected": "string", "actual": mcpJSONValueType(opRaw)}}
+				if len(allowedOps) > 0 {
+					details["allowedOperations"] = allowedOps
+				}
+				details["reason"] = "invalid field: operation"
+				return details
+			}
+			branch := mcpMatchOperationBranch(schema.OneOf, op)
+			if branch == nil {
+				details["invalidFields"] = []map[string]any{{"field": "operation", "reason": "invalid_enum", "allowed": allowedOps}}
+				if len(allowedOps) > 0 {
+					details["allowedOperations"] = allowedOps
+				}
+				details["reason"] = "unknown operation"
+				return details
+			}
+			details["operation"] = op
+			target = branch
+		} else if def := mcpDefaultOperationBranch(schema.OneOf); def != nil {
+			target = def
+		} else if len(allowedOps) > 0 {
+			details["allowedOperations"] = allowedOps
+		}
+	}
+
+	missing := []string{}
+	unknown := []string{}
+	invalid := []map[string]any{}
+	mcpInspectObjectFields("", fields, target, 0, &missing, &unknown, &invalid)
+	sort.Strings(missing)
+	sort.Strings(unknown)
+
+	parts := []string{}
+	if len(missing) > 0 {
+		details["missingRequired"] = missing
+		parts = append(parts, "missing required field(s): "+strings.Join(missing, ", "))
+	}
+	if len(unknown) > 0 {
+		details["unknownFields"] = unknown
+		parts = append(parts, "unexpected field(s): "+strings.Join(unknown, ", "))
+	}
+	if len(invalid) > 0 {
+		details["invalidFields"] = invalid
+		names := make([]string, 0, len(invalid))
+		for _, item := range invalid {
+			if f, ok := item["field"].(string); ok {
+				names = append(names, f)
+			}
+		}
+		if len(names) > 0 {
+			parts = append(parts, "invalid field(s): "+strings.Join(names, ", "))
+		}
+	}
+	if len(parts) > 0 {
+		details["reason"] = strings.Join(parts, "; ")
+	} else {
+		details["reason"] = "arguments do not match tool input schema"
+	}
+	return details
+}
+
+func mcpDecodeErrorDetails(err error) map[string]any {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	const prefix = `json: unknown field "`
+	if strings.HasPrefix(msg, prefix) && strings.HasSuffix(msg, `"`) {
+		field := mcpSafeFieldName(strings.TrimSuffix(strings.TrimPrefix(msg, prefix), `"`))
+		return map[string]any{
+			"unknownFields": []string{field},
+			"reason":        "unexpected field(s): " + field,
+		}
+	}
+	return map[string]any{"reason": "arguments must be a single valid JSON object matching tool fields"}
 }
 func mcpBearer(header string) string {
 	p := strings.Fields(header)

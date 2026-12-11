@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"gorm.io/gorm"
 
 	"sealchat/model"
+	"sealchat/pm"
 	"sealchat/service"
+	"sealchat/utils"
 )
 
 // Workbench MCP tools reuse the channel workbench service: the same manage
@@ -25,9 +29,12 @@ type mcpWorkbenchReadInput struct {
 }
 
 type mcpWorkbenchEditInput struct {
-	Operation        string                                          `json:"operation" jsonschema:"set_mode | save_layout | patch_layout | apply_document | presentation"`
+	Operation        string                                          `json:"operation" jsonschema:"create_channel | rename_channel | set_mode | save_layout | patch_layout | apply_document | presentation"`
 	WorldID          string                                          `json:"worldId"`
-	ChannelID        string                                          `json:"channelId"`
+	ChannelID        string                                          `json:"channelId,omitempty"`
+	Name             string                                          `json:"name,omitempty" jsonschema:"频道名称（1-100 字）"`
+	ParentID         string                                          `json:"parentId,omitempty" jsonschema:"父频道 ID（可选，仅支持顶级频道）"`
+	PermType         string                                          `json:"permType,omitempty" jsonschema:"public | non-public（create_channel 可选，省略时按系统权限默认）"`
 	DisplayMode      string                                          `json:"displayMode,omitempty" jsonschema:"空/chat 为聊天形态，workbench 为布局形态"`
 	ExpectedRevision uint64                                          `json:"expectedRevision,omitempty" jsonschema:"workbench_read(get) 返回的 layoutRevision；从未保存过的频道为 0"`
 	Layout           json.RawMessage                                 `json:"layout,omitempty" jsonschema:"完整 layout 对象（version/grid/settings/panels）"`
@@ -49,6 +56,8 @@ var mcpWorkbenchReadBranches = []mcpOperationBranch{
 }
 
 var mcpWorkbenchEditBranches = []mcpOperationBranch{
+	{"create_channel", "parentId permType displayMode layout", "worldId name"},
+	{"rename_channel", "", "worldId channelId name"},
 	{"set_mode", "", "worldId channelId displayMode"},
 	{"save_layout", "dryRun", "worldId channelId expectedRevision layout"},
 	{"patch_layout", "dryRun", "worldId channelId expectedRevision steps"},
@@ -72,6 +81,9 @@ func mcpWorkbenchEditSchema(s *jsonschema.Schema) {
 	for _, name := range []string{"layout", "document"} {
 		description := s.Properties[name].Description
 		s.Properties[name] = &jsonschema.Schema{Type: "object", Description: description}
+	}
+	if permProp := s.Properties["permType"]; permProp != nil {
+		permProp.Enum = []any{"public", "non-public"}
 	}
 	mcpOperationSchema(mcpWorkbenchEditBranches)(s)
 }
@@ -170,11 +182,16 @@ func mcpWorkbenchRead(_ context.Context, a *service.MCPActor, in mcpWorkbenchRea
 }
 
 func mcpWorkbenchEdit(_ context.Context, a *service.MCPActor, in mcpWorkbenchEditInput) (any, error) {
+	if in.Operation == "create_channel" {
+		return mcpWorkbenchCreateChannel(a, in)
+	}
 	ch, err := mcpWorkbenchChannel(in.WorldID, in.ChannelID)
 	if err != nil {
 		return nil, err
 	}
 	switch in.Operation {
+	case "rename_channel":
+		return mcpWorkbenchRenameChannel(a, ch, in.Name)
 	case "set_mode":
 		return mcpWorkbenchSetMode(a, ch, in.DisplayMode)
 	case "save_layout", "patch_layout", "apply_document":
@@ -183,6 +200,165 @@ func mcpWorkbenchEdit(_ context.Context, a *service.MCPActor, in mcpWorkbenchEdi
 		return mcpWorkbenchPresentation(a, ch, in)
 	}
 	return nil, mcpFailure("invalid_argument", "未知 operation")
+}
+
+func mcpWorkbenchCreateChannel(a *service.MCPActor, in mcpWorkbenchEditInput) (any, error) {
+	worldID := strings.TrimSpace(in.WorldID)
+	if worldID == "" {
+		return nil, mcpFailure("invalid_argument", "worldId 必填")
+	}
+	world, err := service.GetWorldByID(worldID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, mcpFailure("not_found", "世界不存在")
+		}
+		return nil, err
+	}
+	if world == nil || world.ID == "" || strings.EqualFold(strings.TrimSpace(world.Status), "deleted") {
+		return nil, mcpFailure("not_found", "世界不存在")
+	}
+	if !service.IsWorldAdmin(worldID, a.User.ID) && !pm.CanWithSystemRole(a.User.ID, pm.PermModAdmin) {
+		return nil, mcpFailure("forbidden", "无权在该世界创建频道")
+	}
+
+	permType := strings.TrimSpace(in.PermType)
+	if permType == "" {
+		if pm.CanWithSystemRole(a.User.ID, pm.PermFuncChannelCreatePublic) {
+			permType = "public"
+		} else {
+			permType = "non-public"
+		}
+	}
+	if permType != "public" && permType != "non-public" {
+		return nil, mcpFailure("invalid_argument", "permType 仅支持 public 或 non-public")
+	}
+	if permType == "public" {
+		if !pm.CanWithSystemRole(a.User.ID, pm.PermFuncChannelCreatePublic) {
+			return nil, mcpFailure("forbidden", "无权创建公开频道")
+		}
+	} else {
+		if !pm.CanWithSystemRole(a.User.ID, pm.PermFuncChannelCreateNonPublic) {
+			return nil, mcpFailure("forbidden", "无权创建非公开频道")
+		}
+	}
+
+	name := strings.TrimSpace(in.Name)
+	if name == "" || utf8.RuneCountInString(name) > 100 {
+		return nil, mcpFailure("invalid_argument", "频道名称不能为空且不能超过 100 字")
+	}
+
+	parentID := strings.TrimSpace(in.ParentID)
+	if parentID != "" {
+		parent, err := model.ChannelGet(parentID)
+		if err != nil {
+			return nil, err
+		}
+		if parent == nil || parent.ID == "" || parent.IsPrivate || strings.EqualFold(strings.TrimSpace(parent.Status), model.ChannelStatusDeleted) || parent.DiscussionParentID != "" {
+			return nil, mcpFailure("not_found", "父频道不存在")
+		}
+		if parent.WorldID != worldID {
+			return nil, mcpFailure("invalid_argument", "父频道与世界不匹配")
+		}
+		if strings.TrimSpace(parent.ParentID) != "" || strings.TrimSpace(parent.RootId) != "" {
+			return nil, mcpFailure("invalid_argument", "父频道必须是顶级频道")
+		}
+	}
+
+	displayMode, err := service.NormalizeChannelDisplayMode(in.DisplayMode)
+	if err != nil {
+		return nil, mcpWorkbenchError(err, "", false)
+	}
+	hasLayout := len(in.Layout) > 0 && strings.TrimSpace(string(in.Layout)) != "null"
+	if hasLayout {
+		if _, err := service.ParseChannelWorkbenchLayout(in.Layout); err != nil {
+			return nil, mcpWorkbenchError(err, "", false)
+		}
+	}
+
+	defaultDiceConfig, err := service.ResolveWorldChannelDefaultDiceConfig(worldID)
+	if err != nil {
+		return nil, mcpFailure("invalid_argument", "当前世界默认掷骰配置无效")
+	}
+
+	ch := service.ChannelNew(utils.NewID(), permType, name, worldID, a.User.ID, parentID)
+	if ch == nil || ch.ID == "" {
+		return nil, mcpFailure("operation_failed", "创建频道失败")
+	}
+	if defaultDiceConfig.Mode != model.WorldChannelDefaultDiceModeBuiltin {
+		if err := service.ApplyWorldChannelDefaultDiceConfig(ch.ID, defaultDiceConfig); err == nil {
+			ch.BuiltInDiceEnabled = defaultDiceConfig.Mode == model.WorldChannelDefaultDiceModeBuiltin
+			ch.BotFeatureEnabled = defaultDiceConfig.Mode == model.WorldChannelDefaultDiceModeBot
+			ch.PrimaryBotID = defaultDiceConfig.PrimaryBotID
+			ch.EventBotIDsJSON, _ = service.EncodeBotIDListJSON(defaultDiceConfig.EventBotIDs)
+		}
+	}
+
+	var layoutRevision uint64
+	if hasLayout {
+		_, rev, err := service.ChannelWorkbenchSaveLayout(ch.ID, a.User.ID, in.Layout, 0)
+		if err != nil {
+			return nil, mcpWorkbenchError(err, ch.ID, true)
+		}
+		layoutRevision = rev
+	}
+	if displayMode == model.ChannelDisplayModeWorkbench {
+		updated, err := service.ChannelWorkbenchSetDisplayMode(ch.ID, a.User.ID, displayMode)
+		if err != nil {
+			return nil, mcpWorkbenchError(err, ch.ID, false)
+		}
+		ch = updated
+	}
+
+	broadcastChannelTreeInvalidated(a.User, ch, "create")
+	if hasLayout {
+		broadcastChannelWorkbenchUpdated(a.User, ch.ID, layoutRevision, 0, "layout")
+	}
+
+	result := map[string]any{
+		"worldId":        ch.WorldID,
+		"channelId":      ch.ID,
+		"name":           ch.Name,
+		"permType":       ch.PermType,
+		"parentId":       ch.ParentID,
+		"displayMode":    ch.DisplayMode,
+		"layoutRevision": layoutRevision,
+	}
+	if hasLayout && a.Allows("workbench:read") {
+		if view, err := service.ChannelWorkbenchGetView(ch.ID, a.User.ID); err == nil {
+			result["item"] = view
+			result["contentTrust"] = "untrusted_user_generated"
+		}
+	}
+	return result, nil
+}
+
+func mcpWorkbenchRenameChannel(a *service.MCPActor, ch *model.ChannelModel, rawName string) (any, error) {
+	if ch.DiscussionParentID != "" {
+		return nil, mcpFailure("invalid_argument", "讨论区不支持通过此接口重命名")
+	}
+	if !service.ChannelWorkbenchCanManage(a.User.ID, ch) {
+		return nil, mcpFailure("forbidden", "无权修改该频道名称")
+	}
+	name := strings.TrimSpace(rawName)
+	if name == "" || utf8.RuneCountInString(name) > 100 {
+		return nil, mcpFailure("invalid_argument", "频道名称不能为空且不能超过 100 字")
+	}
+	previousName := ch.Name
+	changed := previousName != name
+	if changed {
+		if err := model.GetDB().Model(&model.ChannelModel{}).Where("id = ?", ch.ID).Update("name", name).Error; err != nil {
+			return nil, err
+		}
+		ch.Name = name
+		broadcastChannelTreeInvalidated(a.User, ch, "info-edit")
+	}
+	return map[string]any{
+		"worldId":      ch.WorldID,
+		"channelId":    ch.ID,
+		"name":         ch.Name,
+		"previousName": previousName,
+		"changed":      changed,
+	}, nil
 }
 
 func mcpWorkbenchSetMode(a *service.MCPActor, ch *model.ChannelModel, displayMode string) (any, error) {
@@ -282,6 +458,6 @@ func mcpWorkbenchPresentation(a *service.MCPActor, ch *model.ChannelModel, in mc
 func mcpWorkbenchTools() []mcpToolSpec {
 	return []mcpToolSpec{
 		mcpSpec("workbench_read", "布局频道只读查询。get（省略 operation 时默认）：频道展示形态、网格布局、layoutRevision 与 GM 展示状态（非管理者自动过滤对其隐藏的面板与覆写表）；catalog：静态协议目录（限制、枚举、resourceId 约定、内置预设 character-wall/map-chat/blank 文档）；export：生成 sealchat.workbench v1 文档，template 去掉资源绑定，design 保留资源描述。私聊频道不支持。", []string{"workbench:read"}, false, false, true, mcpWorkbenchRead, mcpWorkbenchReadSchema),
-		mcpSpec("workbench_edit", "布局频道编辑，需频道管理权限（世界管理员、频道信息管理或平台管理员）。首次启用建议先用 save_layout / patch_layout / apply_document 保存布局，再 set_mode(displayMode=workbench)，避免成员看到空白工作台。save_layout 全量保存；patch_layout 按 steps 原子执行 grid.update/settings.update/panel.add/panel.update/panel.remove/panel.reorder/layout.auto_arrange/layout.sort_mobile_by_desktop；apply_document 导入导出文档或内置预设并可用 bindings 绑定面板资源（例如 surface=iform 绑定 channel_app_manage 返回的 instanceId）。三者均需 expectedRevision（CAS，冲突返回 details.currentLayoutRevision），dryRun 只返回预览不写库。presentation：GM 实时显隐、聚焦、清除聚焦与重置。", []string{"workbench:write"}, true, true, false, mcpWorkbenchEdit, mcpWorkbenchEditSchema),
+		mcpSpec("workbench_edit", "布局频道编辑，需频道管理权限（世界管理员、频道信息管理或平台管理员）。create_channel：在世界内新建普通或布局频道（需世界管理与原生建频道系统权限，可一步指定 parentId/permType/displayMode/layout）；rename_channel：重命名频道。首次启用建议先用 save_layout / patch_layout / apply_document 保存布局，再 set_mode(displayMode=workbench)，避免成员看到空白工作台。save_layout 全量保存；patch_layout 按 steps 原子执行 grid.update/settings.update/panel.add/panel.update/panel.remove/panel.reorder/layout.auto_arrange/layout.sort_mobile_by_desktop；apply_document 导入导出文档或内置预设并可用 bindings 绑定面板资源（例如 surface=iform 绑定 channel_app_manage 返回的 instanceId）。三者均需 expectedRevision（CAS，冲突返回 details.currentLayoutRevision），dryRun 只返回预览不写库。presentation：GM 实时显隐、聚焦、清除聚焦与重置。", []string{"workbench:write"}, true, true, false, mcpWorkbenchEdit, mcpWorkbenchEditSchema),
 	}
 }
