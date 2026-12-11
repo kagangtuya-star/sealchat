@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 const (
@@ -75,7 +76,11 @@ func WorldChannelAppUpdate(worldID, worldAppID string, updates map[string]any) e
 		return nil
 	}
 	updates["updated_at"] = time.Now()
-	return GetDB().Model(&WorldChannelAppModel{}).Where("world_id = ? AND id = ?", worldID, worldAppID).Updates(updates).Error
+	db := GetDB()
+	if _, sensitive := updates["secrets_json"]; sensitive {
+		db = db.Session(&gorm.Session{Logger: logger.Discard})
+	}
+	return db.Model(&WorldChannelAppModel{}).Where("world_id = ? AND id = ?", worldID, worldAppID).Updates(updates).Error
 }
 
 // ChannelAppInstanceList returns every instance of one world app, world

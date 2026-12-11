@@ -877,7 +877,8 @@ func channelAppInstanceDTO(instance *model.ChannelIFormModel) *ChannelAppInstanc
 }
 
 func ListChannelAppInstances(actorID, worldID, worldAppID string) ([]*ChannelAppInstanceDTO, error) {
-	if !canManageWorldChannelApps(actorID, worldID) && !IsWorldMember(worldID, actorID) {
+	manager := canManageWorldChannelApps(actorID, worldID)
+	if !manager && !IsWorldMember(worldID, actorID) {
 		return nil, ErrChannelAppPermission
 	}
 	app, err := model.WorldChannelAppGet(worldID, worldAppID)
@@ -892,7 +893,16 @@ func ListChannelAppInstances(actorID, worldID, worldAppID string) ([]*ChannelApp
 		return nil, err
 	}
 	result := make([]*ChannelAppInstanceDTO, 0, len(instances))
+	readable := map[string]bool{}
 	for _, instance := range instances {
+		if !manager && instance.AppScope != model.ChannelAppScopeWorld {
+			if _, checked := readable[instance.ChannelID]; !checked {
+				readable[instance.ChannelID] = CanReadChannelByUserId(actorID, instance.ChannelID)
+			}
+			if !readable[instance.ChannelID] {
+				continue
+			}
+		}
 		result = append(result, channelAppInstanceDTO(instance))
 	}
 	return result, nil
