@@ -344,8 +344,8 @@ func mcpRequestOrigin(c *fiber.Ctx, cfg utils.AppConfig, oauth bool) (string, er
 	}
 	if c.Context().IsTLS() {
 		protocol = "https"
-	} else if trustedProxy {
-		protocol = c.Protocol()
+	} else if trustedProxy && strings.EqualFold(c.Protocol(), "https") {
+		protocol = "https"
 	}
 	origins := mcpPublicOrigins(cfg, protocol)
 	origin := mcpPublicOriginForHost(origins, host)
@@ -355,12 +355,11 @@ func mcpRequestOrigin(c *fiber.Ctx, cfg utils.AppConfig, oauth bool) (string, er
 	if origin == "" {
 		return "", mcpFailure("invalid_host", "站点 Host 无效")
 	}
-	u, _ := url.Parse(origin)
-	localConnection := u != nil && mcpIsLocalHost(u.Host) && c.Context().RemoteIP().IsLoopback()
-	if u == nil || (oauth || !localConnection) && (protocol != "https" || u.Scheme != "https") {
-		return "", mcpFailure("https_required", "需要 HTTPS")
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", mcpFailure("invalid_host", "站点 Host 无效")
 	}
-	return origin, nil
+	return strings.ToLower(protocol + "://" + u.Host), nil
 }
 
 func mcpHTTPGuard(limiter *service.MCPRateLimiter) fiber.Handler {
