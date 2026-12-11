@@ -97,3 +97,7 @@ api/channel_extension_test.go
 /doc/ui-customization-package/theme demo
 /.playwright-cli
 /doc/examples
+/tools/tegaki-board
+/tools/channel-app-battle
+/tools/channel-app/examples
+/tools/situation-clock
