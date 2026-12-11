@@ -10,7 +10,7 @@ import (
 	"sealchat/utils"
 )
 
-var ErrMCPUploadProfile = errors.New("未知 MCP 上传 profile；允许 attachment/audio/theater_media/text")
+var ErrMCPUploadProfile = errors.New("未知 MCP 上传 profile；允许 attachment/audio/theater_media/text/channel_app")
 
 func MCPUploadLimits(cfg utils.AppConfig, profile string) (int64, string, error) {
 	switch profile {
@@ -37,6 +37,8 @@ func MCPUploadLimits(cfg utils.AppConfig, profile string) (int64, string, error)
 		return max(c.ImageMaxSizeMB, c.VideoMaxSizeMB) << 20, "theater:write", nil
 	case "text":
 		return MCPTextUploadMaxBytes, "", nil
+	case "channel_app":
+		return EmbedPackageZipMaxBytes, "channel_app:write", nil
 	default:
 		return 0, "", ErrMCPUploadProfile
 	}
@@ -98,6 +100,16 @@ func MCPValidateUpload(cfg utils.AppConfig, profile string, file multipart.File,
 	}
 	value := strings.ToLower(mt.String())
 	if profile == "text" && !MCPTextMIME(value) {
+		return "", ErrAudioUnsupportedMime
+	}
+	if profile == "channel_app" {
+		// Only the magic bytes decide; ZIP-based subtypes still count as ZIP.
+		// Full entry/manifest/worker validation runs again when consumed.
+		for m := mt; m != nil; m = m.Parent() {
+			if m.Is("application/zip") || m.Is("application/x-zip-compressed") {
+				return "application/zip", nil
+			}
+		}
 		return "", ErrAudioUnsupportedMime
 	}
 	return value, nil

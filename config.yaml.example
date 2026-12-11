@@ -11,6 +11,11 @@
   mcp:
     enabled: false
     uploadPendingMaxMB: 512 # 每用户未绑定 MCP 临时附件总容量（MiB），独立于各业务配额
+    # 以下为可选模块，省略时默认关闭（off/false），旧配置不会自动扩权
+    # channelApp: off # 频道应用 off/read/write，对应 channel_app:read / channel_app:write
+    # channelAppAdmin: false # 额外授权 channel_app:admin（需 channelApp: write），管理平台级应用模板，仍需平台管理员权限
+    # channelAppToken: false # 额外授权 channel_app:token（需 channelApp: write），签发一次性外部网关/平台共享后端 Token
+    # workbench: off # 布局频道 off/read/write，对应 workbench:read / workbench:write
   logUpload:
     enabled: true
     endpoint: https://dice.weizaima.com/dice/api/log # 主海豹染色器后端地址

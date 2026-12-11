@@ -31,24 +31,38 @@ type mcpToolSpec struct {
 	handler mcp.ToolHandler
 }
 type mcpError struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code    string         `json:"code"`
+	Message string         `json:"message"`
+	Details map[string]any `json:"details,omitempty"`
 }
 
 func (e *mcpError) Error() string           { return e.Message }
-func mcpFailure(code, message string) error { return &mcpError{code, message} }
+func mcpFailure(code, message string) error { return &mcpError{Code: code, Message: message} }
+
+// Details carry non-sensitive recovery hints such as a conflicting resource ID.
+func mcpFailureWithDetails(code, message string, details map[string]any) error {
+	return &mcpError{Code: code, Message: message, Details: details}
+}
+
+// mcpScopeRequiredError signals an extra scope needed only by one operation of
+// a tool, so OAuth callers receive the same insufficient_scope challenge.
+type mcpScopeRequiredError struct {
+	scopes []string
+}
+
+func (e *mcpScopeRequiredError) Error() string { return service.ErrMCPScopeDenied.Error() }
 func mcpResult(v any, isError bool) *mcp.CallToolResult {
 	if result, ok := v.(*mcp.CallToolResult); ok {
 		return result
 	}
 	raw, err := json.Marshal(v)
 	if err != nil {
-		return mcpResult(mcpError{"internal", "结果编码失败"}, true)
+		return mcpResult(mcpError{Code: "internal", Message: "结果编码失败"}, true)
 	}
 	return &mcp.CallToolResult{StructuredContent: json.RawMessage(raw), Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}, IsError: isError}
 }
 func mcpToolError(err error) *mcp.CallToolResult {
-	e := mcpError{"operation_failed", "操作失败，请检查参数、业务权限和当前资源状态"}
+	e := mcpError{Code: "operation_failed", Message: "操作失败，请检查参数、业务权限和当前资源状态"}
 	var explicit *mcpError
 	var audioConflict *service.AudioPlaybackRevisionConflictError
 	var audioQuota *service.AudioQuotaExceededError
@@ -58,17 +72,17 @@ func mcpToolError(err error) *mcp.CallToolResult {
 	} else if errors.As(err, &explicit) {
 		e = *explicit
 	} else if errors.Is(err, service.ErrWorldClueConflict) || errors.As(err, &audioConflict) {
-		e = mcpError{"conflict", "资源修订、播放范围或编辑锁已改变，请重新读取"}
+		e = mcpError{Code: "conflict", Message: "资源修订、播放范围或编辑锁已改变，请重新读取"}
 	} else if errors.Is(err, service.ErrAudioTooLarge) || errors.As(err, &audioQuota) {
-		e = mcpError{"quota_exceeded", "音频文件大小或用户音频配额超限"}
+		e = mcpError{Code: "quota_exceeded", Message: "音频文件大小或用户音频配额超限"}
 	} else if errors.Is(err, service.ErrAudioUnsupportedMime) {
-		e = mcpError{"invalid_argument", "不支持的音频格式或音频服务不可用"}
+		e = mcpError{Code: "invalid_argument", Message: "不支持的音频格式或音频服务不可用"}
 	} else if errors.Is(err, service.ErrWorldClueInvalid) || errors.Is(err, service.ErrAgentFeedBadRequest) {
-		e = mcpError{"invalid_argument", "参数不符合业务要求"}
+		e = mcpError{Code: "invalid_argument", Message: "参数不符合业务要求"}
 	} else if errors.Is(err, service.ErrMCPScopeDenied) || errors.Is(err, service.ErrWorldPermission) || errors.Is(err, service.ErrWorldClueDenied) || errors.Is(err, service.ErrChannelIdentityDelegationDisabled) || errors.Is(err, service.ErrChannelIdentityDelegationForbidden) || errors.Is(err, service.ErrChannelPermissionDenied) {
-		e = mcpError{"forbidden", "权限不足"}
+		e = mcpError{Code: "forbidden", Message: "权限不足"}
 	} else if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, service.ErrWorldClueNotFound) || errors.Is(err, service.ErrWorldKeywordNotFound) || errors.Is(err, service.ErrChannelIdentityTargetNotInChannel) {
-		e = mcpError{"not_found", "资源不存在"}
+		e = mcpError{Code: "not_found", Message: "资源不存在"}
 	}
 	return mcpResult(e, true)
 }
@@ -170,17 +184,35 @@ func mcpSpec[T any](name, description string, scopes []string, write, destructiv
 			if err != nil {
 				result = "error"
 			}
+			// Only identifiers are logged; secrets, tokens and code stay out.
 			var target struct {
 				WorldID    string `json:"worldId"`
 				ChannelID  string `json:"channelId"`
 				ResourceID string `json:"resourceId"`
+				WorldAppID string `json:"worldAppId"`
+				InstanceID string `json:"instanceId"`
+				TemplateID string `json:"templateId"`
 			}
 			_ = json.Unmarshal(req.Params.Arguments, &target)
+			for _, fallback := range []string{target.InstanceID, target.WorldAppID, target.TemplateID} {
+				if target.ResourceID == "" && len(fallback) <= 100 {
+					target.ResourceID = fallback
+				}
+			}
+			for _, id := range []*string{&target.WorldID, &target.ChannelID, &target.ResourceID} {
+				if value := strings.TrimSpace(*id); strings.HasPrefix(value, "scapp_") || strings.HasPrefix(value, "scrb_") {
+					*id = "[redacted]"
+				}
+			}
 			requestID := ""
 			if req.Extra != nil {
 				requestID = req.Extra.Header.Get("X-SealChat-MCP-Request-ID")
 			}
 			slog.Info("mcp_write", "requestId", requestID, "keyId", actor.CredentialID, "credentialType", actor.CredentialType, "actorUserId", actor.User.ID, "tool", name, "worldId", target.WorldID, "channelId", target.ChannelID, "resourceId", target.ResourceID, "result", result, "durationMs", time.Since(start).Milliseconds())
+		}
+		var scopeErr *mcpScopeRequiredError
+		if errors.As(err, &scopeErr) {
+			return mcpScopeToolError(ctx, actor, scopeErr.scopes), nil
 		}
 		if err != nil {
 			return mcpToolError(err), nil
@@ -359,7 +391,7 @@ func mcpHTTPGuard(limiter *service.MCPRateLimiter) fiber.Handler {
 		c.Context().SetUserValue(mcpResourceContextKey{}, resource)
 		if !limiter.Allow(actor.User.ID, false, false, cfg.MCP) {
 			c.Set("Retry-After", "60")
-			return c.Status(429).JSON(mcpError{"rate_limited", "请求过于频繁"})
+			return c.Status(429).JSON(mcpError{Code: "rate_limited", Message: "请求过于频繁"})
 		}
 		c.Request().Header.Set("X-SealChat-MCP-Request-ID", utils.NewID())
 		service.TouchMCPCredential(actor)

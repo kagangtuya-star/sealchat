@@ -15,11 +15,15 @@ export interface MCPConfig {
   file: MCPMode
   theater: MCPMode
   embed: MCPMode
+  channelApp: MCPMode
+  workbench: MCPMode
   theaterControl: boolean
   theaterCapture: boolean
   theaterChat: boolean
   battleReportGenerate: boolean
   cluePublish: boolean
+  channelAppAdmin: boolean
+  channelAppToken: boolean
   callsPerMinute: number
   writesPerMinute: number
 }

@@ -17,11 +17,15 @@ type MCPConfig struct {
 	File                 string `json:"file" yaml:"file"`
 	Theater              string `json:"theater" yaml:"theater"`
 	Embed                string `json:"embed" yaml:"embed"`
+	ChannelApp           string `json:"channelApp" yaml:"channelApp"`
+	Workbench            string `json:"workbench" yaml:"workbench"`
 	TheaterControl       bool   `json:"theaterControl" yaml:"theaterControl"`
 	TheaterCapture       bool   `json:"theaterCapture" yaml:"theaterCapture"`
 	TheaterChat          bool   `json:"theaterChat" yaml:"theaterChat"`
 	BattleReportGenerate bool   `json:"battleReportGenerate" yaml:"battleReportGenerate"`
 	CluePublish          bool   `json:"cluePublish" yaml:"cluePublish"`
+	ChannelAppAdmin      bool   `json:"channelAppAdmin" yaml:"channelAppAdmin"`
+	ChannelAppToken      bool   `json:"channelAppToken" yaml:"channelAppToken"`
 	CallsPerMinute       int    `json:"callsPerMinute" yaml:"callsPerMinute"`
 	WritesPerMinute      int    `json:"writesPerMinute" yaml:"writesPerMinute"`
 	UploadPendingMaxMB   int64  `json:"uploadPendingMaxMB" yaml:"uploadPendingMaxMB"`
@@ -48,10 +52,16 @@ var MCPScopeCatalog = []MCPScope{
 	{"embed:read", "读取频道嵌入、模板目录和嵌入能力", false}, {"embed:write", "创建、修改、删除频道嵌入代码（独立于小剧场写入）", false},
 	{"battle_report:generate", "调用原生 AI，可能计费，并创建世界共享战报", true},
 	{"clue:publish", "发布、揭示或隐藏线索，影响其他用户", true},
+	{"channel_app:read", "读取频道应用目录、世界应用、运行限制与实例信息", false},
+	{"channel_app:write", "导入、配置、安装、更新和卸载世界及频道应用", false},
+	{"channel_app:admin", "创建、更新、归档和删除平台级频道应用模板（仍需平台管理员权限）", true},
+	{"channel_app:token", "签发或轮换频道应用外部网关及平台共享后端连接凭据（返回一次性明文 Token）", true},
+	{"workbench:read", "读取频道布局模式、网格布局、导出文档与展示状态", false},
+	{"workbench:write", "切换频道布局模式、编辑保存网格面板与控制 GM 展示状态", false},
 }
 
 func NormalizeMCPConfig(c MCPConfig) MCPConfig {
-	for _, p := range []*string{&c.Chat, &c.Search, &c.BattleReport, &c.Clue, &c.Glossary, &c.Identity, &c.Audio, &c.Note, &c.File, &c.Theater, &c.Embed} {
+	for _, p := range []*string{&c.Chat, &c.Search, &c.BattleReport, &c.Clue, &c.Glossary, &c.Identity, &c.Audio, &c.Note, &c.File, &c.Theater, &c.Embed, &c.ChannelApp, &c.Workbench} {
 		if *p == "" {
 			*p = "off"
 		}
@@ -70,7 +80,7 @@ func NormalizeMCPConfig(c MCPConfig) MCPConfig {
 
 func ValidateMCPConfig(c MCPConfig) error {
 	c = NormalizeMCPConfig(c)
-	for _, m := range []string{c.Chat, c.Search, c.BattleReport, c.Clue, c.Glossary, c.Identity, c.Audio, c.Note, c.File, c.Theater, c.Embed} {
+	for _, m := range []string{c.Chat, c.Search, c.BattleReport, c.Clue, c.Glossary, c.Identity, c.Audio, c.Note, c.File, c.Theater, c.Embed, c.ChannelApp, c.Workbench} {
 		if m != "off" && m != "read" && m != "write" {
 			return fmt.Errorf("MCP 模块必须为 off/read/write")
 		}
@@ -97,6 +107,7 @@ func (c MCPConfig) AllowedScopes() []string {
 		{c.Clue, "clue:read", "clue:write"}, {c.Glossary, "glossary:read", "glossary:write"}, {c.Identity, "identity:read", "identity:write"},
 		{c.Audio, "audio:read", "audio:write"}, {c.Note, "note:read", "note:write"}, {c.File, "", "file:write"},
 		{c.Theater, "theater:read", "theater:write"}, {c.Embed, "embed:read", "embed:write"},
+		{c.ChannelApp, "channel_app:read", "channel_app:write"}, {c.Workbench, "workbench:read", "workbench:write"},
 	} {
 		if (m.mode == "read" || m.mode == "write") && m.read != "" {
 			ret = append(ret, m.read)
@@ -110,6 +121,12 @@ func (c MCPConfig) AllowedScopes() []string {
 	}
 	if c.CluePublish && c.Clue == "write" {
 		ret = append(ret, "clue:publish")
+	}
+	if c.ChannelApp == "write" && c.ChannelAppAdmin {
+		ret = append(ret, "channel_app:admin")
+	}
+	if c.ChannelApp == "write" && c.ChannelAppToken {
+		ret = append(ret, "channel_app:token")
 	}
 	if c.Theater == "read" || c.Theater == "write" {
 		if c.TheaterControl {

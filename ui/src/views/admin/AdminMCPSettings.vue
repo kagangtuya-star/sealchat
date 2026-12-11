@@ -7,10 +7,10 @@ import type { MCPConfig, MCPMode } from '@/api/mcp'
 
 const utils = useUtilsStore()
 const message = useMessage()
-const draft = ref<MCPConfig>({ enabled: false, chatgptFixedClient: false, chat: 'off', search: 'off', battleReport: 'off', clue: 'off', glossary: 'off', identity: 'off', audio: 'off', note: 'off', file: 'off', theater: 'off', embed: 'off', theaterControl: false, theaterCapture: false, theaterChat: false, battleReportGenerate: false, cluePublish: false, callsPerMinute: 120, writesPerMinute: 30 })
+const draft = ref<MCPConfig>({ enabled: false, chatgptFixedClient: false, chat: 'off', search: 'off', battleReport: 'off', clue: 'off', glossary: 'off', identity: 'off', audio: 'off', note: 'off', file: 'off', theater: 'off', embed: 'off', channelApp: 'off', workbench: 'off', theaterControl: false, theaterCapture: false, theaterChat: false, battleReportGenerate: false, cluePublish: false, channelAppAdmin: false, channelAppToken: false, callsPerMinute: 120, writesPerMinute: 30 })
 const initial = ref('')
 const loading = ref(true)
-const modules: { key: 'chat' | 'search' | 'battleReport' | 'clue' | 'glossary' | 'identity' | 'audio' | 'note' | 'file' | 'theater' | 'embed'; label: string; scopes: string; modes: MCPMode[] }[] = [
+const modules: { key: 'chat' | 'search' | 'battleReport' | 'clue' | 'glossary' | 'identity' | 'audio' | 'note' | 'file' | 'theater' | 'embed' | 'channelApp' | 'workbench'; label: string; scopes: string; modes: MCPMode[] }[] = [
   { key: 'chat', label: '聊天记录', scopes: 'chat:read', modes: ['off', 'read'] },
   { key: 'search', label: '综合搜索', scopes: 'search:read', modes: ['off', 'read'] },
   { key: 'battleReport', label: '战报总结', scopes: 'battle_report:read / battle_report:write', modes: ['off', 'read', 'write'] },
@@ -22,6 +22,8 @@ const modules: { key: 'chat' | 'search' | 'battleReport' | 'clue' | 'glossary' |
   { key: 'file', label: '基础文件上传', scopes: 'file:write', modes: ['off', 'write'] },
   { key: 'theater', label: '小剧场', scopes: 'theater:read / theater:write', modes: ['off', 'read', 'write'] },
   { key: 'embed', label: '频道嵌入', scopes: 'embed:read / embed:write', modes: ['off', 'read', 'write'] },
+  { key: 'channelApp', label: '频道应用', scopes: 'channel_app:read / channel_app:write', modes: ['off', 'read', 'write'] },
+  { key: 'workbench', label: '布局频道', scopes: 'workbench:read / workbench:write', modes: ['off', 'read', 'write'] },
 ]
 const modeLabels = { off: '关闭', read: '只读', write: '读写' }
 const endpoint = computed(() => {
@@ -93,6 +95,8 @@ defineExpose({ save, isModified })
             <n-checkbox v-model:checked="draft.theaterControl" :disabled="draft.theater === 'off'">theater:control：切换场景、执行动作和控制已授权浏览器视图</n-checkbox>
             <n-checkbox v-model:checked="draft.theaterCapture" :disabled="draft.theater === 'off'">theater:capture：截图已授权的小剧场浏览器</n-checkbox>
             <n-checkbox v-model:checked="draft.theaterChat" :disabled="draft.theater === 'off' || !draft.theaterControl">theater:chat：允许动作产生真实聊天副作用</n-checkbox>
+            <n-checkbox v-model:checked="draft.channelAppAdmin" :disabled="draft.channelApp !== 'write'">channel_app:admin：创建、更新、归档和删除平台级频道应用模板，影响所有世界；调用者仍需平台管理员权限</n-checkbox>
+            <n-checkbox v-model:checked="draft.channelAppToken" :disabled="draft.channelApp !== 'write'">channel_app:token：签发或轮换外部网关 / 平台共享后端连接凭据，会返回一次性明文 Token 并使旧凭据失效</n-checkbox>
           </n-space>
         </n-form-item>
         <div class="mcp-limits">

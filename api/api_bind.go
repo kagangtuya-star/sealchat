@@ -455,10 +455,15 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 		requestURI := string(header.RequestURI())
 		if strings.SplitN(requestURI, "?", 2)[0] == joinWebPath(config.WebUrl, "api/v1/mcp/uploads") {
 			limit := int64(bodyLimit)
-			for _, profile := range []string{"attachment", "audio", "theater_media", "text"} {
+			for _, profile := range []string{"attachment", "audio", "theater_media", "text", "channel_app"} {
 				maxBytes, _, _ := service.MCPUploadLimits(*config, profile)
-				if maxBytes+(1<<20) > limit {
-					limit = maxBytes + (1 << 20)
+				headroom := int64(1 << 20)
+				if profile == "channel_app" {
+					// Same multipart headroom as the native channel app upload route.
+					headroom = channelAppUploadRequestLimit - service.EmbedPackageZipMaxBytes
+				}
+				if maxBytes+headroom > limit {
+					limit = maxBytes + headroom
 				}
 			}
 			return fasthttp.RequestConfig{MaxRequestBodySize: int(limit)}
