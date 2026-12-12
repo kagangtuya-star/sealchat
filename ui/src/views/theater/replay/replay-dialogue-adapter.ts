@@ -5,6 +5,11 @@ import { normalizeBridgePlainText } from '@/bridge/sealchatBridgeSerializer'
 import type { TheaterDialogueMessage } from '../bridge/theater-dialogue-queue'
 import { extractVisibleText, type ReplayMessageData, type ReplayTheaterSnapshot } from './replay-engine'
 
+export function hasReplayVoice(msg?: ReplayMessageData | null): boolean {
+  const tts = msg?.tts
+  return !!tts && (!tts.status || ['ready', 'done', 'completed'].includes(tts.status))
+}
+
 export function replayMessageSpeakerName(msg: ReplayMessageData): string {
   const identityName = typeof msg.identity?.displayName === 'string' ? msg.identity.displayName.trim() : ''
   if (identityName) return identityName

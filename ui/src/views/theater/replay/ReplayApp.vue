@@ -38,6 +38,7 @@ import {
   ReplayAudioPlayer,
 } from './replay-audio-player'
 import {
+  hasReplayVoice,
   matchReplayKeywordEffects,
   replayMessageToDialogueMessage,
 } from './replay-dialogue-adapter'
@@ -149,11 +150,8 @@ const dialogueControllerTemplate = computed<DialogueControllerTemplate | null>((
   return raw && typeof raw === 'object' ? (raw as unknown as DialogueControllerTemplate) : null
 })
 
-const takeTitle = computed(() => {
-  const take = engineState.value?.take
-  if (!take) return overview.value?.worldName || '小剧场回访'
-  return `# ${take.channelName}`
-})
+const takeTitle = computed(() => engineState.value?.take?.channelName || overview.value?.worldName || '小剧场回访')
+const canSwitchTake = computed(() => (overview.value?.takes.length ?? 0) > 1)
 
 const syncMessagePlayback = () => {
   if (!lastRenderedMessageId) return
@@ -184,10 +182,7 @@ const stopTts = () => {
 
 const playMessageTts = async (msg: ReplayMessageData | null, speed: number) => {
   stopTts()
-  if (!msg || ttsMuted.value) return
-  const tts = msg.tts
-  if (!tts) return
-  if (tts.status && tts.status !== 'ready' && tts.status !== 'done' && tts.status !== 'completed') return
+  if (!msg || ttsMuted.value || !hasReplayVoice(msg)) return
 
   const gen = ++ttsGeneration
   ttsPending = true
@@ -348,6 +343,8 @@ const selectTake = async (takeId: string) => {
 }
 
 const loadArchive = async () => {
+  pickerOpen.value = false
+  backlogOpen.value = false
   const gen = ++archiveLoadGen
   teardownEngine()
   overview.value = null
@@ -500,16 +497,22 @@ const handleExit = () => {
 }
 
 const handleKeydown = (ev: KeyboardEvent) => {
+  if (ev.defaultPrevented || ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey) return
   const target = ev.target as HTMLElement | null
+  if (pickerOpen.value || backlogOpen.value) {
+    if (backlogOpen.value && ev.key.toLowerCase() === 'b' && !target?.closest('input, textarea, [contenteditable]')) {
+      backlogOpen.value = false
+    }
+    return
+  }
   if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
     return
   }
   if (ev.key === ' ' || ev.key === 'Enter' || ev.key === 'ArrowRight') {
-    if (pickerOpen.value || backlogOpen.value) return
+    if (ev.key !== 'ArrowRight' && target?.closest('button, [role="button"]')) return
     ev.preventDefault()
     handleAdvance()
   } else if (ev.key === 'ArrowLeft') {
-    if (pickerOpen.value || backlogOpen.value) return
     ev.preventDefault()
     handlePrev()
   } else if (ev.key === 'h' || ev.key === 'H') {
@@ -517,9 +520,7 @@ const handleKeydown = (ev: KeyboardEvent) => {
   } else if (ev.key === 'b' || ev.key === 'B') {
     backlogOpen.value = !backlogOpen.value
   } else if (ev.key === 'Escape') {
-    if (backlogOpen.value) backlogOpen.value = false
-    else if (pickerOpen.value) pickerOpen.value = false
-    else if (uiHidden.value) uiHidden.value = false
+    uiHidden.value = false
   }
 }
 
@@ -614,6 +615,7 @@ onBeforeUnmount(() => {
       </section>
 
       <ReplayControls
+        :can-switch-take="canSwitchTake"
         :take-title="takeTitle"
         :current-index="engineState?.currentBeatIndex ?? -1"
         :total-beats="engineState?.totalBeats ?? 0"
@@ -644,12 +646,13 @@ onBeforeUnmount(() => {
       />
 
       <div v-if="engineState?.finished && !uiHidden" class="replay-end-banner" @click.stop>
-        <span>本分段回访已播放完毕</span>
-        <n-button size="tiny" type="primary" @click="pickerOpen = true">切换分段</n-button>
+        <span>播放结束</span>
+        <n-button size="small" text color="#f3d99d" @click="selectTake(engineState.takeId)">重新播放</n-button>
       </div>
 
       <ReplayBacklog
         v-model:show="backlogOpen"
+        :take-title="takeTitle"
         :beats="engineState?.loadedBeats ?? []"
         :current-beat-index="engineState?.currentBeatIndex ?? -1"
         :total-beats="engineState?.totalBeats ?? 0"
@@ -661,8 +664,10 @@ onBeforeUnmount(() => {
       />
 
       <ReplayChannelPicker
+        v-if="canSwitchTake"
         v-model:show="pickerOpen"
-        :channels="overview.channels"
+        :world-name="overview.worldName"
+        :takes="overview.takes"
         :active-take-id="engineState?.takeId ?? ''"
         @select-take="selectTake"
       />
@@ -676,7 +681,7 @@ onBeforeUnmount(() => {
   inset: 0;
   width: 100vw;
   height: 100vh;
-  background: #0b1120;
+  background: #121114;
   color: #f8fafc;
   overflow: hidden;
   user-select: none;
@@ -699,6 +704,7 @@ onBeforeUnmount(() => {
 }
 
 .replay-end-banner {
+  white-space: nowrap;
   position: fixed;
   bottom: 18px;
   left: 50%;
@@ -708,9 +714,10 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 10px;
   padding: 8px 14px;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.85);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: #171418ed;
+  border: 1px solid #b39b69;
+  outline: 1px solid #b39b6966;
+  outline-offset: -4px;
   font-size: 13px;
   cursor: default;
 }

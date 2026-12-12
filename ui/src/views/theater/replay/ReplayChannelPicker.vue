@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { NDrawer, NDrawerContent, NEmpty, NTag } from 'naive-ui'
-import type { ReplayChannelTakes } from './replay-engine'
+import { ref } from 'vue'
+import { NDrawer, NIcon } from 'naive-ui'
+import { Movie, X } from '@vicons/tabler'
+import type { ReplayTakeSummary } from './replay-engine'
 
 defineProps<{
   show: boolean
-  channels: ReplayChannelTakes[]
+  worldName: string
+  takes: ReplayTakeSummary[]
   activeTakeId: string
 }>()
 
@@ -13,19 +16,11 @@ const emit = defineEmits<{
   selectTake: [takeId: string]
 }>()
 
-const formatDateTime = (raw: string | null | undefined) => {
-  if (!raw) return '录制中'
-  try {
-    return new Date(raw).toLocaleString([], {
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    })
-  } catch {
-    return raw
-  }
-}
+const list = ref<HTMLElement>()
+const locateTake = () => list.value?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'center' })
+const formatTime = (value: string) => new Date(value).toLocaleString([], {
+  month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+})
 
 const pick = (takeId: string) => {
   emit('selectTake', takeId)
@@ -35,102 +30,54 @@ const pick = (takeId: string) => {
 
 <template>
   <n-drawer
-    :show="show"
-    width="min(420px, 92vw)"
-    placement="left"
-    @update:show="(v: boolean) => emit('update:show', v)"
+    :show="show" width="min(350px, 94vw)" placement="left"
+    style="background: transparent"
+    @after-enter="locateTake"
+    @update:show="emit('update:show', $event)"
   >
-    <n-drawer-content title="选择频道与分段" closable :native-scrollbar="false">
-      <n-empty v-if="channels.length === 0" description="该世界尚无回访录制分段" />
-      <div v-else class="replay-picker-channels">
-        <section v-for="(ch, chIdx) in channels" :key="ch.channelId || `${ch.channelName}-${chIdx}`" class="replay-picker-channel">
-          <header class="replay-picker-channel-head">
-            <span class="replay-picker-channel-name"># {{ ch.channelName }}</span>
-            <n-tag v-if="ch.isRecording" size="tiny" type="error" :bordered="false">录制中</n-tag>
-          </header>
-          <div class="replay-picker-takes">
-            <button
-              v-for="(take, idx) in ch.takes"
-              :key="take.id"
-              type="button"
-              class="replay-picker-take"
-              :class="{ 'is-active': take.id === activeTakeId }"
-              @click="pick(take.id)"
-            >
-              <div class="replay-picker-take-title">
-                <span>分段 {{ idx + 1 }}</span>
-                <n-tag
-                  size="tiny"
-                  :type="take.status === 'recording' ? 'error' : 'default'"
-                  :bordered="false"
-                >
-                  {{ take.status === 'recording' ? '录制中' : '已结束' }}
-                </n-tag>
-              </div>
-              <div class="replay-picker-take-time">
-                {{ formatDateTime(take.startedAt) }} — {{ formatDateTime(take.stoppedAt) }}
-              </div>
-            </button>
-          </div>
-        </section>
+    <div class="replay-panel" @click.stop>
+      <header>
+        <n-icon size="19" color="var(--accent)"><Movie /></n-icon>
+        <div>
+          <h2>切换录制</h2>
+          <small :title="worldName">{{ worldName }}</small>
+        </div>
+        <button class="icon-button" aria-label="关闭录制列表" title="关闭" @click="emit('update:show', false)">
+          <n-icon><X /></n-icon>
+        </button>
+      </header>
+      <div ref="list" class="replay-scroll">
+        <button
+          v-for="take in takes" :key="take.id"
+          class="recording" :aria-current="take.id === activeTakeId"
+          @click="pick(take.id)"
+        >
+          <strong>{{ take.channelName }}</strong>
+          <span v-if="take.status === 'recording'" class="live">录制中</span>
+          <small>{{ formatTime(take.startedAt) }}<template v-if="take.stoppedAt"> 至 {{ formatTime(take.stoppedAt) }}</template></small>
+        </button>
       </div>
-    </n-drawer-content>
+    </div>
   </n-drawer>
 </template>
 
+<style scoped src="./replay-panel.css"></style>
 <style scoped>
-.replay-picker-channels {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.replay-picker-channel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
-
-.replay-picker-channel-name {
-  font-weight: 600;
-  font-size: 14px;
-}
-
-.replay-picker-takes {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.replay-picker-take {
+.replay-scroll { padding-inline: 10px; }
+.replay-panel .recording {
   width: 100%;
+  padding: 9px 8px 9px 24px;
+  overflow-wrap: anywhere;
   text-align: left;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--sc-border-mute, rgba(148, 163, 184, 0.25));
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
+  border-bottom: 1px solid var(--line);
 }
-
-.replay-picker-take:hover,
-.replay-picker-take.is-active {
-  border-color: var(--sc-primary, #3b82f6);
-  background: color-mix(in srgb, var(--sc-primary, #3b82f6) 10%, transparent);
-}
-
-.replay-picker-take-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.replay-picker-take-time {
+.recording small {
+  display: block;
   margin-top: 4px;
-  font-size: 11px;
-  opacity: 0.72;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
+[aria-current="true"] strong { color: var(--accent); }
+.live { margin-left: 10px; font-size: 12px; color: #ffa7ad; }
 </style>

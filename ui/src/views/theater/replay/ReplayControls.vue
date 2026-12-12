@@ -10,7 +10,7 @@ import {
   Headphones,
   HeadphonesOff,
   History,
-  List,
+  Movie,
   PlayerPause,
   PlayerPlay,
   PlayerSkipForward,
@@ -20,6 +20,7 @@ import {
 
 const props = withDefaults(defineProps<{
   takeTitle: string
+  canSwitchTake: boolean
   currentIndex: number
   totalBeats: number
   autoplay: boolean
@@ -91,12 +92,11 @@ const audioVolumePercent = computed(() => Math.round(Math.max(0, Math.min(1, pro
         退出回访
       </n-tooltip>
 
-      <n-button quaternary size="small" class="replay-take-btn" @click="emit('openPicker')">
-        <template #icon><n-icon><List /></n-icon></template>
-        <span class="replay-take-label">{{ takeTitle || '选择频道与分段' }}</span>
+      <n-button v-if="canSwitchTake" quaternary size="small" class="replay-take-btn" aria-label="切换录制" :title="`切换录制 · ${takeTitle}`" @click="emit('openPicker')">
+        <template #icon><n-icon><Movie /></n-icon></template>
+        <span class="replay-take-label">{{ takeTitle }}</span>
       </n-button>
-
-      <span class="replay-progress">{{ progressText }}</span>
+      <span v-else class="replay-take-label" :title="takeTitle">{{ takeTitle }}</span>
     </div>
 
     <div class="replay-controls-group">
@@ -106,7 +106,7 @@ const audioVolumePercent = computed(() => Math.round(Math.max(0, Math.min(1, pro
             <template #icon><n-icon><ChevronLeft /></n-icon></template>
           </n-button>
         </template>
-        上一拍 (←)
+        上一条 (←)
       </n-tooltip>
 
       <n-tooltip trigger="hover">
@@ -145,7 +145,7 @@ const audioVolumePercent = computed(() => Math.round(Math.max(0, Math.min(1, pro
             <template #icon><n-icon><ChevronRight /></n-icon></template>
           </n-button>
         </template>
-        下一拍 (空格 / 回车)
+        下一条 (空格 / 回车)
       </n-tooltip>
 
       <n-select
@@ -202,11 +202,12 @@ const audioVolumePercent = computed(() => Math.round(Math.max(0, Math.min(1, pro
 
       <n-tooltip trigger="hover">
         <template #trigger>
-          <n-button quaternary size="small" @click="emit('openBacklog')">
+          <n-button quaternary size="small" aria-label="对话记录" @click="emit('openBacklog')">
             <template #icon><n-icon><History /></n-icon></template>
+            <span class="history-label">记录</span>
           </n-button>
         </template>
-        回看列表 (B)
+        对话记录 (B)
       </n-tooltip>
 
       <n-tooltip trigger="hover">
@@ -217,6 +218,13 @@ const audioVolumePercent = computed(() => Math.round(Math.max(0, Math.min(1, pro
         </template>
         隐藏界面 (H)
       </n-tooltip>
+    </div>
+    <div
+      class="progress-track" role="progressbar" aria-label="播放进度"
+      :aria-valuenow="Math.max(0, currentIndex + 1)" :aria-valuemax="totalBeats"
+      :aria-valuetext="progressText"
+    >
+      <div :style="{ width: `${totalBeats ? (currentIndex + 1) / totalBeats * 100 : 0}%` }" />
     </div>
   </div>
 </template>
@@ -231,22 +239,30 @@ const audioVolumePercent = computed(() => Math.round(Math.max(0, Math.min(1, pro
 
 .replay-controls-bar {
   position: fixed;
-  top: 12px;
-  left: 50%;
-  transform: translateX(-50%);
+  inset: 0 0 auto;
   z-index: 60;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  max-width: calc(100vw - 24px);
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.78);
-  backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  color: #f8fafc;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  padding: max(5px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 6px max(14px, env(safe-area-inset-left));
+  background: rgb(21 18 22 / 84%);
+  backdrop-filter: blur(8px);
+  cursor: default;
+  color: #f3d99d;
+}
+
+.progress-track {
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: #e6cc9140;
+}
+
+.progress-track div {
+  height: 100%;
+  background: #ebce8d;
+  transition: width .2s ease;
 }
 
 .replay-controls-group {
@@ -256,21 +272,19 @@ const audioVolumePercent = computed(() => Math.round(Math.max(0, Math.min(1, pro
   min-width: 0;
 }
 
-.replay-take-btn {
-  max-width: 240px;
+.replay-controls-group:nth-child(2) { flex: none; }
+.replay-controls-group .replay-take-btn {
+  min-width: 0;
+  flex-shrink: 1;
+  font-size: 15px;
 }
+.replay-take-btn :deep(.n-button__content) { min-width: 0; }
 
 .replay-take-label {
+  color: #f3d99d;
+  font: 600 15px "Songti SC", "SimSun", serif;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.replay-progress {
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  color: rgba(248, 250, 252, 0.76);
-  padding: 0 6px;
   white-space: nowrap;
 }
 
@@ -279,7 +293,7 @@ const audioVolumePercent = computed(() => Math.round(Math.max(0, Math.min(1, pro
 }
 
 .replay-controls-bar :deep(.n-button) {
-  color: #f8fafc;
+  color: #fff6e2;
 }
 
 .replay-audio-popover {
@@ -306,5 +320,26 @@ const audioVolumePercent = computed(() => Math.round(Math.max(0, Math.min(1, pro
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+}
+
+@media (max-width: 800px) {
+  .replay-controls-bar {
+    flex-direction: column;
+    gap: 4px;
+    padding: max(5px, env(safe-area-inset-top)) 8px 7px;
+  }
+  .replay-controls-group { width: 100%; gap: 0; }
+  .replay-controls-group:nth-child(2) { justify-content: space-between; max-width: 480px; }
+  .history-label { display: none; }
+  .replay-controls-group :deep(.n-button:not(.replay-take-btn)) {
+    width: 32px;
+    padding: 0;
+  }
+  .replay-controls-group :deep([aria-label="对话记录"] .n-button__icon) { margin: 0; }
+  .replay-speed-select { width: 60px; }
+}
+
+@media (max-width: 340px) {
+  .replay-controls-group :deep(.n-button:not(.replay-take-btn)) { width: 29px; }
 }
 </style>
