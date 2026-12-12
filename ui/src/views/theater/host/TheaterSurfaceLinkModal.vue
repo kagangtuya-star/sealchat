@@ -11,6 +11,7 @@ const utils = useUtilsStore()
 const message = useMessage()
 const transparent = ref(false)
 const full = ref(false)
+const dialogueOnly = ref(false)
 const link = computed(() => generateInternalSurfaceLink({
   type: 'theater',
   id: props.worldId,
@@ -18,6 +19,7 @@ const link = computed(() => generateInternalSurfaceLink({
   channelId: props.channelId,
   transparent: transparent.value,
   full: full.value,
+  dialogueOnly: dialogueOnly.value,
 }, { base: resolveInternalSurfaceLinkBase(utils.config) }))
 const copyLink = async () => {
   if (await copyTextWithFallback(link.value)) message.success('已复制小剧场浮层链接')
@@ -34,9 +36,11 @@ const copyLink = async () => {
     @update:show="emit('update:show', $event)"
   >
     <NSpace vertical :size="16">
-      <NCheckbox v-model:checked="transparent">是否透明背景</NCheckbox>
-      <NCheckbox v-model:checked="full">完整模式</NCheckbox>
-      <p class="theater-surface-link-hint">默认隐藏聊天区，可缩放、平移舞台并跳过或关闭对白。完整模式提供标准工具栏，可按账号权限操作舞台、展开聊天区。透明背景隐藏底色和场景背景层，保留前景、立绘、对白等内容。</p>
+      <NCheckbox :checked="dialogueOnly || transparent" :disabled="dialogueOnly" @update:checked="transparent = $event">透明背景</NCheckbox>
+      <NCheckbox :checked="!dialogueOnly && full" :disabled="dialogueOnly" @update:checked="full = $event">完整模式</NCheckbox>
+      <NCheckbox v-model:checked="dialogueOnly">仅对话框演出</NCheckbox>
+      <p v-if="dialogueOnly" class="theater-surface-link-hint">在透明背景上保留完整对白演出，包括角色立绘、多人驻场、对话框、文字动效和旁白。隐藏舞台场景、工具栏和聊天区。</p>
+      <p v-else class="theater-surface-link-hint">默认隐藏聊天区，可缩放、平移舞台并跳过或关闭对白。完整模式提供标准工具栏，可按账号权限操作舞台、展开聊天区。透明背景隐藏底色和场景背景层，保留前景、立绘、对白等内容。</p>
       <NInput :value="link" readonly type="textarea" :autosize="{ minRows: 3, maxRows: 5 }" aria-label="小剧场浮层链接" />
       <NSpace justify="end">
         <NButton type="primary" @click="copyLink">复制链接</NButton>

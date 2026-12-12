@@ -13,6 +13,13 @@ export interface InternalSurfaceLinkParams {
   /** 小剧场的局部展示选项，不参与资源身份。 */
   transparent?: boolean;
   full?: boolean;
+  dialogueOnly?: boolean;
+}
+
+export function theaterSurfaceOptions({ transparent, full, dialogueOnly }: Pick<InternalSurfaceLinkParams, 'transparent' | 'full' | 'dialogueOnly'>) {
+  return dialogueOnly
+    ? { transparent: true, full: false, dialogueOnly: true }
+    : { transparent: transparent === true, full: full === true };
 }
 
 export const buildInternalSurfaceResourceKey = (params: InternalSurfaceLinkParams): string => (
@@ -46,8 +53,10 @@ export function generateInternalSurfaceLink(
     channel: params.channelId,
   });
   if (params.type === 'theater') {
-    search.set('transparent', params.transparent === true ? '1' : '0');
-    search.set('full', params.full === true ? '1' : '0');
+    const mode = theaterSurfaceOptions(params);
+    search.set('transparent', mode.transparent ? '1' : '0');
+    search.set('full', mode.full ? '1' : '0');
+    if (mode.dialogueOnly) search.set('dialogueOnly', '1');
   }
   return `${prefix}/internal/${encodeURIComponent(params.type)}/${encodeURIComponent(params.id)}?${search.toString()}`;
 }
@@ -117,7 +126,11 @@ export function parseInternalSurfaceLink(value: string): InternalSurfaceLinkPara
     if (!id || !worldId || !channelId) return null;
     return {
       type: type as InternalSurfaceType, id, worldId, channelId,
-      ...(type === 'theater' ? { transparent: search.get('transparent') === '1', full: search.get('full') === '1' } : {}),
+      ...(type === 'theater' ? theaterSurfaceOptions({
+        transparent: search.get('transparent') === '1',
+        full: search.get('full') === '1',
+        dialogueOnly: search.get('dialogueOnly') === '1',
+      }) : {}),
     };
   } catch {
     return null;
