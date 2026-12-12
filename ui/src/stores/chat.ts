@@ -5334,6 +5334,11 @@ export const useChatStore = defineStore({
       this.whisperTargets = [];
     },
 
+    // 一次性替换接收人列表（按 id 去重），避免逐个清空/添加暴露中间状态。
+    setWhisperTargets(targets: User[]) {
+      this.whisperTargets = targets.reduce<User[]>((next, target) => addWhisperTargetUnique(next, target), []);
+    },
+
     confirmWhisperTargets() {
       // 保留已选目标，仅关闭面板
     },

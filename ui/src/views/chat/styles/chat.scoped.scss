@@ -3,6 +3,14 @@
   position: relative;
 }
 
+/* 触屏等待长按、或轮盘已接管当前指针时，抑制原生文本选择和图片菜单。 */
+[data-sc-whisper-wheel-press],
+[data-sc-whisper-wheel-press] :deep(*) {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
 .channel-favorite-recommendation {
   display: flex;
   align-items: center;
@@ -3025,6 +3033,14 @@
   font-weight: 600;
   color: var(--sc-text-primary);
   margin-bottom: 0.4rem;
+}
+
+.whisper-panel__gesture-hint {
+  display: inline-block;
+  margin-inline-start: 0.5rem;
+  font-size: 0.7rem;
+  font-weight: 400;
+  color: var(--sc-text-secondary);
 }
 
 .whisper-panel__list {

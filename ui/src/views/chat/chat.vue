@@ -59,6 +59,7 @@ import ChatAiPolishDock from './components/ChatAiPolishDock.vue'
 import ChannelFavoriteBar from './components/ChannelFavoriteBar.vue'
 import ChannelFavoriteManager from './components/ChannelFavoriteManager.vue'
 import WorldMessageToastStack, { type WorldMessageToastPayload } from './components/WorldMessageToastStack.vue'
+import WhisperTargetWheel, { type WhisperWheelCancelReason, type WhisperWheelConfirmPayload } from './components/WhisperTargetWheel.vue'
 import ChannelRemarkManager from './components/ChannelRemarkManager.vue'
 import DisplaySettingsModal from './components/DisplaySettingsModal.vue'
 import IcOocRoleConfigPanel from './components/IcOocRoleConfigPanel.vue'
@@ -293,6 +294,8 @@ import { resolveInterjectTargetMode, shouldAllowInterject } from './interjectFlo
 import { useMentionSuggestions } from './composables/useMentionSuggestions';
 import { useChatAIPolish } from './composables/useChatAIPolish';
 import { useMessageSelection } from './composables/useMessageSelection';
+import { useWhisperWheelTrigger, type WhisperWheelTriggerInfo } from './composables/useWhisperWheelTrigger';
+import { resolveWhisperWheelCommit } from './whisperTargetWheelModel';
 import { useTypingPreview, type EditingPreviewInfo, type TypingPreviewItem } from './composables/useTypingPreview';
 import { useTypingTimelineScroll } from './composables/useTypingTimelineScroll';
 import {
@@ -9394,7 +9397,7 @@ const pendingDragHoldState = reactive({
 
 const messageSwipeReplyDisabled = computed(() => (
   spectatorInputDisabled.value || !!dragState.activeId || !!pendingDragHoldState.item
-  || !!imageLayoutEditingMessageId.value
+  || !!imageLayoutEditingMessageId.value || !!whisperWheelSession.value
 ));
 const AUTO_SCROLL_EDGE_THRESHOLD = 60;
 const AUTO_SCROLL_MIN_SPEED = 2;
@@ -12068,6 +12071,19 @@ const whisperCandidateUsers = ref<Array<{
   oocColor?: string;
   oocAvatar?: string;
 }>>([]);
+const whisperCandidatesChannelId = ref('');
+const whisperCandidatesStatus = ref<'idle' | 'loading' | 'ready' | 'error'>('idle');
+// 悄悄话对象轮盘的一次打开会话；预选状态全部留在轮盘组件内部。
+interface WhisperWheelSession {
+  key: number;
+  channelId: string;
+  appliedIds: string[];
+  composerWasFocused: boolean;
+  anchorEl: HTMLElement;
+  initialPress: WhisperWheelTriggerInfo;
+  committed: boolean;
+}
+const whisperWheelSession = shallowRef<WhisperWheelSession | null>(null);
 
 type WhisperIdentityType = 'ic' | 'ooc' | 'user';
 
@@ -13260,25 +13276,41 @@ function closeWhisperPanel() {
   whisperPickerSource.value = null;
 }
 
+// 只接受当前频道最新一次请求的结果，避免旧频道或较早请求覆盖当前候选。
+let whisperCandidatesRequestSeq = 0;
 const loadWhisperCandidates = async () => {
   const channelId = chat.curChannel?.id || '';
+  const seq = ++whisperCandidatesRequestSeq;
   if (!channelId || channelId.length >= 30) {
     whisperCandidateUsers.value = [];
+    whisperCandidatesChannelId.value = '';
+    whisperCandidatesStatus.value = 'idle';
     return;
   }
+  if (whisperCandidatesChannelId.value !== channelId || whisperCandidatesStatus.value === 'error') {
+    whisperCandidatesStatus.value = 'loading';
+  }
+  const isCurrent = () => seq === whisperCandidatesRequestSeq && (chat.curChannel?.id || '') === channelId;
   try {
     const resp = await chat.fetchWhisperCandidates(channelId);
+    if (!isCurrent()) {
+      return;
+    }
     whisperCandidateUsers.value = resp?.items || [];
+    whisperCandidatesChannelId.value = channelId;
+    whisperCandidatesStatus.value = 'ready';
   } catch (error) {
+    if (!isCurrent()) {
+      return;
+    }
     console.warn('获取悄悄话候选成员失败', error);
     whisperCandidateUsers.value = [];
+    whisperCandidatesChannelId.value = channelId;
+    whisperCandidatesStatus.value = 'error';
   }
 };
 
-const onWhisperTargetToggle = (candidate: WhisperCandidate) => {
-  if (!candidate?.id) {
-    return;
-  }
+const buildWhisperTargetFromCandidate = (candidate: WhisperCandidate): User => {
   const raw = candidate.raw || {};
   const targetUser: User = {
     id: candidate.id,
@@ -13295,7 +13327,14 @@ const onWhisperTargetToggle = (candidate: WhisperCandidate) => {
   (targetUser as any).whisperUserColor = candidate.userColor || '';
   (targetUser as any).whisperIcColor = candidate.icColor || '';
   (targetUser as any).whisperOocColor = candidate.oocColor || '';
-  chat.toggleWhisperTarget(targetUser);
+  return targetUser;
+};
+
+const onWhisperTargetToggle = (candidate: WhisperCandidate) => {
+  if (!candidate?.id) {
+    return;
+  }
+  chat.toggleWhisperTarget(buildWhisperTargetFromCandidate(candidate));
 };
 
 const handleWhisperCandidateChecked = (candidate: WhisperCandidate, checked: boolean) => {
@@ -14693,7 +14732,7 @@ const getVisibleIdentitySwitcher = () => (
 
 const canUseIdentityWheelMode = () => {
   const channelId = String(chat.curChannel?.id || '').trim();
-  if (!channelId || isInObserverMode() || spectatorInputDisabled.value) {
+  if (!channelId || isInObserverMode() || spectatorInputDisabled.value || whisperWheelSession.value) {
     return false;
   }
   const identities = chat.channelIdentities[channelId] || [];
@@ -14776,7 +14815,7 @@ const cycleCurrentIdentity = (step: 1 | -1) => {
 };
 
 const handleIdentityWheel = (event: WheelEvent) => {
-  if (!identityWheelHoldActive.value) {
+  if (!identityWheelHoldActive.value || whisperWheelSession.value) {
     return;
   }
   if (hasEditableIdentityWheelFocus()) {
@@ -14871,7 +14910,10 @@ watch(
     }
     clearInterjectSession();
     resetDraftOrderContext();
+    whisperCandidatesRequestSeq += 1;
     whisperCandidateUsers.value = [];
+    whisperCandidatesChannelId.value = '';
+    whisperCandidatesStatus.value = 'idle';
     if (whisperPanelVisible.value) {
       void loadWhisperCandidates();
     }
@@ -16991,6 +17033,308 @@ const {
   handleMultiSelectFavorite,
 } = useMessageSelection({ chat, rows, pinnedRows, message, dialog });
 
+// ---- 悄悄话对象轮盘：选择弹窗打开或已有接收人时，长按聊天面板切换到轮盘 ----
+const whisperWheelEmptyStateRef = ref<HTMLElement | null>(null);
+const whisperWheelPinnedZoneRef = ref<HTMLElement | null>(null);
+let whisperWheelSessionSeq = 0;
+let whisperWheelCloseTimer: ReturnType<typeof setTimeout> | null = null;
+let whisperWheelRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+const WHISPER_WHEEL_COMMIT_CLOSE_DELAY_MS = 150;
+
+const currentWhisperTargetIds = () => chat.whisperTargets
+  .map((target) => String(target?.id || '').trim())
+  .filter(Boolean);
+
+const whisperWheelAvailable = computed(() => (
+  (whisperPanelVisible.value || whisperMode.value)
+  && canOpenWhisperPanel.value
+  && !spectatorInputDisabled.value
+  && !isInObserverMode()
+  && !props.hideComposer
+  && !isEditing.value
+));
+
+// 冲突操作进行中不唤起；打开期间出现冲突则取消。
+const whisperWheelConflict = computed(() => Boolean(
+  chat.multiSelect
+  || chat.messageMenu?.show
+  || chat.avatarMenu?.show
+  || identityWheelHoldActive.value
+  || dragState.activeId
+  || pendingDragHoldState.item
+  || imageLayoutEditingMessageId.value
+  || composerSuggest.visible.value
+  || emojiPopoverShow.value
+  || historyPopoverVisible.value
+));
+
+const whisperWheelCandidatesStatus = computed<'loading' | 'ready' | 'error'>(() => {
+  if (whisperCandidatesChannelId.value !== (chat.curChannel?.id || '')) {
+    return 'loading';
+  }
+  if (whisperCandidatesStatus.value === 'ready' || whisperCandidatesStatus.value === 'error') {
+    return whisperCandidatesStatus.value;
+  }
+  return 'loading';
+});
+
+const isComposerFocused = () => {
+  if (typeof document === 'undefined') {
+    return false;
+  }
+  const active = document.activeElement;
+  return Boolean(active instanceof Element && active.closest('[data-sc-ui="composer"]'));
+};
+
+const resolveWhisperWheelAnchor = (): HTMLElement | null => {
+  const list = messagesListRef.value;
+  if (list?.isConnected && list.clientHeight > 0) {
+    return list;
+  }
+  const empty = whisperWheelEmptyStateRef.value;
+  if (empty?.isConnected && empty.clientHeight > 0) {
+    return empty;
+  }
+  const pinned = whisperWheelPinnedZoneRef.value;
+  if (pinned?.isConnected && pinned.clientHeight > 0) {
+    return pinned;
+  }
+  return null;
+};
+
+const clearWhisperWheelTimers = () => {
+  if (whisperWheelCloseTimer) {
+    clearTimeout(whisperWheelCloseTimer);
+    whisperWheelCloseTimer = null;
+  }
+  if (whisperWheelRefreshTimer) {
+    clearTimeout(whisperWheelRefreshTimer);
+    whisperWheelRefreshTimer = null;
+  }
+};
+
+const openWhisperWheel = (info: WhisperWheelTriggerInfo) => {
+  if (whisperWheelSession.value || !whisperWheelAvailable.value || whisperWheelConflict.value) {
+    return;
+  }
+  const channelId = chat.curChannel?.id || '';
+  const anchorEl = resolveWhisperWheelAnchor();
+  const appliedIds = currentWhisperTargetIds();
+  if (!channelId || !anchorEl) {
+    return;
+  }
+  clearWhisperWheelTimers();
+  whisperWheelSessionSeq += 1;
+  whisperWheelSession.value = {
+    key: whisperWheelSessionSeq,
+    channelId,
+    appliedIds,
+    composerWasFocused: info.composerWasFocused,
+    anchorEl,
+    initialPress: info,
+    committed: false,
+  };
+  // 打开即刷新候选；缓存属于当前频道时可先浏览，确认以最新结果为准。
+  void loadWhisperCandidates();
+};
+
+const closeWhisperWheel = (options: { restoreFocus: boolean; delayMs?: number }) => {
+  const session = whisperWheelSession.value;
+  if (!session) {
+    return;
+  }
+  clearWhisperWheelTimers();
+  if (options.restoreFocus) {
+    // 在用户手势内同步恢复输入焦点，移动端仅在唤起前输入框已聚焦时恢复，避免意外弹出软键盘。
+    if (session.composerWasFocused || !isMobileInteractionMode.value) {
+      ensureInputFocus();
+    }
+  }
+  const close = () => {
+    whisperWheelCloseTimer = null;
+    if (whisperWheelSession.value === session) {
+      whisperWheelSession.value = null;
+    }
+  };
+  if (options.delayMs && options.delayMs > 0) {
+    whisperWheelCloseTimer = setTimeout(close, options.delayMs);
+  } else {
+    close();
+  }
+};
+
+const prefersReducedMotion = () => (
+  typeof window !== 'undefined'
+  && typeof window.matchMedia === 'function'
+  && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+);
+
+const whisperWheelRejectMessage: Record<string, string> = {
+  'channel-changed': '频道已切换，接收人保持不变',
+  'targets-changed': '接收人已在其他位置更改，本次切换未生效',
+  'candidates-unavailable': '候选成员尚未就绪，接收人保持不变',
+  'invalid-target': '所选对象已不在候选中，接收人保持不变',
+  empty: '至少需要一位接收人',
+  context: '当前无法切换悄悄话对象',
+};
+
+const handleWhisperWheelConfirm = (payload: WhisperWheelConfirmPayload) => {
+  const session = whisperWheelSession.value;
+  if (!session || session.committed) {
+    return;
+  }
+  session.committed = true;
+  if (!whisperWheelAvailable.value || whisperWheelConflict.value) {
+    message.warning(whisperWheelRejectMessage.context);
+    closeWhisperWheel({ restoreFocus: false });
+    return;
+  }
+  const candidates = whisperCandidates.value;
+  const result = resolveWhisperWheelCommit({
+    mode: payload.mode,
+    focusedId: payload.mode === 'single' ? (payload.ids[0] || null) : null,
+    pendingIds: payload.ids,
+    candidateIds: candidates.map((candidate) => candidate.id),
+    candidatesReady: whisperWheelCandidatesStatus.value === 'ready',
+    appliedIdsAtOpen: session.appliedIds,
+    appliedIdsNow: currentWhisperTargetIds(),
+    channelIdAtOpen: session.channelId,
+    channelIdNow: chat.curChannel?.id || '',
+  });
+  if (!result.ok) {
+    message.warning(whisperWheelRejectMessage[result.reason] || whisperWheelRejectMessage.context);
+    closeWhisperWheel({ restoreFocus: result.reason !== 'channel-changed' && session.composerWasFocused });
+    return;
+  }
+  if (result.changed) {
+    const candidateMap = new Map(candidates.map((candidate) => [candidate.id, candidate]));
+    const existing = new Map(chat.whisperTargets.map((target) => [String(target?.id || '').trim(), target]));
+    const nextTargets = result.targetIds
+      .map((id) => {
+        const candidate = candidateMap.get(id);
+        if (candidate) {
+          return buildWhisperTargetFromCandidate(candidate);
+        }
+        // 打开前已存在、暂不在候选中的接收人原样保留。
+        const kept = existing.get(id);
+        return kept ? { ...kept } : null;
+      })
+      .filter((target): target is User => !!target);
+    if (nextTargets.length !== result.targetIds.length) {
+      message.warning(whisperWheelRejectMessage['invalid-target']);
+      closeWhisperWheel({ restoreFocus: session.composerWasFocused });
+      return;
+    }
+    // 整体替换一次：真实目标的既有副作用（草稿快照、输入预览）只在此刻触发一次。
+    chat.setWhisperTargets(nextTargets);
+  }
+  closeWhisperPanel();
+  closeWhisperWheel({
+    restoreFocus: true,
+    delayMs: prefersReducedMotion() ? 0 : WHISPER_WHEEL_COMMIT_CLOSE_DELAY_MS,
+  });
+};
+
+const handleWhisperWheelCancel = (reason: WhisperWheelCancelReason) => {
+  const session = whisperWheelSession.value;
+  if (!session || session.committed) {
+    return;
+  }
+  closeWhisperWheel({
+    restoreFocus: session.composerWasFocused && (reason === 'escape' || reason === 'mask' || reason === 'close'),
+  });
+};
+
+const handleWhisperWheelRetry = () => {
+  if (whisperWheelSession.value) {
+    void loadWhisperCandidates();
+  }
+};
+
+const handleWhisperWheelFallback = () => {
+  const session = whisperWheelSession.value;
+  if (!session || session.committed) {
+    return;
+  }
+  closeWhisperWheel({ restoreFocus: false });
+  // 空间过小：降级到原有选择弹窗（其勾选行为与原入口一致）。
+  if (canOpenWhisperPanel.value && !whisperPanelVisible.value) {
+    openWhisperPanel('manual');
+  }
+};
+
+// 退出悄悄话选择与发送状态、切频道、失去发送资格或接收人被其他入口修改时，取消轮盘。
+watch(
+  () => [
+    chat.curChannel?.id || '',
+    whisperWheelAvailable.value,
+    whisperWheelConflict.value,
+    currentWhisperTargetIds().join(','),
+  ] as const,
+  ([channelId, available, conflict, targetIds]) => {
+    const session = whisperWheelSession.value;
+    if (!session || session.committed) {
+      return;
+    }
+    if (channelId !== session.channelId || !available || conflict || targetIds !== session.appliedIds.join(',')) {
+      closeWhisperWheel({ restoreFocus: false });
+    }
+  },
+);
+
+// 打开期间按现有事件补偿刷新候选（身份、成员昵称、讨论区受众、重连）。
+// 角色/成员资格变化没有前端事件，打开时刷新一次，确认时再以最新结果校验。
+const scheduleWhisperWheelCandidateRefresh = () => {
+  if (!whisperWheelSession.value || whisperWheelSession.value.committed) {
+    return;
+  }
+  if (whisperWheelRefreshTimer) {
+    clearTimeout(whisperWheelRefreshTimer);
+  }
+  whisperWheelRefreshTimer = setTimeout(() => {
+    whisperWheelRefreshTimer = null;
+    if (whisperWheelSession.value && !whisperWheelSession.value.committed) {
+      void loadWhisperCandidates();
+    }
+  }, 250);
+};
+
+const handleWhisperWheelIdentitiesUpdated = (event?: any) => {
+  const channelId = String(event?.argv?.options?.channelId || event?.channel?.id || '').trim();
+  const current = chat.curChannel;
+  if (!channelId || channelId === current?.id || channelId === (current as any)?.discussionParentId) {
+    scheduleWhisperWheelCandidateRefresh();
+  }
+};
+
+const handleWhisperWheelDiscussionUpdated = (event?: DiscussionUpdatedEvent) => {
+  if (event?.discussionId === chat.curChannel?.id && event?.reason !== 'message') {
+    scheduleWhisperWheelCandidateRefresh();
+  }
+};
+
+chatEvent.on('channel-identities-updated' as any, handleWhisperWheelIdentitiesUpdated);
+chatEvent.on('channel-member-updated', scheduleWhisperWheelCandidateRefresh);
+chatEvent.on('channel-discussion-updated', handleWhisperWheelDiscussionUpdated);
+chatEvent.on('connected', scheduleWhisperWheelCandidateRefresh);
+
+useWhisperWheelTrigger({
+  hosts: [chatRootContainerRef],
+  context: () => `${chat.curChannel?.id || ''}:${currentWhisperTargetIds().join(',')}`,
+  canTrigger: () => !whisperWheelSession.value && whisperWheelAvailable.value && !whisperWheelConflict.value,
+  isComposerFocused,
+  onTrigger: openWhisperWheel,
+});
+
+onBeforeUnmount(() => {
+  clearWhisperWheelTimers();
+  whisperWheelSession.value = null;
+  chatEvent.off('channel-identities-updated' as any, handleWhisperWheelIdentitiesUpdated);
+  chatEvent.off('channel-member-updated', scheduleWhisperWheelCandidateRefresh);
+  chatEvent.off('channel-discussion-updated', handleWhisperWheelDiscussionUpdated);
+  chatEvent.off('connected', scheduleWhisperWheelCandidateRefresh);
+});
+
 const insertGalleryInline = (attachmentId: string, selection?: SelectionRange) => {
   const normalized = attachmentId.startsWith('id:') ? attachmentId.slice(3) : attachmentId;
   if (inputMode.value === 'rich') {
@@ -17941,6 +18285,7 @@ onBeforeUnmount(() => {
 
     <div
       v-if="display.settings.showPinnedMessages && pinnedRows.length > 0"
+      ref="whisperWheelPinnedZoneRef"
       class="chat-pinned-zone px-4"
       :class="[`chat--layout-${display.layout}`, `chat--palette-${display.palette}`, { 'chat--no-avatar': !display.showAvatar, 'chat--has-background': !!channelBackgroundStyle, 'chat--background-tone-enabled': display.settings.backgroundMessageToneEnabled }]"
     >
@@ -18391,8 +18736,27 @@ onBeforeUnmount(() => {
     </div>
     <div
       v-if="rows.length === 0 && (!display.settings.showPinnedMessages || pinnedRows.length === 0) && !messageWindow.loadingLatest && !typingTimelineHasPreview"
+      ref="whisperWheelEmptyStateRef"
       class="flex h-full items-center text-2xl justify-center text-gray-400"
     >说点什么吧</div>
+
+    <Transition name="whisper-wheel">
+      <WhisperTargetWheel
+        v-if="whisperWheelSession"
+        :key="whisperWheelSession.key"
+        :candidates="whisperCandidates"
+        :status="whisperWheelCandidatesStatus"
+        :applied-ids="whisperWheelSession.appliedIds"
+        :initial-press="whisperWheelSession.initialPress"
+        :ic-mode="chat.icMode === 'ooc' ? 'ooc' : 'ic'"
+        :anchor-el="whisperWheelSession.anchorEl"
+        :boundary-el="chatRootContainerRef"
+        @confirm="handleWhisperWheelConfirm"
+        @cancel="handleWhisperWheelCancel"
+        @retry="handleWhisperWheelRetry"
+        @fallback="handleWhisperWheelFallback"
+      />
+    </Transition>
 
     <!-- flex-grow -->
     <div class="edit-area flex justify-between relative" data-sc-ui="composer" :class="{ 'edit-area--wide-input': isMobileWideInput }">
@@ -18457,9 +18821,10 @@ onBeforeUnmount(() => {
 
       <div v-show="!props.hideComposer" class="chat-input-wrapper flex flex-col w-full relative">
         <transition name="fade">
-          <div v-if="whisperPanelVisible" class="whisper-panel" @mousedown.stop @pointerdown.stop>
+          <div v-if="whisperPanelVisible" v-show="!whisperWheelSession" class="whisper-panel" @mousedown.stop @pointerdown.stop>
             <div class="whisper-panel__title">
               <span>{{ t('inputBox.whisperPanelTitle') }}</span>
+              <span class="whisper-panel__gesture-hint">长按滚轮选择</span>
               <div class="whisper-panel__toolbar">
                 <n-button size="tiny" quaternary :disabled="!filteredWhisperCandidates.length" @click="selectAllFilteredWhisperCandidates">全选</n-button>
                 <n-button size="tiny" quaternary :disabled="!filteredWhisperCandidates.length" @click="invertFilteredWhisperCandidates">反选</n-button>
