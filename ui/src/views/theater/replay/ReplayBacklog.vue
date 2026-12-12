@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { NDrawer, NIcon } from 'naive-ui'
-import { Book, Focus2, Movie, Search, Volume, X } from '@vicons/tabler'
+import { Book, Bookmark, Focus2, Movie, Search, Volume, X } from '@vicons/tabler'
 import RichTextContent from '@/components/rich-text/RichTextContent.vue'
 import { extractVisibleText, type ReplayBeat } from './replay-engine'
 import { hasReplayVoice, replayMessageSpeakerName } from './replay-dialogue-adapter'
+import { bookmarkId, readBookmarks, toggleBookmark, type ReplayBookmark } from './replay-bookmarks'
 
 const props = defineProps<{
   show: boolean
+  takeId: string
+  worldId: string
   takeTitle: string
   beats: ReplayBeat[]
   currentBeatIndex: number
@@ -19,14 +22,54 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:show': [value: boolean]
-  jump: [beatIndex: number]
+  jump: [beatIndex: number, messageId?: string]
   loadMore: []
 }>()
 
-const filters = { all: '全部', message: '对白', stage: '演出' }
+const filters = { all: '全部', message: '对白', stage: '演出', bookmarks: '书签' }
 const filter = ref<keyof typeof filters>('all')
 const query = ref('')
 const list = ref<HTMLElement>()
+const bookmarks = ref(new Map<string, ReplayBookmark>())
+const storageError = ref('')
+
+const bookmarkKey = ref('')
+watch(() => [props.show, props.takeId, props.worldId], async (_, __, onCleanup) => {
+  let cancelled = false
+  onCleanup(() => { cancelled = true })
+  bookmarkKey.value = ''
+  bookmarks.value = new Map()
+  storageError.value = ''
+  if (!props.show) return
+  try {
+    let scope = 'public'
+    if (props.worldId) {
+      const { useUserStore } = await import('@/stores/user')
+      if (cancelled) return
+      const userId = useUserStore().info.id
+      if (!userId) {
+        storageError.value = '无法获取当前账号，书签暂不可用'
+        return
+      }
+      scope = `private:${userId}:${props.worldId}`
+    }
+    if (!props.takeId) return
+    bookmarkKey.value = `sealchat:replay:bookmarks:v1:${scope}:${props.takeId}`
+    bookmarks.value = readBookmarks(bookmarkKey.value)
+  } catch {
+    if (!cancelled) storageError.value = '无法读取本地书签'
+  }
+}, { immediate: true })
+
+const toggle = (beat: ReplayBeat, speaker: string, text: string) => {
+  if (!bookmarkKey.value) return
+  try {
+    bookmarks.value = toggleBookmark(bookmarkKey.value, beat, speaker, text)
+    storageError.value = ''
+  } catch {
+    storageError.value = '无法保存书签，请检查浏览器存储权限和可用空间'
+  }
+}
 
 const stageSummary = (beat: ReplayBeat) => {
   const labels = new Set((beat.events || []).map((event) => (
@@ -40,11 +83,26 @@ const entries = computed(() => [...props.beats].sort((a, b) => a.index - b.index
   const text = beat.kind === 'stage' ? stageSummary(beat) : extractVisibleText(beat.message?.content)
   const ms = beat.message?.createdAt ?? beat.message?.created_at
   const time = ms ? new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''
-  return { beat, speaker, text, time, search: `${speaker} ${text}`.toLowerCase() }
+  return { beat, speaker, text, time, id: bookmarkId(beat), search: `${speaker} ${text}`.toLowerCase() }
 }))
+
+const bookmarkedEntries = computed(() => {
+  const loaded = new Map(entries.value.map(entry => [entry.id, entry]))
+  return Array.from(bookmarks.value, ([id, mark]) => {
+    const entry = loaded.get(id)
+    if (entry) return entry
+    // A bookmark can point outside the pages loaded since the last refresh.
+    const { index, messageId, speaker, preview: text } = mark
+    const beat: ReplayBeat = messageId
+      ? { kind: 'message', index, message: { id: messageId, content: '' } }
+      : { kind: 'stage', index }
+    return { beat, speaker, text, id, time: '', search: `${speaker} ${text}`.toLowerCase() }
+  }).sort((a, b) => a.beat.index - b.beat.index)
+})
 
 const visibleEntries = computed(() => {
   const keyword = query.value.trim().toLowerCase()
+  if (filter.value === 'bookmarks') return bookmarkedEntries.value.filter(entry => entry.search.includes(keyword))
   return entries.value.filter(({ beat, search }) =>
     (filter.value === 'all' || beat.kind === filter.value) && search.includes(keyword))
 })
@@ -64,10 +122,7 @@ const locateCurrent = async () => {
   list.value?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'center' })
 }
 
-const handleSelect = (beatIndex: number) => {
-  emit('jump', beatIndex)
-  emit('update:show', false)
-}
+const currentId = computed(() => entries.value.find(entry => entry.beat.index === props.currentBeatIndex)?.id)
 </script>
 
 <template>
@@ -89,35 +144,47 @@ const handleSelect = (beatIndex: number) => {
         </button>
       </header>
 
+      <p v-if="storageError" role="alert" class="storage-error">{{ storageError }}</p>
       <div ref="list" class="replay-scroll">
-        <button
-          v-for="{ beat, speaker, text, time } in visibleEntries" :key="beat.index"
-          class="entry" :class="{ stage: beat.kind === 'stage' }"
-          :aria-current="beat.index === currentBeatIndex"
-          :title="time || undefined"
-          @click="handleSelect(beat.index)"
-        >
-          <span class="speaker">
-            <n-icon v-if="beat.kind === 'stage'"><Movie /></n-icon>
-            {{ speaker }}
-          </span>
-          <div class="line">
-            <RichTextContent
-              v-if="beat.kind === 'message' && beat.message?.content"
-              :content="beat.message.content"
-              :attachment-resolver="props.attachmentResolver"
-            />
-            <span v-else>{{ text || '该消息暂无可显示内容' }}</span>
-          </div>
-          <span v-if="beat.kind === 'message' && hasReplayVoice(beat.message)" class="voice" title="有语音" role="img" aria-label="有语音">
-            <n-icon size="17"><Volume /></n-icon>
-          </span>
-        </button>
-        <p v-if="!visibleEntries.length && !loading && !error">
-          {{ beats.length ? '已加载的记录中没有匹配项' : '暂无对话记录' }}
+        <div v-for="{ beat, speaker, text, time, id } in visibleEntries" :key="id" class="entry-row">
+          <button
+            class="entry" :class="{ stage: beat.kind === 'stage' }"
+            :aria-current="id === currentId"
+            :disabled="loading || (!beat.message?.id && beat.index >= totalBeats)"
+            :title="time || undefined"
+            @click="emit('jump', beat.index, beat.message?.id)"
+          >
+            <span class="speaker">
+              <n-icon v-if="beat.kind === 'stage'"><Movie /></n-icon>
+              {{ speaker }}
+            </span>
+            <div class="line">
+              <RichTextContent
+                v-if="beat.kind === 'message' && beat.message?.content"
+                :content="beat.message.content"
+                :attachment-resolver="props.attachmentResolver"
+              />
+              <span v-else>{{ text || '该消息暂无可显示内容' }}</span>
+            </div>
+            <span v-if="beat.kind === 'message' && hasReplayVoice(beat.message)" class="voice" title="有语音" role="img" aria-label="有语音">
+              <n-icon size="17"><Volume /></n-icon>
+            </span>
+          </button>
+          <button
+            class="bookmark" :aria-pressed="bookmarks.has(id)" :disabled="!bookmarkKey"
+            :title="bookmarks.has(id) ? '移除书签' : '添加书签'"
+            :aria-label="bookmarks.has(id) ? '移除书签' : '添加书签'"
+            @click="toggle(beat, speaker, text)"
+          >
+            <n-icon size="17"><Bookmark /></n-icon>
+          </button>
+        </div>
+        <p v-if="filter === 'bookmarks' && !bookmarks.size">暂无书签</p>
+        <p v-else-if="!visibleEntries.length && !loading && !error">
+          {{ filter === 'bookmarks' ? '没有匹配的书签' : beats.length ? '已加载的记录中没有匹配项' : '暂无对话记录' }}
         </p>
         <p v-if="error" role="alert">{{ error }}</p>
-        <button v-if="beats.length < totalBeats" class="more" :disabled="loading" @click="emit('loadMore')">
+        <button v-if="filter !== 'bookmarks' && beats.length < totalBeats" class="more" :disabled="loading" @click="emit('loadMore')">
           {{ loading ? '加载中…' : '加载更多记录' }}
         </button>
       </div>
@@ -150,13 +217,30 @@ const handleSelect = (beatIndex: number) => {
   margin-inline: max(6px, (100% - 1040px) / 2);
 }
 .replay-scroll { padding-block: 8px; text-align: center; }
+.storage-error { text-align: center; color: var(--accent); margin: 4px; }
+.entry-row { position: relative; }
+.backlog .bookmark {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 36px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  opacity: .55;
+}
+.entry-row:hover .bookmark, .bookmark:focus-visible, .bookmark[aria-pressed="true"] {
+  opacity: 1;
+  color: var(--accent);
+}
+.bookmark[aria-pressed="true"] :deep(svg path:not([stroke="none"])) { fill: currentColor; }
+.entry:disabled { opacity: .6; cursor: default; }
 .backlog .entry {
   display: grid;
   width: 100%;
   grid-template-columns: 15% minmax(0, 1fr) 20px;
   gap: 16px;
   align-items: baseline;
-  padding: 7px 14px 7px 25px;
+  padding: 7px 38px 7px 25px;
   font-size: 16px;
   line-height: 1.6;
   text-align: left;
@@ -207,7 +291,7 @@ input::placeholder { color: var(--muted); }
 .filters button { white-space: nowrap; padding: 5px 12px; }
 .filters [aria-pressed="true"] { color: var(--accent); box-shadow: inset 0 -1px var(--accent); }
 @media (max-width: 640px) {
-  .backlog .entry { grid-template-columns: 24% minmax(0, 1fr) 17px; gap: 7px; padding: 8px 4px 8px 22px; font-size: 15px; }
+  .backlog .entry { grid-template-columns: 24% minmax(0, 1fr) 17px; gap: 7px; padding: 8px 36px 8px 22px; font-size: 15px; }
   .speaker { font-size: 14px; }
   .line { padding-left: 8px; }
   footer { width: 100%; max-width: calc(100% - 12px); gap: 2px; }

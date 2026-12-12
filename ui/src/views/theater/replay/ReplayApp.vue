@@ -424,10 +424,21 @@ const handlePrev = () => {
   void engine.prev()
 }
 
-const handleJumpBeat = (beatIndex: number) => {
+const handleJumpBeat = async (beatIndex: number, messageId?: string) => {
   audioPlayer.unlock()
-  if (!engine) return
-  void engine.jumpToBeat(beatIndex)
+  const player = engine
+  const takeId = engineState.value?.takeId
+  if (!player || engineState.value?.loading) return
+  if (messageId) {
+    if (!await player.jumpToMessage(messageId)) return
+  } else {
+    await player.jumpToBeat(beatIndex)
+  }
+  if (engine !== player || engineState.value?.takeId !== takeId) return
+  const state = player.getState()
+  if (messageId ? state.currentMessage?.id === messageId : state.currentBeatIndex === beatIndex) {
+    backlogOpen.value = false
+  }
 }
 
 const handleLoadMoreBeats = () => {
@@ -652,6 +663,8 @@ onBeforeUnmount(() => {
 
       <ReplayBacklog
         v-model:show="backlogOpen"
+        :take-id="engineState?.takeId ?? ''"
+        :world-id="isPublicMode ? '' : worldId"
         :take-title="takeTitle"
         :beats="engineState?.loadedBeats ?? []"
         :current-beat-index="engineState?.currentBeatIndex ?? -1"
