@@ -2557,9 +2557,26 @@ nav a:first-of-type {
   .sc-layout-sider.n-layout-sider--collapsed {
     border-right: none !important;
   }
-  .sc-sidebar { background: var(--sc-glass-sidebar) !important; }
+  .sc-sidebar {
+    --sc-sidebar-hover: color-mix(in srgb, var(--sc-text-primary) 5.5%, transparent);
+    --sc-sidebar-active: color-mix(in srgb, var(--sc-text-primary) 10%, transparent);
+    background: var(--sc-glass-sidebar) !important;
+  }
   .sc-layout-sider .sc-sidebar {
     border-right: 1px solid var(--sc-glass-border) !important;
+  }
+  .sc-sidebar .n-tabs-capsule {
+    background-color: color-mix(in srgb, var(--sc-bg-elevated) 46%, transparent) !important;
+    box-shadow:
+      0 1px 2px color-mix(in srgb, #000 6%, transparent),
+      inset 0 0 0 1px color-mix(in srgb, var(--sc-glass-border) 85%, transparent) !important;
+  }
+  .sc-sidebar .n-tabs-tab-wrapper .n-tabs-tab.n-tabs-tab--active {
+    background-color: transparent !important;
+    box-shadow: none !important;
+  }
+  .sc-sidebar .n-tabs-tab-wrapper .n-tabs-tab:not(.n-tabs-tab--active):hover {
+    background-color: var(--sc-sidebar-hover) !important;
   }
   .chat-root-container > .edit-area { background: var(--sc-glass-input) !important; }
 
@@ -2631,5 +2648,9 @@ nav a:first-of-type {
     background-color: var(--sc-sidebar-hover) !important;
   }
   .chat-root-container .chat.chat--has-background { background: transparent !important; }
+}
+
+:root[data-display-palette='night'][data-sc-glass-background='true'] .sc-sidebar .n-tabs-capsule {
+  background-color: color-mix(in srgb, var(--sc-text-primary) 14%, transparent) !important;
 }
 </style>
