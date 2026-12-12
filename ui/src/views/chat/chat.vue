@@ -17623,7 +17623,7 @@ onBeforeUnmount(() => {
       @select="handleWorldMessageToastSelect"
     />
     <!-- 功能面板 -->
-    <transition name="slide-down">
+    <transition name="slide-down" :duration="{ enter: 340, leave: 260 }">
       <div v-if="showActionRibbon && (!isEmbedMode || isTheaterEmbedMode || isToolbarEmbedMode || isInlineSplitEmbedMode)" class="chat-top-toolbar-stack">
         <ChatActionRibbon
           :filters="chat.filterState"
