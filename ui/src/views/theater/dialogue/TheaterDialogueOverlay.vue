@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from 'vue'
 import { NButton, NIcon, NTooltip } from 'naive-ui'
-import { PlayerSkipForward, X } from '@vicons/tabler'
+import { PlayerPlay, PlayerSkipForward, X } from '@vicons/tabler'
 import RichTextContent from '@/components/rich-text/RichTextContent.vue'
 import TheaterMediaFxVisual from '@/components/theater-presentation/TheaterMediaFxVisual.vue'
 import { resolveAttachmentUrl } from '@/composables/useAttachmentResolver'
@@ -343,6 +343,37 @@ const useRichPlayback = computed(() => {
   return hasTheaterDialoguePerformanceContent(message.value)
 })
 const showRichContent = computed(() => Boolean(richContent.value))
+const waitingCount = computed(() => snapshot.value.queue.waiting.length)
+const skipLabel = computed(() => waitingCount.value ? `跳至最新对白（待播放 ${waitingCount.value} 条）` : '显示完整对白')
+const waitingForClick = ref(false)
+const delegatedMessageId = computed(() => (
+  typing.value && !portraitPlaybackGate.value && hasTheaterDialoguePerformanceContent(message.value)
+    ? message.value?.messageId
+    : undefined
+))
+watch([delegatedMessageId, richContent], () => { waitingForClick.value = false }, { flush: 'sync' })
+
+// 只检查实时演出的指令是否推进，不对长对白、显式停顿或等待点击设总时限。
+watch([delegatedMessageId, richContent, waitingForClick], ([messageId, , waiting], _, onCleanup) => {
+  if (!messageId || waiting || props.replayMode) return
+  let lastIndex: number | undefined
+  const timer = setInterval(() => {
+    if (messageId !== delegatedMessageId.value || waitingForClick.value) return
+    const progress = richTextRef.value?.getPlaybackProgress()
+    if (document.hidden || progress?.waitingForClick || progress?.delaying) {
+      lastIndex = undefined
+      return
+    }
+    if (progress && progress.instructionIndex !== lastIndex) {
+      lastIndex = progress.instructionIndex
+      return
+    }
+    clearInterval(timer)
+    logTheaterDialogueDebug('overlay.player-stalled', { messageId, lastIndex })
+    props.runtime.completeCurrent(messageId)
+  }, 15_000)
+  onCleanup(() => clearInterval(timer))
+}, { immediate: true })
 // Media keeps playing while the dialogue is visible, independently of text reveal.
 const mediaActive = computed(() => Boolean(current.value && visibleInViewport.value))
 const speakerColor = computed(() => {
@@ -468,8 +499,9 @@ const skip = () => {
   props.runtime.skip()
 }
 
-const handleRichPlaybackState = (state: { completed: boolean }) => {
+const handleRichPlaybackState = (state: { waiting: boolean; completed: boolean }) => {
   const messageId = message.value?.messageId
+  waitingForClick.value = Boolean(delegatedMessageId.value && state.waiting)
   logTheaterDialogueDebug('overlay.player-state', { messageId: messageId || null, typing: typing.value, ...state })
   if (!state.completed || !typing.value || !messageId) return
   props.runtime.completeCurrent(messageId)
@@ -676,17 +708,20 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </section>
-      <div v-if="current && !textOnly" class="theater-dialogue-controls" :style="dialogueControlsStyle">
+      <div v-if="current && (!textOnly || waitingForClick)" class="theater-dialogue-controls" :style="dialogueControlsStyle">
         <div class="theater-dialogue-actions">
-          <n-tooltip trigger="hover">
+          <n-button v-if="waitingForClick" circle aria-label="继续播放对白" title="继续播放对白" @click.stop="richTextRef?.continuePlayback()">
+            <template #icon><n-icon><PlayerPlay /></n-icon></template>
+          </n-button>
+          <n-tooltip v-if="!textOnly" trigger="hover">
             <template #trigger>
-              <n-button quaternary circle aria-label="跳过当前对话" @click.stop="skip">
+              <n-button quaternary circle :aria-label="skipLabel" @click.stop="skip">
                 <template #icon><n-icon><PlayerSkipForward /></n-icon></template>
               </n-button>
             </template>
-            跳过
+            {{ skipLabel }}
           </n-tooltip>
-          <n-tooltip trigger="hover">
+          <n-tooltip v-if="!textOnly" trigger="hover">
             <template #trigger>
               <n-button quaternary circle aria-label="关闭对话框" @click.stop="props.runtime.close()">
                 <template #icon><n-icon><X /></n-icon></template>

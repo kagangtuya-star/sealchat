@@ -274,8 +274,7 @@ const publishTheaterContext = () => {
 };
 
 const handleTheaterChannelSwitch = () => {
-  disposeTheaterMessageEvents?.();
-  disposeTheaterMessageEvents = null;
+  // WS 重连也会重入原频道，不会重新握手。订阅随桥接释放，跨频道事件由上下文校验拦截。
   publishTheaterContext();
 };
 

@@ -104,12 +104,16 @@ export const createTwinLayerPlayback = (
   let waitingForClick = false;
   let continueResolver: (() => void) | null = null;
   let currentRun: Promise<void> | null = null;
+  let instructionIndex = -1;
+  let delaying = false;
 
   const notifyStateChange = () => {
     options.onStateChange?.();
   };
 
   const reset = () => {
+    instructionIndex = -1;
+    delaying = false;
     visibleText = '';
     waitingForClick = false;
     fastForward = false;
@@ -161,7 +165,9 @@ export const createTwinLayerPlayback = (
           break;
         }
         if (!fastForward && isTruthyNumber(value)) {
+          delaying = true;
           await wait(Number(value));
+          delaying = false;
         }
         break;
       case 'pause':
@@ -203,6 +209,7 @@ export const createTwinLayerPlayback = (
         if (disposed) {
           break;
         }
+        instructionIndex = entry.index;
         if (entry.type === 'char') {
           const mode = entry.effects.enterMode;
           if (isImmediateEnterMode(mode) && characterDelay === null) {
@@ -253,6 +260,7 @@ export const createTwinLayerPlayback = (
     setCharactersPerSecond,
     continuePlayback,
     isWaiting: () => waitingForClick,
+    getProgress: () => ({ instructionIndex, delaying, waitingForClick }),
     getVisibleText: () => visibleText,
     getState: () => state,
   };

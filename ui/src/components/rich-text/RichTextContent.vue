@@ -67,6 +67,8 @@ onMounted(() => { void preloadFonts() })
 
 defineExpose({
   skip: () => twinLayerRef.value?.skip(),
+  continuePlayback: () => twinLayerRef.value?.continuePlayback(),
+  getPlaybackProgress: () => twinLayerRef.value?.getPlaybackProgress(),
 })
 </script>
 
