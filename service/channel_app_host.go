@@ -47,7 +47,7 @@ type channelAppPresencePort interface {
 }
 
 type channelAppScopedNotifier interface {
-	ChannelEvent(owner model.ChannelExtensionStorageOwner, channelID string, scope ChannelExtensionScope, eventID, topic string, payload any, userID string)
+	ChannelEvent(owner model.ChannelExtensionStorageOwner, channelID string, scope ChannelExtensionScope, eventID, topic string, payload any, userID, senderID string)
 }
 
 // ChannelAppNotifier delivers backend storage/event changes to authorized
@@ -95,6 +95,28 @@ var channelAppReservedTopics = map[string]bool{
 
 func ChannelAppReservedTopic(topic string) bool {
 	return channelAppReservedTopics[strings.TrimSpace(topic)]
+}
+
+// These topics are authored only by the backend, never by an iframe.
+func ChannelAppStreamCapability(topic string) string {
+	if strings.HasPrefix(topic, "sc.rt.") || strings.HasPrefix(topic, "sc.gm.") {
+		return channelapp.TargetRealtime
+	}
+	if strings.HasPrefix(topic, "sc.state.") {
+		return channelapp.TargetStateRead
+	}
+	return ""
+}
+
+func CanReceiveChannelAppStream(app *ResolvedChannelApp, topic, actorID, channelID string) bool {
+	capability := ChannelAppStreamCapability(topic)
+	if capability == "" {
+		return true
+	}
+	if app == nil || !stringSetContains(ChannelAppBackendCapabilitiesFor(app), capability) {
+		return false
+	}
+	return !strings.HasPrefix(topic, "sc.gm.") || canManageWorldChannelApps(actorID, app.Instance.WorldID) || CanManageChannelAppInstances(actorID, channelID)
 }
 
 var channelAppOpCapability = map[string]string{
@@ -329,6 +351,9 @@ func (h *channelAppHost) Call(ctx context.Context, exec *channelapp.Execution, o
 		return json.Marshal(result)
 	case channelapp.OpEventsPublish, channelapp.OpEventsPublishChannel, channelapp.OpEventsPublishTo:
 		topic := text("topic")
+		if cap := ChannelAppStreamCapability(topic); cap != "" && (op == channelapp.OpEventsPublish || !stringSetContains(capabilities, cap)) {
+			return nil, channelapp.NewError(channelapp.CodeCapabilityDenied, "stream must be approved and channel-scoped")
+		}
 		if !ChannelEmbedTopicPattern.MatchString(topic) || ChannelAppReservedTopic(topic) {
 			return nil, channelapp.NewError(channelapp.CodeInvalidParams, "invalid or reserved topic")
 		}
@@ -358,7 +383,7 @@ func (h *channelAppHost) Call(ctx context.Context, exec *channelapp.Execution, o
 			if !ok {
 				return nil, channelapp.NewError(channelapp.CodeNotSupported, "scoped events unavailable")
 			}
-			scoped.ChannelEvent(h.owner, info.ChannelID, h.scope, eventID, topic, payload, target)
+			scoped.ChannelEvent(h.owner, info.ChannelID, h.scope, eventID, topic, payload, target, info.UserID)
 		} else if notifier != nil {
 			notifier.EventPublished(h.owner, h.ownerChan, h.scope, eventID, topic, payload)
 		}

@@ -20,6 +20,7 @@ import { randomBytes } from 'node:crypto'
 import { types } from 'node:util'
 import { DevRuntimeError } from './storage'
 import type { ChannelAppUserPermissions } from '../../sdk/src/backend'
+import { collaboration } from './collaboration'
 
 export type ExecutionKind = 'foreground' | 'background' | 'external'
 export type RuntimeState = 'starting' | 'running' | 'faulted' | 'stopped'
@@ -94,7 +95,7 @@ export const normalizeBackendLimits = (input: Partial<BackendLimits> = {}): Back
 }
 
 export interface BackendTarget {
-  type: 'rpc' | 'event' | 'external.rest' | 'external.ws'
+  type: 'rpc' | 'event' | 'external.rest' | 'external.ws' | 'realtime' | 'state'
   name?: string
   method?: string
   path?: string
@@ -254,7 +255,7 @@ const BOOTSTRAP = `(function (native) {
     promisePrototype: PromiseCtor.prototype,
   }
   const api = (fns) => { const value = {}; for (const key of Object.keys(fns)) value[key] = wrap(fns[key]); return freeze(value) }
-  globalThis.sealchat = freeze({
+  const root = {
     rpc: api({ handle: native.rpcHandle }),
     events: api({ on: native.eventsOn, publish: native.eventsPublish, publishChannel: native.eventsPublishChannel, publishTo: native.eventsPublishTo }),
     permissions: api({ getCurrent: native.permissionsGet }),
@@ -269,7 +270,11 @@ const BOOTSTRAP = `(function (native) {
     external: api({ rest: native.externalRest, ws: native.externalWs }),
     onStart: wrap(native.onStart),
     currentContext: wrap(native.currentContext),
-  })
+  }
+  const shared = (${collaboration})(root, wrap(native.requireInit))
+  helpers.realtime = shared.dispatch
+  helpers.stateRead = shared.read
+  globalThis.sealchat = freeze({ ...root, realtime: shared.realtime, state: shared.state })
   globalThis.setTimeout = wrap(native.setTimeout)
   globalThis.setInterval = wrap(native.setInterval)
   globalThis.clearTimeout = wrap(native.clearTimer)
@@ -280,6 +285,8 @@ const BOOTSTRAP = `(function (native) {
 })`
 
 type Helpers = {
+  realtime: Handler
+  stateRead: Handler
   parse(text: string): unknown
   stringify(value: unknown): string | undefined
   freeze<T>(value: T): T
@@ -416,7 +423,7 @@ export class NodeBackendRuntime {
       }
       if (this.state !== 'running') throw this.closedError()
       if (this.queued >= this.limits.queueSize) throw new BackendError('RUNTIME_BUSY', 'runtime queue is full')
-      const deadline = Date.now() + this.limits.callTimeoutMs
+      const deadline = Date.now() + (invocation.target.type === 'realtime' ? Math.min(2000, this.limits.callTimeoutMs) : this.limits.callTimeoutMs)
       this.queued++
       return new Promise((resolve, reject) => {
         setImmediate(() => {
@@ -633,11 +640,19 @@ export class NodeBackendRuntime {
     this.afterTurn()
   }
 
+  private pendingFull(realtime = false) {
+    let count = 0
+    for (const exec of this.pending.keys()) if ((exec.info.source === 'realtime') === realtime) count++
+    return count >= (realtime ? Math.min(12, this.limits.maxPending) : this.limits.maxPending)
+  }
+
   private startInvocation(inv: BackendInvocation, input: string | undefined, deadline: number, respond: Respond, signal?: AbortSignal) {
-    if (this.pending.size >= this.limits.maxPending) { respond.reject(new BackendError('RUNTIME_BUSY', 'too many suspended executions')); return }
+    if (this.pendingFull(inv.target.type === 'realtime')) { respond.reject(new BackendError('RUNTIME_BUSY', 'too many suspended executions')); return }
     const target = inv.target || ({} as BackendTarget)
     let fn: Handler | undefined
     switch (target.type) {
+      case 'realtime': fn = this.helpers.realtime; break
+      case 'state': fn = this.helpers.stateRead; break
       case 'rpc': fn = this.handlers.rpc.get(target.name || ''); break
       case 'event': {
         const handlers = this.handlers.events.get(target.name || '')
@@ -731,6 +746,7 @@ export class NodeBackendRuntime {
       this.host.log(this.current(), level, truncateBytes(args.map((arg) => this.helpers.text(arg)).join(' '), this.limits.maxLogBytes))
     }
     return {
+      requireInit: () => this.requireInit(),
       rpcHandle: (name: unknown, fn: unknown) => {
         this.requireInit()
         const handler = this.requireFunction(fn)
@@ -853,7 +869,7 @@ export class NodeBackendRuntime {
       item.timer = setTimeout(() => this.fireTimer(id), item.interval)
       if (item.running) { item.again = true; return }
     } else this.timers.delete(id)
-    if (this.pending.size >= this.limits.maxPending) {
+    if (this.pendingFull()) {
       if (item.interval > 0) item.again = true
       else {
         this.timers.set(id, item)
@@ -984,7 +1000,7 @@ export class NodeBackendRuntime {
       arg = () => this.helpers.parse(JSON.stringify({ code: event.code || 0, reason: event.reason || '' }))
     } else return
     if (!fn) return
-    if (this.pending.size >= this.limits.maxPending) { this.host.log(null, 'warn', 'socket event dropped: runtime busy'); return }
+    if (this.pendingFull()) { this.host.log(null, 'warn', 'socket event dropped: runtime busy'); return }
     const exec = this.newExecution('background', 'socket', '', this.backgroundChannel(), '', Date.now() + this.limits.callTimeoutMs)
     this.runHandler(exec, fn, () => [this.makeContext(exec), arg()], {})
   }

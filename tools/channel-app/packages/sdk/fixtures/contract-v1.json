@@ -13,7 +13,7 @@
     "theater.dialogue.subscribe", "theater.character.read", "backend.call"
   ],
   "backendCapabilities": [
-    "permissions.read", "members.read", "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send",
+    "realtime", "state", "permissions.read", "members.read", "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send",
     "secrets.read", "net.fetch", "net.websocket", "external.rest", "external.ws", "platform.reverse"
   ],
   "threeVersion": "0.185.1",
@@ -38,6 +38,7 @@
       { "name": "missing frontend", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X" } },
       { "name": "unknown frontend capability", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html", "capabilities": ["root.shell"] } } },
       { "name": "duplicate capability", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html", "capabilities": ["storage.read", "storage.read"] } } },
+      { "name": "state with raw frontend access", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html", "capabilities": ["storage.read"] }, "backend": { "entry": "backend/worker.js", "capabilities": ["state"] } } },
       { "name": "backend-only capability on frontend", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html", "capabilities": ["secrets.read"] } } },
       { "name": "backend entry", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "backend": { "entry": "backend/main.js" } } },
       { "name": "backend scope", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "backend": { "entry": "backend/worker.js", "defaultScope": "user" } } },

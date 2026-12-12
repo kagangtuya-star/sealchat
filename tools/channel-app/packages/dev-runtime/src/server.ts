@@ -214,6 +214,10 @@ export class DevInstance {
   }
 
   invokeBackend(invocation: BackendInvocation, signal?: AbortSignal) {
+    const type = invocation.target.type
+    if ((type === 'realtime' || type === 'state') && (invocation.kind !== 'foreground' || !this.app.backendCapabilities().includes(type))) {
+      throw new BackendError('CAPABILITY_DENIED')
+    }
     const permissions = invocation.kind === 'foreground' && this.app.backendCapabilities().includes('permissions.read')
       ? this.app.world.permissions(invocation.userId || '', invocation.channelId || '') : undefined
     return this.backend().invoke({ ...invocation, permissions }, { signal })
@@ -293,6 +297,8 @@ class DevBackendHost implements BackendHost {
         const payload = input.payload === undefined ? null : input.payload
         if (Buffer.byteLength(JSON.stringify(payload)) > 16 * 1024) throw new BackendError('PAYLOAD_TOO_LARGE', 'event payload is too large')
         const scoped = op !== 'events.publish'
+        const stream = topic.startsWith('sc.state.') ? 'state' : /^sc\.(rt|gm)\./.test(topic) ? 'realtime' : ''
+        if (stream && (!scoped || !app.backendCapabilities().includes(stream))) throw new BackendError('CAPABILITY_DENIED')
         if (scoped && !info.channelId) throw new BackendError('CHANNEL_CONTEXT_REQUIRED')
         const channel = app.world.channels.get(info.channelId || '')
         if (scoped && (!channel || !this.instance.visibleIn(channel))) throw new BackendError('CONTEXT_CHANGED')
@@ -576,8 +582,16 @@ export class DevServer {
   broadcastEvent(instance: DevInstance, channelId: string, topic: string, payload: unknown, scoped = false, userId?: string) {
     const note: GatewayNotification = { eventId: randomEmbedId('gw'), op: 'event', topic, payload: structuredClone(payload) }
     this.deliver(instance, note, (session) => session.has('events.subscribe') && session.topics.has(topic)
+      && (!topic.startsWith('sc.gm.') || this.isManager(session))
       && (!scoped || (session.channelId === channelId && session.client.channelId === channelId && (!userId || session.client.user.id === userId))))
     return note.eventId
+  }
+
+  isManager(session: HostSession) {
+    const world = session.client.world
+    if (!world.role(session.client.user.id)) return false
+    const p = world.permissions(session.client.user.id, session.channelId)
+    return p.canManageWorld || p.canManageChannel
   }
 
   // dispatchBackendEvent delivers a frontend event or platform topic to every

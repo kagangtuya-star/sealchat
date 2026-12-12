@@ -37,7 +37,7 @@ const EVENT_TOPIC = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/
 const CONTEXT_SENSITIVE = (method: string) => method.startsWith('storage.') || method === 'members.list' || method === 'member.getCurrent'
   || method.startsWith('characters.') || method.startsWith('characterCard.') || method.startsWith('theater.character.')
   || method === 'permissions.getCurrent' || method === 'events.publish' || method === 'events.subscribe' || method === 'messages.send' || method === 'attachments.uploadImage'
-  || method === 'backend.call'
+  || method === 'backend.call' || method === 'realtime.send' || method === 'state.get'
 // Production methods the Dev Runtime does not emulate answer NOT_SUPPORTED,
 // never a fake success.
 const NOT_EMULATED = (method: string) => method.startsWith('characterCard.') || method.startsWith('theater.') || method === 'attachments.uploadImage'
@@ -68,6 +68,8 @@ export class HostSession {
   private readonly sink: HostSink
   // In-flight backend.call executions, cancelled when the session closes.
   private readonly backendCalls = new Set<AbortController>()
+  private streaming = false
+  private nextFrame = 0
 
   constructor(client: VirtualClient, instance: DevInstance, sink: HostSink) {
     this.client = client
@@ -107,7 +109,7 @@ export class HostSession {
     this.server.record({ dir: 'request', clientId: this.client.id, sessionId: this.id, instanceId: this.instance.id, requestId: message.requestId, method: message.method, contextVersion: message.contextVersion })
     this.server.scheduler.schedule(this.server.scheduler.delay(this.client.faults), () => {
       const respond = (response: EmbedResponse) => this.respond(message, response, started)
-      if (message.method === 'backend.call') {
+      if (message.method === 'backend.call' || message.method === 'realtime.send' || message.method === 'state.get') {
         this.backendCall(message).then(
           (result) => respond({ type: CHANNEL_EMBED_RESPONSE, version: 1, sessionId: this.id, requestId: message.requestId, ok: true, result: result === undefined ? null : result }),
           (error) => respond({ type: CHANNEL_EMBED_RESPONSE, version: 1, sessionId: this.id, requestId: message.requestId, ok: false, error: errorPayload(error) }),
@@ -147,19 +149,30 @@ export class HostSession {
     if (this.closed) throw new DevRuntimeError('SESSION_EXPIRED')
     if (!this.client.connected) throw new DevRuntimeError('WS_OFFLINE')
     const params = (request.params || {}) as Record<string, unknown>
-    if (typeof params !== 'object' || Array.isArray(params) || typeof params.method !== 'string' || !params.method) throw new DevRuntimeError('INVALID_PARAMS', 'method is required')
+    const type = request.method === 'realtime.send' ? 'realtime' : request.method === 'state.get' ? 'state' : 'rpc'
+    if (typeof params !== 'object' || Array.isArray(params) || (type === 'rpc' && (typeof params.method !== 'string' || !params.method || params.method.startsWith('$')))) throw new DevRuntimeError('INVALID_PARAMS', 'method is required')
     if (!this.instance.app.manifest.backend) throw new DevRuntimeError('NOT_SUPPORTED', 'this app has no backend')
     this.need('backend.call')
     if (request.contextVersion !== this.contextVersion) throw new DevRuntimeError('CONTEXT_CHANGED')
+    if (type === 'realtime') {
+      if (jsonSize(params.frames) > 16384) throw new DevRuntimeError('PAYLOAD_TOO_LARGE')
+      const now = this.server.scheduler.now()
+      if (this.streaming || now < this.nextFrame) return { dropped: true }
+      this.streaming = true
+      this.nextFrame = now + 25
+    }
     const lease = randomEmbedId('lease')
     const controller = new AbortController()
     this.backendCalls.add(controller)
     this.server.backendLeases.set(lease, this)
     try {
       return await this.instance.invokeBackend({
-        kind: 'foreground', target: { type: 'rpc', name: params.method }, userId: this.client.user.id, channelId: this.channelId, lease, input: params.params,
+        kind: 'foreground', target: { type, name: type === 'rpc' ? String(params.method) : undefined },
+        userId: this.client.user.id, channelId: this.channelId, lease,
+        input: type === 'realtime' ? params.frames : type === 'state' ? params : params.params,
       }, controller.signal)
     } finally {
+      if (type === 'realtime') this.streaming = false
       this.server.backendLeases.delete(lease)
       this.backendCalls.delete(controller)
     }
@@ -223,6 +236,7 @@ export class HostSession {
       }
       case 'events.publish': {
         this.requireSend()
+        if (/^sc\.(rt|gm|state)\./.test(p.topic)) throw new DevRuntimeError('INVALID_PARAMS')
         if (typeof p.topic !== 'string' || !EVENT_TOPIC.test(p.topic) || RESERVED_TOPICS.has(p.topic) || p.payload === undefined) throw new DevRuntimeError('INVALID_PARAMS')
         if (jsonSize(p.payload) > 16 * 1024) throw new DevRuntimeError('PAYLOAD_TOO_LARGE')
         const eventId = server.broadcastEvent(this.instance, this.channelId, p.topic, p.payload)
@@ -289,10 +303,16 @@ export class HostSession {
 
   // gateway receives one server notification; faults were applied upstream.
   gateway(note: GatewayNotification) {
-    if (this.closed) return
+    if (this.closed || !this.client.connected || this.client.channelId !== this.channelId) return
     if (this.seenEvents.has(note.eventId)) return
     this.seenEvents.add(note.eventId)
+    if (this.seenEvents.size > 2048) this.seenEvents.delete(this.seenEvents.values().next().value!)
     if (note.op === 'event') {
+      if (note.topic?.startsWith('sc.gm.') && !this.server.isManager(this)) return
+      if (note.topic && /^sc\.(rt|gm|state)\./.test(note.topic)) {
+        const caps = this.instance.app.backendCapabilities()
+        if (!caps.includes(note.topic.startsWith('sc.state.') ? 'state' : 'realtime') || !caps.includes('events.publish')) return
+      }
       if (this.has('events.subscribe')) this.emit(`event:${note.topic}`, note.payload)
       return
     }

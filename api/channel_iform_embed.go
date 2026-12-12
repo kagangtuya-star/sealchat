@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"sealchat/model"
+	"sealchat/pkg/channelapp"
 	"sealchat/protocol"
 	"sealchat/service"
 	"sealchat/utils"
@@ -302,7 +303,7 @@ func apiChannelExtensionEventPublish(ctx *ChatContext, data *embedEventPublishRe
 	if service.HasChannelExtensionCapability(resolved.Capabilities, "events.subscribe") {
 		markExtensionSubscription(ctx, channelID, data.Scope, topic)
 	}
-	if data.Scope.Type == model.ChannelExtensionScopeApp && service.ChannelAppReservedTopic(topic) {
+	if data.Scope.Type == model.ChannelExtensionScopeApp && (service.ChannelAppReservedTopic(topic) || service.ChannelAppStreamCapability(topic) != "") {
 		return nil, errors.New("INVALID_PARAMS: reserved topic")
 	}
 	if !dispatchEmbedOwnerEvent(resolved.StorageOwner, channelID, embedEvent, true) {
@@ -428,10 +429,10 @@ func hasExtensionSubscription(info *ConnInfo, channelID string, scope service.Ch
 }
 
 func dispatchEmbedEvent(channelID string, payload *protocol.ChannelIFormEmbedEventPayload, embedOnly bool) bool {
-	return dispatchEmbedEventTo(channelID, payload, embedOnly, "")
+	return dispatchEmbedEventTo(channelID, payload, embedOnly, "", "")
 }
 
-func dispatchEmbedEventTo(channelID string, payload *protocol.ChannelIFormEmbedEventPayload, embedOnly bool, recipient string) bool {
+func dispatchEmbedEventTo(channelID string, payload *protocol.ChannelIFormEmbedEventPayload, embedOnly bool, recipient, sender string) bool {
 	if payload == nil || channelUsersMapGlobal == nil || userId2ConnInfoGlobal == nil {
 		return false
 	}
@@ -442,6 +443,19 @@ func dispatchEmbedEventTo(channelID string, payload *protocol.ChannelIFormEmbedE
 		return true
 	}
 	dispatched := true
+	scope := extensionEventScope(payload)
+	stream := embedOnly && scope.Type == model.ChannelExtensionScopeApp && service.ChannelAppStreamCapability(payload.Topic) != ""
+	// Only reuse the app resolution within this fan-out. Membership and manager
+	// privileges are per recipient and may change between consecutive frames.
+	var resolved *service.ResolvedChannelExtensionScope
+	packet := struct {
+		protocol.Event
+		Op protocol.Opcode `json:"op"`
+	}{Event: *event, Op: protocol.OpEvent}
+	frameKey := ""
+	if stream && service.ChannelAppStreamCapability(payload.Topic) == channelapp.TargetRealtime {
+		frameKey = strings.Join([]string{"app", channelID, scope.ID, sender, payload.Topic}, "\x00")
+	}
 	ctx.rangeChannelConnMaps(channelID, func(_ string, connMap *utils.SyncMap[*WsSyncConn, *ConnInfo], indexed bool) bool {
 		connMap.Range(func(conn *WsSyncConn, info *ConnInfo) bool {
 			if info == nil || !((indexed && info.ChannelId == "") || info.ChannelId == channelID) {
@@ -453,17 +467,26 @@ func dispatchEmbedEventTo(channelID string, payload *protocol.ChannelIFormEmbedE
 			capability := embedStorageCapabilityRead
 			if embedOnly {
 				capability = "events.subscribe"
-				if !hasExtensionSubscription(info, channelID, extensionEventScope(payload), payload.Topic) {
+				if !hasExtensionSubscription(info, channelID, scope, payload.Topic) {
 					return true
 				}
 			}
-			if _, err := service.ResolveChannelExtensionScope(info.User.ID, channelID, extensionEventScope(payload), capability, info.IsGuest || info.IsObserver, uiCustomizationPolicy()); err != nil {
+			if !stream || resolved == nil {
+				var err error
+				resolved, err = service.ResolveChannelExtensionScope(info.User.ID, channelID, scope, capability, info.IsGuest || info.IsObserver, uiCustomizationPolicy())
+				if err != nil {
+					return true
+				}
+			} else if info.User.ID == "" || !service.CanReadChannelByUserId(info.User.ID, channelID) {
 				return true
 			}
-			if !writeConnJSONAndPrune(connMap, conn, struct {
-				protocol.Event
-				Op protocol.Opcode `json:"op"`
-			}{Event: *event, Op: protocol.OpEvent}) {
+			if stream && (((info.IsGuest || info.IsObserver) && strings.HasPrefix(payload.Topic, "sc.gm.")) ||
+				!service.CanReceiveChannelAppStream(resolved.App, payload.Topic, info.User.ID, channelID)) {
+				return true
+			}
+			if frameKey != "" {
+				_ = conn.EnqueueCoalescedJSON(frameKey, packet)
+			} else if !writeConnJSONAndPrune(connMap, conn, packet) {
 				dispatched = false
 			}
 			return true

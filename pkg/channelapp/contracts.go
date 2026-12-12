@@ -118,6 +118,8 @@ func AsError(err error) *Error {
 // Invocation target types.
 const (
 	TargetRPC          = "rpc"
+	TargetRealtime     = "realtime"
+	TargetStateRead    = "state"
 	TargetEvent        = "event"
 	TargetExternalREST = "external.rest"
 	TargetExternalWS   = "external.ws"

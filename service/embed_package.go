@@ -53,7 +53,7 @@ var (
 // Capabilities a manifest may request. Frontend ones map onto the existing
 // Channel Extension Context; backend ones are stored for round two only.
 var ChannelAppFrontendCapabilities = append(append([]string(nil), ChannelExtensionCapabilities...), "backend.call")
-var ChannelAppBackendCapabilities = []string{"permissions.read", "members.read", "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send", "secrets.read", "net.fetch", "net.websocket", "external.rest", "external.ws", "platform.reverse"}
+var ChannelAppBackendCapabilities = []string{"realtime", "state", "permissions.read", "members.read", "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send", "secrets.read", "net.fetch", "net.websocket", "external.rest", "external.ws", "platform.reverse"}
 
 type EmbedPackageError struct{ Message string }
 
@@ -238,6 +238,9 @@ func parseChannelAppManifest(data []byte) (ChannelAppManifest, []byte, error) {
 		}
 		if err := validateCapabilityList(backend.Capabilities, ChannelAppBackendCapabilities, "backend"); err != nil {
 			return manifest, nil, err
+		}
+		if stringSetContains(backend.Capabilities, "state") && (stringSetContains(manifest.Frontend.Capabilities, "storage.read") || stringSetContains(manifest.Frontend.Capabilities, "storage.write")) {
+			return manifest, nil, embedPackageErr("backend.state 不能与前端直接存储权限同时使用")
 		}
 	}
 	if len(manifest.ConfigSchema) > 64 {

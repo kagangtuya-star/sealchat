@@ -115,6 +115,95 @@ var ChannelEmbedClient = class {
       },
       off: (topic, handler) => this.off(`event:${topic}`, handler)
     });
+    __publicField(this, "frames", /* @__PURE__ */ new Map());
+    __publicField(this, "frameTimer");
+    __publicField(this, "sending", false);
+    __publicField(this, "nextFrame", 0);
+    __publicField(this, "realtime", {
+      send: (topic, payload, key = "") => {
+        if (this.closed) return Promise.resolve(false);
+        const id = `${topic}\0${key}`;
+        if (typeof topic !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,47}$/.test(topic) || typeof key !== "string" || key.length > 128)
+          return Promise.reject(new SealChatEmbedError({ code: "INVALID_PARAMS", message: "Invalid realtime topic or key" }));
+        if (!this.frames.has(id) && this.frames.size >= 16) return Promise.resolve(false);
+        return new Promise((resolve, reject) => {
+          const data = structuredClone(payload);
+          this.frames.get(id)?.resolve(false);
+          this.frames.set(id, { topic, payload: data, resolve, reject });
+          this.scheduleFrames();
+        });
+      },
+      on: (topic, handler, options) => this.events.on(`${options?.audience === "managers" ? "sc.gm." : "sc.rt."}${topic}`, handler),
+      cancel: (topic, key = "") => {
+        const id = `${topic}\0${key}`;
+        this.frames.get(id)?.resolve(false);
+        this.frames.delete(id);
+        if (!this.frames.size) this.clearFrames();
+      }
+    });
+    __publicField(this, "state", {
+      get: (key) => this.request("state.get", { key }),
+      watch: (key, listener, onError) => {
+        let current;
+        let active = true, generation = 0, offline = false, syncing = false, dirty = false;
+        const sync = async () => {
+          if (!active || offline) return;
+          if (syncing) {
+            dirty = true;
+            return;
+          }
+          syncing = true;
+          const version = generation;
+          try {
+            const doc = await this.state.get(key);
+            if (!active || version !== generation) return;
+            current = doc;
+            listener(structuredClone(doc));
+          } catch (error) {
+            if (active && version === generation) onError?.(error);
+          } finally {
+            syncing = false;
+            if (dirty) {
+              dirty = false;
+              void sync();
+            }
+          }
+        };
+        const topic = `sc.state.${key}`;
+        const off = this.on(`event:${topic}`, (delta) => {
+          if (offline) return;
+          if (current && delta.revision <= current.revision) return;
+          if (syncing || !current || delta.revision !== current.revision + 1) {
+            void sync();
+            return;
+          }
+          current = { revision: delta.revision, value: { ...current.value, ...delta.patch } };
+          listener(structuredClone(current));
+        });
+        const subscribe = () => {
+          const version = ++generation;
+          current = void 0;
+          if (offline) return;
+          void this.request("events.subscribe", { topic }).then(() => {
+            if (version === generation) void sync();
+          }, (err) => {
+            if (active && version === generation) onError?.(err);
+          });
+        };
+        const reconnect = this.connection.onChanged((status) => {
+          offline = status?.state !== "connected";
+          subscribe();
+        });
+        const context = this.context.onChanged(subscribe);
+        subscribe();
+        return () => {
+          active = false;
+          off();
+          reconnect();
+          context();
+        };
+      }
+    });
     __publicField(this, "attachments", {
       uploadImage: (file, options) => this.request("attachments.uploadImage", {
         file,
@@ -157,6 +246,7 @@ var ChannelEmbedClient = class {
       return;
     }
     if (data.type === CHANNEL_EMBED_EVENT && data.sessionId === this.sessionId && typeof data.topic === "string") {
+      if (["context.changed", "connection.changed", "capabilities.changed"].includes(data.topic)) this.clearFrames();
       if (data.topic === "context.changed" && Array.isArray(data.payload?.capabilities)) this.currentCapabilities = [...data.payload.capabilities];
       if (data.topic === "capabilities.changed" && Array.isArray(data.payload)) this.currentCapabilities = [...data.payload];
       if (typeof data.contextVersion === "number") this.contextVersion = data.contextVersion;
@@ -246,6 +336,7 @@ var ChannelEmbedClient = class {
       }
     }
     this.closed = true;
+    this.clearFrames();
     this.pending.forEach((pending) => {
       clearTimeout(pending.timer);
       pending.reject(new SealChatEmbedError({ code: "SESSION_EXPIRED", message: "Embed session closed" }));
@@ -260,6 +351,35 @@ var ChannelEmbedClient = class {
     this.closedHandlers.clear();
     this.handlers.clear();
     this.port.close();
+  }
+  clearFrames() {
+    clearTimeout(this.frameTimer);
+    this.frameTimer = void 0;
+    this.frames.forEach((frame) => frame.resolve(false));
+    this.frames.clear();
+  }
+  scheduleFrames() {
+    if (this.closed || this.sending || this.frameTimer !== void 0 || !this.frames.size) return;
+    this.frameTimer = setTimeout(async () => {
+      this.frameTimer = void 0;
+      const batch = [...this.frames.values()];
+      this.frames.clear();
+      this.nextFrame = Date.now() + 50;
+      this.sending = true;
+      try {
+        const frames = batch.map(({ topic, payload }) => ({ topic, payload }));
+        const result = await this.request("realtime.send", { frames }, 3500);
+        batch.forEach((frame) => frame.resolve(!result?.dropped));
+      } catch (err) {
+        for (const frame of batch) {
+          if (err.code === "RUNTIME_BUSY") frame.resolve(false);
+          else frame.reject(err);
+        }
+      } finally {
+        this.sending = false;
+        this.scheduleFrames();
+      }
+    }, Math.max(0, this.nextFrame - Date.now()));
   }
 };
 var SealChatEmbed = {

@@ -204,6 +204,8 @@ export const CHANNEL_APP_CAPABILITY_LABELS: Record<string, string> = {
   'theater.dialogue.subscribe': '订阅小剧场对白',
   'theater.character.read': '读取小剧场角色',
   'backend.call': '调用应用后台',
+  'realtime': '处理和推送频道实时帧',
+  'state': '管理频道共享状态',
   'secrets.read': '后台读取机密配置',
   'net.fetch': '后台访问外部 HTTP（仅 manifest 声明的来源）',
   'platform.reverse': '向该平台模板的共享后端发送请求和世界上下文',

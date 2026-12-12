@@ -28,7 +28,7 @@ import type {
   EmbedUploadedImage,
   EmbedWorldAdmin,
 } from './types'
-import { BACKEND_CALL_TIMEOUT_MS } from './backend'
+import { BACKEND_CALL_TIMEOUT_MS, type ChannelAppState } from './backend'
 
 export class SealChatEmbedError extends Error {
   code: EmbedErrorCode | string
@@ -110,6 +110,7 @@ export class ChannelEmbedClient {
       return
     }
     if (data.type === CHANNEL_EMBED_EVENT && data.sessionId === this.sessionId && typeof data.topic === 'string') {
+      if (['context.changed', 'connection.changed', 'capabilities.changed'].includes(data.topic)) this.clearFrames()
       if (data.topic === 'context.changed' && Array.isArray(data.payload?.capabilities)) this.currentCapabilities = [...data.payload.capabilities]
       if (data.topic === 'capabilities.changed' && Array.isArray(data.payload)) this.currentCapabilities = [...data.payload]
       if (typeof (data as any).contextVersion === 'number') this.contextVersion = (data as any).contextVersion
@@ -192,6 +193,7 @@ export class ChannelEmbedClient {
       try { this.port.postMessage({ type: CHANNEL_EMBED_REQUEST, version: 1, sessionId: this.sessionId, requestId: randomEmbedId('close'), method: 'session.close', contextVersion: this.contextVersion }) } catch { /* already detached */ }
     }
     this.closed = true
+    this.clearFrames()
     this.pending.forEach((pending) => { clearTimeout(pending.timer); pending.reject(new SealChatEmbedError({ code: 'SESSION_EXPIRED', message: 'Embed session closed' })) })
     this.pending.clear()
     this.closedHandlers.forEach((handler) => {
@@ -248,6 +250,109 @@ export class ChannelEmbedClient {
       return this.on(`event:${topic}`, handler)
     },
     off: (topic: string, handler: EventHandler) => this.off(`event:${topic}`, handler),
+  }
+  private frames = new Map<string, { topic: string; payload: unknown; resolve: (ok: boolean) => void; reject: (err: unknown) => void }>()
+  private frameTimer?: ReturnType<typeof setTimeout>
+  private sending = false
+  private nextFrame = 0
+
+  private clearFrames() {
+    clearTimeout(this.frameTimer)
+    this.frameTimer = undefined
+    this.frames.forEach(frame => frame.resolve(false))
+    this.frames.clear()
+  }
+
+  private scheduleFrames() {
+    if (this.closed || this.sending || this.frameTimer !== undefined || !this.frames.size) return
+    this.frameTimer = setTimeout(async () => {
+      this.frameTimer = undefined
+      const batch = [...this.frames.values()]
+      this.frames.clear()
+      this.nextFrame = Date.now() + 50
+      this.sending = true
+      try {
+        const frames = batch.map(({ topic, payload }) => ({ topic, payload }))
+        const result = await this.request<{ dropped?: boolean } | null>('realtime.send', { frames }, 3500)
+        batch.forEach(frame => frame.resolve(!result?.dropped))
+      } catch (err) {
+        for (const frame of batch) {
+          if ((err as SealChatEmbedError).code === 'RUNTIME_BUSY') frame.resolve(false)
+          else frame.reject(err)
+        }
+      } finally {
+        this.sending = false
+        this.scheduleFrames()
+      }
+    }, Math.max(0, this.nextFrame - Date.now()))
+  }
+
+  readonly realtime = {
+    send: (topic: string, payload: unknown, key = ''): Promise<boolean> => {
+      if (this.closed) return Promise.resolve(false)
+      const id = `${topic}\0${key}`
+      if (typeof topic !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,47}$/.test(topic) || typeof key !== 'string' || key.length > 128)
+        return Promise.reject(new SealChatEmbedError({ code: 'INVALID_PARAMS', message: 'Invalid realtime topic or key' }))
+      if (!this.frames.has(id) && this.frames.size >= 16) return Promise.resolve(false)
+      return new Promise<boolean>((resolve, reject) => {
+        const data = structuredClone(payload)
+        this.frames.get(id)?.resolve(false)
+        this.frames.set(id, { topic, payload: data, resolve, reject })
+        this.scheduleFrames()
+      })
+    },
+    on: (topic: string, handler: EventHandler, options?: { audience: 'channel' | 'managers' }) =>
+      this.events.on(`${options?.audience === 'managers' ? 'sc.gm.' : 'sc.rt.'}${topic}`, handler),
+    cancel: (topic: string, key = '') => {
+      const id = `${topic}\0${key}`
+      this.frames.get(id)?.resolve(false)
+      this.frames.delete(id)
+      if (!this.frames.size) this.clearFrames()
+    },
+  }
+
+  readonly state = {
+    get: <T = Record<string, unknown>>(key: string) => this.request<ChannelAppState<T>>('state.get', { key }),
+    watch: (key: string, listener: (doc: ChannelAppState) => void, onError?: (error: unknown) => void) => {
+      let current: ChannelAppState | undefined
+      let active = true, generation = 0, offline = false, syncing = false, dirty = false
+      const sync = async () => {
+        if (!active || offline) return
+        if (syncing) { dirty = true; return }
+        syncing = true
+        const version = generation
+        try {
+          const doc = await this.state.get(key)
+          if (!active || version !== generation) return
+          current = doc
+          listener(structuredClone(doc))
+        } catch (error) { if (active && version === generation) onError?.(error) }
+        finally {
+          syncing = false
+          if (dirty) { dirty = false; void sync() }
+        }
+      }
+      const topic = `sc.state.${key}`
+      const off = this.on(`event:${topic}`, (delta) => {
+        if (offline) return
+        if (current && delta.revision <= current.revision) return
+        if (syncing || !current || delta.revision !== current.revision + 1) { void sync(); return }
+        current = { revision: delta.revision, value: { ...current.value, ...delta.patch } }
+        listener(structuredClone(current))
+      })
+      const subscribe = () => {
+        const version = ++generation
+        current = undefined
+        if (offline) return
+        void this.request('events.subscribe', { topic }).then(() => {
+          if (version === generation) void sync()
+        }, err => { if (active && version === generation) onError?.(err) })
+      }
+      const reconnect = this.connection.onChanged(status => { offline = status?.state !== 'connected'; subscribe() })
+      const context = this.context.onChanged(subscribe)
+      subscribe()
+      return () => { active = false; off(); reconnect(); context() }
+    },
   }
   readonly attachments = {
     uploadImage: (file: File | Blob, options?: { filename?: string }) => this.request<EmbedUploadedImage>('attachments.uploadImage', {

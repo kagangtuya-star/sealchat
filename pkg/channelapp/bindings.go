@@ -1,12 +1,16 @@
 package channelapp
 
 import (
+	_ "embed"
 	"encoding/json"
 	"sort"
 	"strings"
 
 	"github.com/dop251/goja"
 )
+
+//go:embed collaboration.js
+var collaborationSource string
 
 // installGlobals exposes the Host API V1. There is no require, process,
 // filesystem, module loader or reflection bridge: only explicit functions
@@ -173,6 +177,20 @@ func (r *Runtime) installGlobals() error {
 	_ = root.Set("currentContext", func(goja.FunctionCall) goja.Value {
 		return r.makeContext(r.current, nil)
 	})
+	source, err := vm.RunString(collaborationSource)
+	if err != nil {
+		return err
+	}
+	install, _ := goja.AssertFunction(source)
+	module, err := install(goja.Undefined(), root, vm.ToValue(r.requireInit))
+	if err != nil {
+		return err
+	}
+	shared := module.ToObject(vm)
+	_ = root.Set("realtime", shared.Get("realtime"))
+	_ = root.Set("state", shared.Get("state"))
+	r.handlers.realtime, _ = goja.AssertFunction(shared.Get("dispatch"))
+	r.handlers.stateRead, _ = goja.AssertFunction(shared.Get("read"))
 	for _, value := range []*goja.Object{rpc, events, permissions, members, capabilities, storage, config, secrets, messages, network, channel, external, root} {
 		r.freezeValue(value)
 	}

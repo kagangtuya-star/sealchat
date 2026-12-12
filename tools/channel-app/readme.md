@@ -27,6 +27,32 @@ sealchat.rpc.handle('rally', async (ctx) => {
 
 本地通过不代表目标服务器支持这些接口或已批准相应能力。权限字段缺失时应拒绝管理操作；定向发送失败时不要改用 `publish`，否则世界实例会把通知发到其他频道。
 
+## 实时协作与频道热状态
+
+前端声明并获准 `backend.call`、`events.subscribe`，需要上下文变化通知时加 `context.read`。后端声明并获准 `realtime`、`events.publish`，按身份裁决还需 `permissions.read`。这些是新增能力，旧服务器、旧 SDK 和已有授权不会自动支持。前端不能发布保留的 `sc.rt.`、`sc.gm.`、`sc.state.` 主题。
+
+```ts
+// 前端：同一 topic + key 仅保留最新预览。松手时取消未发帧，再提交最终坐标。
+client.realtime.on('cursor', ({ user, x, y }) => paint(user, x, y))
+await client.realtime.send('cursor', { x, y }, 'pointer')
+client.realtime.cancel('cursor', 'pointer')
+await client.backend.call('move', { id, x, y, revision })
+
+// 后端：只使用可信上下文。应用仍需自行校验地图、可见性、占用和坐标。
+sealchat.realtime.handle('cursor', (ctx, point) => {
+  const actor = ctx.executionUser
+  if (!actor?.canSendMessage || !Number.isFinite(point?.x) || !Number.isFinite(point?.y)) return
+  return sealchat.realtime.broadcast('cursor', { user: actor.id, x: point.x, y: point.y })
+})
+```
+
+- `broadcast` 仅当前频道，第三参 `{ audience: 'managers' }` 仅投递给其中仍有世界或频道管理权的订阅者。接收端用相同选项订阅。`sendTo(userId, topic, payload)` 仅定向当前频道。私密数据必须在广播前过滤，不要把权限交给前端。临时帧不重放；客户端应给预览设置过期时间。
+- SDK 每 50 ms 最多发一批、一次在途，最多 16 项、整批不超过 16 KiB 且受部署上限约束。主题和状态键为 1–48 位，首位字母或数字，其余允许字母、数字、点、冒号、下划线、连字符。合帧键最多 128 个字符，仅在发送端使用。`send` 返回 `false` 表示被替换、取消、丢弃或繁忙；`true` 不保证接收端已收到。校验或权限错误会拒绝 Promise。批内依次执行，不是事务。
+- 复用已认证会话。服务端实时批次间隔至少 25 ms，超时不超过 2 秒，独立在途和挂起计数，不占普通请求去重窗口；仍与 RPC 共用 VM 和宿主资源。生产 WebSocket 慢端按频道、实例、发送人和主题合并实时事件，独立对象需要分别使用主题。普通 RPC 仅在一分钟内保留最近 64 个已完成请求结果；需要长期幂等时用业务版本或操作 ID。
+- 小型**频道公开**数据可选后端 `state`、`storage.read`；修改和落盘还需 `events.publish`、`storage.write`。不可同时声明前端 `storage.read` 或 `storage.write`。世界实例也按频道隔离。`scstate:` 是保留的持久化键前缀，后端不得直接改写；不要在公开状态中放隐藏棋子、个人信息或私有权限。
+- `client.state.get(key)` 和 `sealchat.state.get(key)` 返回 `{ revision, value }`，初值为 `{ revision: 0, value: {} }`。`client.state.watch(key, listener, onError)` 先订阅再取快照，按版本合并补丁，跳号、重连时重新读取；返回停止监听函数。末条通知丢失没有下一条时，需主动重读。前端无直接修改接口。
+- 后端 `await sealchat.state.patch(key, changes, { ifRevision })` 浅合并并通知，版本不符拒绝 `REVISION_CONFLICT`。每实例最多缓存 128 个文档，单个值按保守 UTF-8 估计最多 12,000 字节。脏文档不驱逐；密集更新应合并。**只有 `await sealchat.state.flush(key)` 成功才确认该快照持久化**。并发刷盘可能返回 `RUNTIME_BUSY`，通知和存储不是事务。未刷盘状态在实例回收或重启后可能回退，重要操作必须等刷盘成功并处理失败。大型场景仍应使用后端私有存储、增量读取和可靠 RPC。
+
 ## 先跑通示例
 
 以下命令在 **SealChat 仓库根目录**执行。工具复用 `ui/node_modules`，不需要在 `tools/channel-app` 单独安装依赖。请使用与 UI 依赖相同的系统环境：例如在 Windows 安装的依赖，就在 PowerShell 运行；若 PowerShell 拦截 `npm.ps1`，将 `npm` 换成 `npm.cmd`。

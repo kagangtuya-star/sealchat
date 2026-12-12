@@ -58,7 +58,19 @@ export interface ChannelAppBackendSocket {
 
 export type ChannelAppBackendHandler<I = any, O = unknown> = (ctx: ChannelAppBackendContext, input: I) => O | Promise<O>
 
+export interface ChannelAppState<T = Record<string, unknown>> { revision: number; value: T }
+
 export interface SealChatBackendApi {
+  realtime: {
+    handle(topic: string, handler: ChannelAppBackendHandler): void
+    broadcast(topic: string, payload: unknown, options?: { audience: 'channel' | 'managers' }): Promise<{ eventId: string }>
+    sendTo(userId: string, topic: string, payload: unknown): Promise<{ eventId: string }>
+  }
+  state: {
+    get<T = Record<string, unknown>>(key: string): Promise<ChannelAppState<T>>
+    patch(key: string, changes: Record<string, unknown>, options?: { ifRevision?: number }): Promise<ChannelAppState>
+    flush(key: string): Promise<ChannelAppState>
+  }
   rpc: { handle(name: string, handler: ChannelAppBackendHandler): void }
   events: {
     on(topic: string, handler: ChannelAppBackendHandler): void

@@ -124,11 +124,12 @@ type Runtime struct {
 }
 
 type handlerTable struct {
-	rpc    map[string]goja.Callable
-	events map[string][]goja.Value
-	rest   map[RouteKey]goja.Callable
-	ws     map[string]*wsHandlers
-	start  goja.Callable
+	realtime, stateRead goja.Callable
+	rpc                 map[string]goja.Callable
+	events              map[string][]goja.Value
+	rest                map[RouteKey]goja.Callable
+	ws                  map[string]*wsHandlers
+	start               goja.Callable
 }
 
 type wsHandlers struct {

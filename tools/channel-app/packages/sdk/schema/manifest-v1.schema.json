@@ -5,6 +5,13 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "kind", "id", "name", "frontend"],
+  "not": {
+    "required": ["backend"],
+    "properties": {
+      "backend": { "required": ["capabilities"], "properties": { "capabilities": { "contains": { "const": "state" } } } },
+      "frontend": { "required": ["capabilities"], "properties": { "capabilities": { "contains": { "enum": ["storage.read", "storage.write"] } } } }
+    }
+  },
   "properties": {
     "schemaVersion": { "const": 1 },
     "kind": { "const": "sealchat-channel-app" },
@@ -33,7 +40,7 @@
           "type": "array",
           "maxItems": 64,
           "uniqueItems": true,
-          "items": { "enum": ["permissions.read", "members.read", "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send", "secrets.read", "net.fetch", "net.websocket", "external.rest", "external.ws", "platform.reverse"] }
+          "items": { "enum": ["realtime", "state", "permissions.read", "members.read", "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send", "secrets.read", "net.fetch", "net.websocket", "external.rest", "external.ws", "platform.reverse"] }
         }
       }
     },

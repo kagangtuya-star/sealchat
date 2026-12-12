@@ -500,7 +500,7 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
       return null
     }
     ensureSessionContext()
-    await refreshWritePermission()
+    if (request.method !== 'realtime.send') await refreshWritePermission()
     ensureSessionContext()
     const params = requestParams(request)
     const method = request.method
@@ -644,22 +644,29 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
         requireContext(request, true)
         return result
       }
+      case 'realtime.send':
+      case 'state.get':
       case 'backend.call': {
         if (deps.scope.type !== 'app' || deps.form?.app?.backendStatus === 'none') throw new Error('NOT_SUPPORTED: this app has no backend')
         if (!has('backend.call')) throw new Error('CAPABILITY_DENIED')
-        if (!hasOnlyKeys(params, ['method', 'params'])) throw new Error('INVALID_PARAMS')
-        const name = boundedString(params.method, 64, true)
+        const realtime = method === 'realtime.send'
+        const state = method === 'state.get'
+        if (!hasOnlyKeys(params, realtime ? ['frames'] : state ? ['key'] : ['method', 'params'])) throw new Error('INVALID_PARAMS')
+        const name = realtime ? '$realtime' : state ? '$state.get' : boundedString(params.method, 64, true)
+        if (method === 'backend.call' && name.startsWith('$')) throw new Error('INVALID_PARAMS')
+        const input = realtime ? params.frames : state ? params : params.params
+        if (realtime && (!Array.isArray(input) || !input.length || input.length > 16)) throw new Error('INVALID_PARAMS')
         requireContext(request, true)
-        const requestId = randomEmbedId('bcall')
+        const requestId = realtime ? undefined : randomEmbedId('bcall')
         for (let attempt = 0; ; attempt++) {
           const backend = await openBackendSession()
           requireContext(request, true)
-          if (params.params !== undefined && jsonSize(params.params) > backend.maxPayloadBytes) throw new Error('PAYLOAD_TOO_LARGE')
+          if (input !== undefined && jsonSize(input) > (realtime ? Math.min(16384, backend.maxPayloadBytes) : backend.maxPayloadBytes)) throw new Error('PAYLOAD_TOO_LARGE')
           try {
             // Negotiate per-deployment limits; old servers use the default policy.
             const result = await deps.chat.sendAPI('channel.extension.backend.call', {
-              sessionId: backend.id, generation: backend.generation, method: name, params: params.params, requestId,
-            }, { timeoutMs: backend.timeoutMs })
+              sessionId: backend.id, generation: backend.generation, method: name, params: input, requestId,
+            }, { timeoutMs: realtime ? 3000 : backend.timeoutMs })
             ensureSessionContext()
             return result?.data ?? null
           } catch (error) {
@@ -667,7 +674,7 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
             if ((code === 'SESSION_EXPIRED' || code === 'CONTEXT_CHANGED') && backendSession === backend) backendSession = null
             // Only the RPC admission gate can authorize replay: Worker errors,
             // timeouts and connection loss may follow already committed writes.
-            if (attempt === 0 && code === 'SESSION_EXPIRED' && (error as any)?.response?.retryable === true) {
+            if (!realtime && attempt === 0 && code === 'SESSION_EXPIRED' && (error as any)?.response?.retryable === true) {
               requireContext(request, true)
               continue
             }

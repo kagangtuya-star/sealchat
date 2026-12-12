@@ -15,7 +15,7 @@ export const CHANNEL_EXTENSION_CAPABILITIES = [
 ] as const
 export const CHANNEL_APP_FRONTEND_CAPABILITIES = [...CHANNEL_EXTENSION_CAPABILITIES, 'backend.call'] as const
 export const CHANNEL_APP_BACKEND_CAPABILITIES = [
-  'permissions.read', 'members.read', 'storage.read', 'storage.write', 'events.subscribe', 'events.publish', 'messages.send',
+  'realtime', 'state', 'permissions.read', 'members.read', 'storage.read', 'storage.write', 'events.subscribe', 'events.publish', 'messages.send',
   'secrets.read', 'net.fetch', 'net.websocket', 'external.rest', 'external.ws', 'platform.reverse',
 ] as const
 
@@ -86,6 +86,8 @@ export function validateManifest(input: unknown): ChannelAppManifestV1 {
     if (subscriptions.length > 64) fail('backend.subscriptions has too many entries')
     if (subscriptions.some((topic) => !TOPIC_PATTERN.test(topic))) fail('backend.subscriptions has an invalid topic')
     capabilityList(backend.capabilities, CHANNEL_APP_BACKEND_CAPABILITIES, 'backend')
+    if (backend.capabilities?.includes('state') && manifest.frontend.capabilities?.some((c: string) => c === 'storage.read' || c === 'storage.write'))
+      fail('backend.state cannot be combined with direct frontend storage access')
   }
   if (manifest.configSchema !== undefined && manifest.configSchema !== null) {
     if (!isObject(manifest.configSchema)) fail('configSchema must be an object')

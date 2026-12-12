@@ -469,10 +469,22 @@ func InvokeChannelApp(ctx context.Context, request ChannelAppInvokeRequest) (jso
 	}
 	inv := &request.Invocation
 	inv.Permissions = nil
-	if inv.Kind == channelapp.ExecutionForeground && stringSetContains(ChannelAppBackendCapabilitiesFor(resolved), "permissions.read") {
+	caps := ChannelAppBackendCapabilitiesFor(resolved)
+	stream := inv.Target.Type == channelapp.TargetRealtime || inv.Target.Type == channelapp.TargetStateRead
+	if stream && (inv.Kind != channelapp.ExecutionForeground || !stringSetContains(caps, inv.Target.Type)) {
+		return nil, channelapp.NewError(channelapp.CodeCapabilityDenied, "collaboration capability not approved")
+	}
+	if inv.Kind == channelapp.ExecutionForeground && stringSetContains(caps, "permissions.read") {
 		inv.Permissions, err = channelAppUserPermissions(resolved, inv.UserID, inv.ChannelID)
 		if err != nil {
 			return nil, err
+		}
+	} else if stream {
+		if err := channelAppExecutionChannel(resolved, inv.ChannelID); err != nil {
+			return nil, err
+		}
+		if inv.UserID == "" || !CanReadChannelByUserId(inv.UserID, inv.ChannelID) {
+			return nil, channelapp.NewError(channelapp.CodePermissionDenied, "channel access denied")
 		}
 	}
 	runtime, err := channelAppRuntimes.runtimeFor(resolved, channelAppStartupActivation(resolved))

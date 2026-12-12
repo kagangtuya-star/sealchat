@@ -28,17 +28,20 @@ const (
 )
 
 type channelAppSession struct {
-	id         string
-	conn       *WsSyncConn
-	info       *ConnInfo
-	user       *model.UserModel
-	channelID  string
-	instanceID string
-	generation string
-	expiresAt  time.Time
-	closed     bool
-	calls      map[string]*channelAppCall
-	results    map[string]*channelAppCallResult
+	id          string
+	conn        *WsSyncConn
+	info        *ConnInfo
+	user        *model.UserModel
+	channelID   string
+	instanceID  string
+	generation  string
+	expiresAt   time.Time
+	closed      bool
+	calls       map[string]*channelAppCall
+	results     map[string]*channelAppCallResult
+	completed   []string
+	streamLease string
+	nextFrame   time.Time
 }
 
 type channelAppCall struct {
@@ -52,6 +55,21 @@ type channelAppCallResult struct {
 	data     json.RawMessage
 	err      *channelapp.Error
 	finished time.Time
+}
+
+// Only completed IDs enter the FIFO. Pending duplicates must keep sharing
+// their original execution even when a burst fills the replay cache.
+// Caller holds channelAppSessions.
+func (s *channelAppSession) trimResults(now time.Time) {
+	for len(s.completed) > 0 {
+		id := s.completed[0]
+		if len(s.completed) <= channelAppResultCacheMax && now.Sub(s.results[id].finished) < channelAppResultCacheTTL {
+			break
+		}
+		delete(s.results, id)
+		s.completed[0] = ""
+		s.completed = s.completed[1:]
+	}
 }
 
 // channelAppActionMarker authorizes one channel_app:<instance>:... client id
@@ -287,6 +305,18 @@ func apiChannelAppBackendCall(ctx *ChatContext, msg []byte) {
 		return
 	}
 	requestID := strings.TrimSpace(request.RequestID)
+	target := channelapp.Target{Type: channelapp.TargetRPC, Name: strings.TrimSpace(request.Method)}
+	switch target.Name {
+	case "$realtime":
+		target.Type = channelapp.TargetRealtime
+		requestID = ""
+		if len(request.Params) > 16*1024 {
+			reply(nil, channelapp.NewError(channelapp.CodePayloadTooLarge, "frame exceeds 16 KiB"), false)
+			return
+		}
+	case "$state.get":
+		target.Type = channelapp.TargetStateRead
+	}
 	channelAppSessions.Lock()
 	session := channelAppSessions.byID[strings.TrimSpace(request.SessionID)]
 	if session == nil || session.conn != ctx.Conn || !channelAppSessionValid(session) {
@@ -304,12 +334,7 @@ func apiChannelAppBackendCall(ctx *ChatContext, msg []byte) {
 		reply(nil, channelapp.NewError(channelapp.CodeContextChanged, "app generation changed"), false)
 		return
 	}
-	now := time.Now()
-	for id, cached := range session.results {
-		if !cached.finished.IsZero() && now.Sub(cached.finished) > channelAppResultCacheTTL {
-			delete(session.results, id)
-		}
-	}
+	session.trimResults(time.Now())
 	if requestID != "" {
 		if cached := session.results[requestID]; cached != nil {
 			channelAppSessions.Unlock()
@@ -320,24 +345,45 @@ func apiChannelAppBackendCall(ctx *ChatContext, msg []byte) {
 			return
 		}
 	}
-	if len(session.calls) >= limits.MaxPending || len(session.results) >= channelAppResultCacheMax+limits.MaxPending {
+	busy := len(session.calls) >= limits.MaxPending
+	if session.streamLease != "" {
+		busy = len(session.calls)-1 >= limits.MaxPending
+	}
+	if target.Type == channelapp.TargetRealtime {
+		// Never enqueue a stale frame behind a slow receiver.
+		if session.streamLease != "" || time.Now().Before(session.nextFrame) {
+			channelAppSessions.Unlock()
+			reply(json.RawMessage(`{"dropped":true}`), nil, false)
+			return
+		}
+		session.nextFrame = time.Now().Add(25 * time.Millisecond)
+	} else if busy {
 		channelAppSessions.Unlock()
 		reply(nil, channelapp.NewError(channelapp.CodeRuntimeBusy, "too many backend calls in this session"), false)
 		return
 	}
 	// The VM enforces CallTimeout starting at enqueue. Keep cancellation for
 	// lease revocation without imposing a second, shorter transport deadline.
-	callCtx, cancel := context.WithCancel(context.Background())
+	var callCtx context.Context
+	var cancel context.CancelFunc
+	if target.Type == channelapp.TargetRealtime {
+		callCtx, cancel = context.WithTimeout(context.Background(), min(limits.CallTimeout, 2*time.Second))
+	} else {
+		callCtx, cancel = context.WithCancel(context.Background())
+	}
 	call := &channelAppCall{lease: channelAppRandomID("cal_"), cancel: cancel, request: requestID}
 	result := &channelAppCallResult{done: make(chan struct{})}
 	session.calls[call.lease] = call
+	if target.Type == channelapp.TargetRealtime {
+		session.streamLease = call.lease
+	}
 	channelAppSessions.leases[call.lease] = session
 	if requestID != "" {
 		session.results[requestID] = result
 	}
 	invoke := service.ChannelAppInvokeRequest{InstanceID: session.instanceID, Generation: session.generation, Invocation: channelapp.Invocation{
 		Kind: channelapp.ExecutionForeground, UserID: session.user.ID, ChannelID: session.channelID, Lease: call.lease,
-		Target: channelapp.Target{Type: channelapp.TargetRPC, Name: strings.TrimSpace(request.Method)}, Input: request.Params,
+		Target: target, Input: request.Params,
 	}}
 	channelAppSessions.Unlock()
 
@@ -350,8 +396,15 @@ func apiChannelAppBackendCall(ctx *ChatContext, msg []byte) {
 		}
 		channelAppSessions.Lock()
 		delete(session.calls, call.lease)
+		if session.streamLease == call.lease {
+			session.streamLease = ""
+		}
 		delete(channelAppSessions.leases, call.lease)
 		result.data, result.err, result.finished = data, failure, time.Now()
+		if requestID != "" {
+			session.completed = append(session.completed, requestID)
+			session.trimResults(result.finished)
+		}
 		close(result.done)
 		channelAppSessions.Unlock()
 		reply(data, failure, false)
@@ -396,11 +449,11 @@ func (channelAppNotifier) EventPublished(owner model.ChannelExtensionStorageOwne
 	dispatchEmbedOwnerEvent(owner, channelID, channelAppEventPayload(channelID, scope, eventID, topic, payload), true)
 }
 
-func (channelAppNotifier) ChannelEvent(owner model.ChannelExtensionStorageOwner, channelID string, scope service.ChannelExtensionScope, eventID, topic string, payload any, userID string) {
+func (channelAppNotifier) ChannelEvent(owner model.ChannelExtensionStorageOwner, channelID string, scope service.ChannelExtensionScope, eventID, topic string, payload any, userID, senderID string) {
 	event := channelAppEventPayload(channelID, scope, eventID, topic, payload)
 	event.WorldID, event.OwnerScope = owner.WorldID, model.ChannelAppScopeChannel
 	if owner.Kind == model.StorageOwnerAppWorld {
 		event.OwnerScope = model.ChannelAppScopeWorld
 	}
-	dispatchEmbedEventTo(channelID, event, true, userID)
+	dispatchEmbedEventTo(channelID, event, true, userID, senderID)
 }

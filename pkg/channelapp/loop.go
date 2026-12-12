@@ -409,6 +409,19 @@ func (r *Runtime) checkPending() {
 	}
 }
 
+func (r *Runtime) pendingFull(realtime bool) bool {
+	count := 0
+	for exec := range r.pending {
+		if (exec.info.Source == TargetRealtime) == realtime {
+			count++
+		}
+	}
+	if realtime {
+		return count >= min(12, r.limits.MaxPending)
+	}
+	return count >= r.limits.MaxPending
+}
+
 func (r *Runtime) startInvocation(job *invocationJob) {
 	respond := func(raw json.RawMessage, failure *Error) {
 		job.result <- invocationResult{value: raw, err: failure}
@@ -417,7 +430,7 @@ func (r *Runtime) startInvocation(job *invocationJob) {
 		respond(nil, NewError(CodeTimeout, "execution expired before it started"))
 		return
 	}
-	if len(r.pending) >= r.limits.MaxPending {
+	if r.pendingFull(job.inv.Target.Type == TargetRealtime) {
 		respond(nil, NewError(CodeRuntimeBusy, "too many suspended executions"))
 		return
 	}
@@ -426,6 +439,10 @@ func (r *Runtime) startInvocation(job *invocationJob) {
 	var extra map[string]goja.Value
 	source := inv.Target.Type
 	switch inv.Target.Type {
+	case TargetRealtime:
+		fn = r.handlers.realtime
+	case TargetStateRead:
+		fn = r.handlers.stateRead
 	case TargetRPC:
 		fn = r.handlers.rpc[inv.Target.Name]
 	case TargetEvent:
@@ -859,7 +876,7 @@ func (r *Runtime) fireTimer(id int64) {
 	} else {
 		delete(r.timers, id)
 	}
-	if len(r.pending) >= r.limits.MaxPending {
+	if r.pendingFull(false) {
 		if item.interval > 0 {
 			item.again = true
 		} else {
@@ -1085,7 +1102,7 @@ func (r *Runtime) socketEvent(delivery socketDelivery) {
 	if fn == nil {
 		return
 	}
-	if len(r.pending) >= r.limits.MaxPending {
+	if r.pendingFull(false) {
 		r.host.Log(nil, "warn", "socket event dropped: runtime busy")
 		return
 	}
