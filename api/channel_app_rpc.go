@@ -395,3 +395,12 @@ func (channelAppNotifier) StorageChanged(owner model.ChannelExtensionStorageOwne
 func (channelAppNotifier) EventPublished(owner model.ChannelExtensionStorageOwner, channelID string, scope service.ChannelExtensionScope, eventID, topic string, payload any) {
 	dispatchEmbedOwnerEvent(owner, channelID, channelAppEventPayload(channelID, scope, eventID, topic, payload), true)
 }
+
+func (channelAppNotifier) ChannelEvent(owner model.ChannelExtensionStorageOwner, channelID string, scope service.ChannelExtensionScope, eventID, topic string, payload any, userID string) {
+	event := channelAppEventPayload(channelID, scope, eventID, topic, payload)
+	event.WorldID, event.OwnerScope = owner.WorldID, model.ChannelAppScopeChannel
+	if owner.Kind == model.StorageOwnerAppWorld {
+		event.OwnerScope = model.ChannelAppScopeWorld
+	}
+	dispatchEmbedEventTo(channelID, event, true, userID)
+}

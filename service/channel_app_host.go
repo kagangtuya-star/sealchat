@@ -13,6 +13,7 @@ import (
 
 	"sealchat/model"
 	"sealchat/pkg/channelapp"
+	"sealchat/pm"
 	"sealchat/utils"
 )
 
@@ -39,6 +40,14 @@ type ChannelAppForegroundMessage struct {
 // service never imports api.
 type ChannelAppForegroundActionPort interface {
 	SendMessage(ctx context.Context, request ChannelAppForegroundMessage) (json.RawMessage, error)
+}
+
+type channelAppPresencePort interface {
+	ListOnline(ctx context.Context, lease, userID, channelID, instanceID, generation string) (json.RawMessage, error)
+}
+
+type channelAppScopedNotifier interface {
+	ChannelEvent(owner model.ChannelExtensionStorageOwner, channelID string, scope ChannelExtensionScope, eventID, topic string, payload any, userID string)
 }
 
 // ChannelAppNotifier delivers backend storage/event changes to authorized
@@ -92,7 +101,41 @@ var channelAppOpCapability = map[string]string{
 	channelapp.OpStorageGet: "storage.read", channelapp.OpStorageList: "storage.read", channelapp.OpStorageSnapshot: "storage.read",
 	channelapp.OpStorageSet: "storage.write", channelapp.OpStorageDelete: "storage.write",
 	channelapp.OpEventsPublish: "events.publish", channelapp.OpSecretsGet: "secrets.read",
+	channelapp.OpEventsPublishChannel: "events.publish", channelapp.OpEventsPublishTo: "events.publish",
+	channelapp.OpPermissionsGet: "permissions.read", channelapp.OpMembersOnline: "members.read",
 	channelapp.OpMessagesSend: "messages.send", channelapp.OpNetFetch: "net.fetch",
+}
+
+func channelAppExecutionChannel(resolved *ResolvedChannelApp, channelID string) error {
+	if channelID == "" {
+		return channelapp.NewError(channelapp.CodeChannelContextRequired, "this execution has no channel")
+	}
+	channel, err := model.ChannelGet(channelID)
+	instance := resolved.Instance
+	if err != nil || channel == nil || channel.WorldID != instance.WorldID || channel.Status != model.ChannelStatusActive ||
+		(instance.AppScope == model.ChannelAppScopeChannel && instance.ChannelID != channelID) {
+		return channelapp.NewError(channelapp.CodeContextChanged, "channel is not available")
+	}
+	return nil
+}
+
+func channelAppUserPermissions(resolved *ResolvedChannelApp, userID, channelID string) (*channelapp.UserPermissions, error) {
+	if err := channelAppExecutionChannel(resolved, channelID); err != nil {
+		return nil, err
+	}
+	if userID == "" || !CanReadChannelByUserId(userID, channelID) {
+		return nil, channelapp.NewError(channelapp.CodePermissionDenied, "channel access denied")
+	}
+	var member model.WorldMemberModel
+	if err := model.GetDB().Select("role").Where("world_id = ? AND user_id = ?", resolved.Instance.WorldID, userID).Limit(1).Find(&member).Error; err != nil {
+		return nil, channelapp.NewError(channelapp.CodeInternal, "membership lookup failed")
+	}
+	return &channelapp.UserPermissions{
+		WorldRole:        member.Role,
+		CanManageWorld:   member.Role == model.WorldRoleOwner || member.Role == model.WorldRoleAdmin || pm.CanWithSystemRole(userID, pm.PermModAdmin),
+		CanManageChannel: CanManageChannelAppInstances(userID, channelID),
+		CanSendMessage:   pm.CanWithChannelRole(userID, channelID, pm.PermFuncChannelTextSend, pm.PermFuncChannelTextSendAll),
+	}, nil
 }
 
 // channelAppHost binds one runtime generation to its world app. Every call
@@ -190,6 +233,24 @@ func (h *channelAppHost) Call(ctx context.Context, exec *channelapp.Execution, o
 	}
 	info := exec.Info()
 	switch op {
+	case channelapp.OpCapabilitiesList:
+		return json.Marshal(capabilities)
+	case channelapp.OpPermissionsGet, channelapp.OpMembersOnline:
+		if info.Kind != channelapp.ExecutionForeground || info.UserID == "" || info.Lease == "" {
+			return nil, channelapp.NewError(channelapp.CodeUserContextRequired, "foreground execution required")
+		}
+		if op == channelapp.OpPermissionsGet {
+			p, err := channelAppUserPermissions(resolved, info.UserID, info.ChannelID)
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(p)
+		}
+		port, ok := channelAppForegroundPort().(channelAppPresencePort)
+		if !ok {
+			return nil, channelapp.NewError(channelapp.CodeNotSupported, "online members unavailable")
+		}
+		return port.ListOnline(ctx, info.Lease, info.UserID, info.ChannelID, h.instanceID, h.generation)
 	case channelapp.OpStorageGet:
 		item, err := model.ChannelExtensionStorageGetForOwner(h.owner, text("key"))
 		if err != nil {
@@ -266,7 +327,7 @@ func (h *channelAppHost) Call(ctx context.Context, exec *channelapp.Execution, o
 			result["revision"] = mutation.Item.Revision
 		}
 		return json.Marshal(result)
-	case channelapp.OpEventsPublish:
+	case channelapp.OpEventsPublish, channelapp.OpEventsPublishChannel, channelapp.OpEventsPublishTo:
 		topic := text("topic")
 		if !ChannelEmbedTopicPattern.MatchString(topic) || ChannelAppReservedTopic(topic) {
 			return nil, channelapp.NewError(channelapp.CodeInvalidParams, "invalid or reserved topic")
@@ -281,7 +342,24 @@ func (h *channelAppHost) Call(ctx context.Context, exec *channelapp.Execution, o
 		var payload any
 		_ = json.Unmarshal(raw, &payload)
 		eventID := utils.NewID()
-		if notifier := channelAppNotifierPort(); notifier != nil {
+		notifier := channelAppNotifierPort()
+		if op != channelapp.OpEventsPublish {
+			if err := channelAppExecutionChannel(resolved, info.ChannelID); err != nil {
+				return nil, err
+			}
+			target := ""
+			if op == channelapp.OpEventsPublishTo {
+				target = text("userId")
+				if target == "" || len(target) > 100 {
+					return nil, channelapp.NewError(channelapp.CodeInvalidParams, "invalid recipient")
+				}
+			}
+			scoped, ok := notifier.(channelAppScopedNotifier)
+			if !ok {
+				return nil, channelapp.NewError(channelapp.CodeNotSupported, "scoped events unavailable")
+			}
+			scoped.ChannelEvent(h.owner, info.ChannelID, h.scope, eventID, topic, payload, target)
+		} else if notifier != nil {
 			notifier.EventPublished(h.owner, h.ownerChan, h.scope, eventID, topic, payload)
 		}
 		return json.Marshal(map[string]any{"eventId": eventID})

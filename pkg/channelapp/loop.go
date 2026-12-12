@@ -463,6 +463,10 @@ func (r *Runtime) startInvocation(job *invocationJob) {
 		parent = job.ctx
 	}
 	exec := r.executionWithParent(parent, inv.Kind, source, inv.UserID, channelID, inv.Lease, job.deadline)
+	if inv.Kind == ExecutionForeground && inv.Permissions != nil {
+		snapshot := *inv.Permissions
+		exec.permissions = &snapshot
+	}
 	var onSettle func(*Error)
 	if inv.Kind == ExecutionExternal {
 		// External credentials can be revoked mid-execution (token reset):
@@ -751,6 +755,12 @@ func (r *Runtime) makeContext(exec *Execution, extra map[string]goja.Value) goja
 	if info.Kind == ExecutionForeground && info.UserID != "" {
 		user := r.vm.NewObject()
 		_ = user.Set("id", info.UserID)
+		if p := exec.permissions; p != nil {
+			_ = user.Set("worldRole", p.WorldRole)
+			_ = user.Set("canManageWorld", p.CanManageWorld)
+			_ = user.Set("canManageChannel", p.CanManageChannel)
+			_ = user.Set("canSendMessage", p.CanSendMessage)
+		}
 		r.freezeValue(user)
 		_ = object.Set("executionUser", user)
 	} else {

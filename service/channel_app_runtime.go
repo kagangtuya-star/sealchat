@@ -467,6 +467,14 @@ func InvokeChannelApp(ctx context.Context, request ChannelAppInvokeRequest) (jso
 	if err := channelAppInvocable(resolved); err != nil {
 		return nil, err
 	}
+	inv := &request.Invocation
+	inv.Permissions = nil
+	if inv.Kind == channelapp.ExecutionForeground && stringSetContains(ChannelAppBackendCapabilitiesFor(resolved), "permissions.read") {
+		inv.Permissions, err = channelAppUserPermissions(resolved, inv.UserID, inv.ChannelID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	runtime, err := channelAppRuntimes.runtimeFor(resolved, channelAppStartupActivation(resolved))
 	if err != nil {
 		return nil, err

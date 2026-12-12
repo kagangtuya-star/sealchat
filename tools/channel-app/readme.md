@@ -2,6 +2,31 @@
 
 不启动 SealChat，也能在本地用三个用户调试同一个频道应用。调试页为每个用户打开独立 iframe，三个 iframe 通过真实 SDK 协议连接同一个内存运行时。刷新客户端可以测试重连；停止工具后，调试数据不会写入 SealChat。
 
+## 后端身份与定向事件
+
+`backend.capabilities` 需单独声明所需能力，由管理员审核。`await sealchat.capabilities.list()` 返回当前后端声明与批准的交集，不含用户权限。SDK 入口导出 `SealChatBackendApi`、`ChannelAppBackendContext` 和 `ChannelAppUserPermissions` 类型。
+
+- `permissions.read`：前台 `ctx.executionUser` 除 `id` 外提供只读的 `worldRole`（无成员角色为空串）、`canManageWorld`（世界所有者、管理员或系统管理员）、`canManageChannel`（本频道应用管理权或频道创建者）、`canSendMessage`（频道文字发送权限，不保证消息一定可发送）。两级管理权独立判断。没有批准时仅有 `id`，后台和外部执行始终为 `null`。每次新调用重算；长任务可用 `await sealchat.permissions.getCurrent()` 复查这四个字段。不要从输入接受身份或权限。
+- `members.read`：`await sealchat.members.listOnline()` 返回当前频道的 `{ items: [{ userId, displayName }], truncated }`，按用户去重，最多 100 人，不含访客和观察连接。在线不代表拥有任何操作权限。此方法和权限复查只接受前台调用。
+- `events.publish`：原 `publish(topic, payload)` 仍按实例广播；`publishChannel(topic, payload)` 只到当前频道；`publishTo(userId, topic, payload)` 只到该频道指定用户的已授权订阅连接。后二者没有频道时拒绝，不回退到广播。返回的 `eventId` 不表示对方在线或已收到；断线恢复应重新读取持久状态。定向接口不改变共享存储的可见性。
+
+例如，世界实例中的“集合”只应通知发起人所在频道。前端需声明并获准 `backend.call` 和 `events.subscribe`，接收端订阅 `rally`；后端需声明并获准 `permissions.read` 和 `events.publish`。下面的应用允许世界或当前频道管理员发起集合：
+
+```js
+sealchat.rpc.handle('rally', async (ctx) => {
+  const user = ctx.executionUser
+  if (!user || !(user.canManageWorld || user.canManageChannel)) {
+    return { ok: false, reason: '管理权限不足' }
+  }
+  const { eventId } = await sealchat.events.publishChannel('rally', { by: user.id })
+  return { ok: true, eventId }
+})
+```
+
+本地验证时，先在 `dev/scenario.json` 的 `worlds[].roles` 中为 `bob` 设置 `member`，只在频道 `C1` 的 `managers` 中加入 `"bob"`。同一世界实例在 `C1` 和 `C2` 各打开一个客户端：Bob 在 `C1` 可发起集合，`C2` 不应收到通知；Bob 在 `C2` 发起应被拒绝。测试中可用 `world.setChannelManager("bob", "C1", false)` 撤销频道管理权，再用 `world.setRole("bob", "admin")` 验证世界管理权。
+
+本地通过不代表目标服务器支持这些接口或已批准相应能力。权限字段缺失时应拒绝管理操作；定向发送失败时不要改用 `publish`，否则世界实例会把通知发到其他频道。
+
 ## 先跑通示例
 
 以下命令在 **SealChat 仓库根目录**执行。工具复用 `ui/node_modules`，不需要在 `tools/channel-app` 单独安装依赖。请使用与 UI 依赖相同的系统环境：例如在 Windows 安装的依赖，就在 PowerShell 运行；若 PowerShell 拦截 `npm.ps1`，将 `npm` 换成 `npm.cmd`。

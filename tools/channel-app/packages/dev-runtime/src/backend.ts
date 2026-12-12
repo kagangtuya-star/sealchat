@@ -19,6 +19,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes } from 'node:crypto'
 import { types } from 'node:util'
 import { DevRuntimeError } from './storage'
+import type { ChannelAppUserPermissions } from '../../sdk/src/backend'
 
 export type ExecutionKind = 'foreground' | 'background' | 'external'
 export type RuntimeState = 'starting' | 'running' | 'faulted' | 'stopped'
@@ -102,6 +103,7 @@ export interface BackendTarget {
 // BackendInvocation mirrors channelapp.Invocation. userId and lease are only
 // accepted for foreground executions and must come from the transport.
 export interface BackendInvocation {
+  permissions?: ChannelAppUserPermissions
   kind: ExecutionKind
   target: BackendTarget
   userId?: string
@@ -120,6 +122,7 @@ export interface BackendInstanceInfo {
 }
 
 export interface BackendExecutionInfo {
+  permissions?: ChannelAppUserPermissions
   id: string
   kind: ExecutionKind
   source: string
@@ -253,7 +256,10 @@ const BOOTSTRAP = `(function (native) {
   const api = (fns) => { const value = {}; for (const key of Object.keys(fns)) value[key] = wrap(fns[key]); return freeze(value) }
   globalThis.sealchat = freeze({
     rpc: api({ handle: native.rpcHandle }),
-    events: api({ on: native.eventsOn, publish: native.eventsPublish }),
+    events: api({ on: native.eventsOn, publish: native.eventsPublish, publishChannel: native.eventsPublishChannel, publishTo: native.eventsPublishTo }),
+    permissions: api({ getCurrent: native.permissionsGet }),
+    members: api({ listOnline: native.membersOnline }),
+    capabilities: api({ list: native.capabilitiesList }),
     storage: api({ get: native.storageGet, set: native.storageSet, delete: native.storageDelete, list: native.storageList, snapshot: native.storageSnapshot }),
     config: api({ get: native.configGet }),
     secrets: api({ get: native.secretsGet }),
@@ -545,7 +551,7 @@ export class NodeBackendRuntime {
       kind: info.kind,
       source: info.source,
       channelId: info.channelId || null,
-      executionUser: info.kind === 'foreground' && info.userId ? { id: info.userId } : null,
+      executionUser: info.kind === 'foreground' && info.userId ? { ...info.permissions, id: info.userId } : null,
       instance: { id: instance.id, appId: instance.appId, scope: instance.scope, worldId: instance.worldId, ownerChannelId: instance.ownerChannelId || null, generation: instance.generation },
       deadline: info.deadline,
     }), connection)
@@ -553,8 +559,8 @@ export class NodeBackendRuntime {
 
   private backgroundChannel() { return this.instance.scope === 'channel' ? this.instance.ownerChannelId || '' : '' }
 
-  private newExecution(kind: ExecutionKind, source: string, userId: string, channelId: string, lease: string, deadline: number): BackendExecution {
-    const exec: BackendExecution = new BackendExecution({ id: newExecutionId(), kind, source, userId: userId || undefined, channelId: channelId || undefined, lease: lease || undefined, deadline }, () => {
+  private newExecution(kind: ExecutionKind, source: string, userId: string, channelId: string, lease: string, deadline: number, permissions?: ChannelAppUserPermissions): BackendExecution {
+    const exec: BackendExecution = new BackendExecution({ id: newExecutionId(), kind, source, userId: userId || undefined, channelId: channelId || undefined, lease: lease || undefined, deadline, permissions }, () => {
       const item = this.pending.get(exec)
       if (item) this.finish(exec, undefined, new BackendError('TIMEOUT', 'execution deadline exceeded'), item)
     })
@@ -652,7 +658,7 @@ export class NodeBackendRuntime {
     }
     let channelId = inv.channelId || ''
     if (inv.kind !== 'foreground' && !channelId) channelId = this.backgroundChannel()
-    const exec = this.newExecution(inv.kind, target.type, inv.userId || '', channelId, inv.lease || '', deadline)
+    const exec = this.newExecution(inv.kind, target.type, inv.userId || '', channelId, inv.lease || '', deadline, inv.permissions)
     this.runHandler(exec, fn, () => {
       const value = this.fromJSON(input)
       const connection = target.type === 'external.ws' ? this.externalConnection(value) : undefined
@@ -746,6 +752,11 @@ export class NodeBackendRuntime {
         this.handlers.events.set(key, list)
       },
       eventsPublish: named('events.publish', ['topic', 'payload']),
+      eventsPublishChannel: named('events.publishChannel', ['topic', 'payload']),
+      eventsPublishTo: named('events.publishTo', ['userId', 'topic', 'payload']),
+      permissionsGet: named('permissions.getCurrent', []),
+      membersOnline: named('members.listOnline', []),
+      capabilitiesList: named('capabilities.list', []),
       storageGet: named('storage.get', ['key']),
       storageSet: (key: unknown, value: unknown, options: unknown) => this.hostOp('storage.set', () => this.fields(options, ['ifRevision', 'expiresAt'], { key, value })),
       storageDelete: (key: unknown, options: unknown) => this.hostOp('storage.delete', () => this.fields(options, ['ifRevision'], { key })),
@@ -1022,6 +1033,8 @@ export const validateBackend = (source: string, limits?: Partial<BackendLimits>)
 export interface MemoryBackendMessage { executionId: string; userId: string; channelId: string; text: string; identityId?: string; icMode?: string; clientId: string }
 
 const MEMORY_OP_CAPABILITY: Record<string, string> = {
+  'events.publishChannel': 'events.publish', 'events.publishTo': 'events.publish',
+  'permissions.getCurrent': 'permissions.read', 'members.listOnline': 'members.read',
   'storage.get': 'storage.read', 'storage.list': 'storage.read', 'storage.snapshot': 'storage.read',
   'storage.set': 'storage.write', 'storage.delete': 'storage.write',
   'events.publish': 'events.publish', 'secrets.get': 'secrets.read', 'messages.send': 'messages.send', 'net.fetch': 'net.fetch',
@@ -1043,7 +1056,7 @@ export class MemoryBackendHost implements BackendHost {
   secrets: Record<string, string> = {}
   capabilities: Set<string> | null = null
   readonly messages: MemoryBackendMessage[] = []
-  readonly events: Array<{ topic: string; payload: unknown }> = []
+  readonly events: Array<{ topic: string; payload: unknown; channelId?: string; userId?: string }> = []
   readonly frames: MemoryBackendFrame[] = []
   readonly logs: string[] = []
   calls = 0
@@ -1098,9 +1111,25 @@ export class MemoryBackendHost implements BackendHost {
         const items = [...this.docs.keys()].filter((key) => key.startsWith(prefix)).sort().map(item)
         return op === 'storage.snapshot' ? { documents: items } : { items }
       }
+      case 'capabilities.list': return [...(this.capabilities || [])].sort()
+      case 'permissions.getCurrent':
+      case 'members.listOnline':
+        if (info.kind !== 'foreground' || !info.userId) throw new BackendError('USER_CONTEXT_REQUIRED')
+        if (this.revoked.has(info.lease || '')) throw new BackendError('SESSION_EXPIRED')
+        if (op === 'members.listOnline') return { items: [], truncated: false }
+        return info.permissions || { worldRole: '', canManageWorld: false, canManageChannel: false, canSendMessage: false }
+      case 'events.publishChannel':
+      case 'events.publishTo':
       case 'events.publish': {
         const topic = text('topic')
         if (!TOPIC.test(topic)) throw new BackendError('INVALID_PARAMS', 'invalid topic')
+        if (op !== 'events.publish') {
+          if (!info.channelId) throw new BackendError('CHANNEL_CONTEXT_REQUIRED')
+          const userId = op === 'events.publishTo' ? text('userId') : undefined
+          if (userId !== undefined && (!userId || byteLength(userId) > 100)) throw new BackendError('INVALID_PARAMS')
+          this.events.push({ topic, payload: input.payload ?? null, channelId: info.channelId, userId })
+          return { eventId: `event-${this.events.length}` }
+        }
         this.events.push({ topic, payload: input.payload ?? null })
         return { published: true }
       }

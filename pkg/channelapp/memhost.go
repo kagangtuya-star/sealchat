@@ -46,8 +46,10 @@ type MemoryMessage struct {
 }
 
 type MemoryEvent struct {
-	Topic   string          `json:"topic"`
-	Payload json.RawMessage `json:"payload"`
+	ChannelID string          `json:"channelId,omitempty"`
+	UserID    string          `json:"userId,omitempty"`
+	Topic     string          `json:"topic"`
+	Payload   json.RawMessage `json:"payload"`
 }
 
 // MemoryFrame records external.ws.send / external.ws.close on a gateway
@@ -90,6 +92,8 @@ var memoryOpCapability = map[string]string{
 	OpStorageGet: "storage.read", OpStorageList: "storage.read", OpStorageSnapshot: "storage.read",
 	OpStorageSet: "storage.write", OpStorageDelete: "storage.write",
 	OpEventsPublish: "events.publish", OpSecretsGet: "secrets.read", OpMessagesSend: "messages.send",
+	OpEventsPublishChannel: "events.publish", OpEventsPublishTo: "events.publish",
+	OpPermissionsGet: "permissions.read", OpMembersOnline: "members.read",
 	OpNetFetch: "net.fetch", OpExternalWSSend: TargetExternalWS, OpExternalWSClose: TargetExternalWS,
 }
 
@@ -196,13 +200,52 @@ func (h *MemoryHost) Call(ctx context.Context, exec *Execution, op string, args 
 			return json.Marshal(map[string]any{"documents": items})
 		}
 		return json.Marshal(map[string]any{"items": items})
-	case OpEventsPublish:
+	case OpCapabilitiesList:
+		list := []string{}
+		for key, enabled := range h.Capabilities {
+			if enabled {
+				list = append(list, key)
+			}
+		}
+		sort.Strings(list)
+		return json.Marshal(list)
+	case OpPermissionsGet, OpMembersOnline:
+		if info.Kind != ExecutionForeground || info.UserID == "" {
+			return nil, NewError(CodeUserContextRequired, "foreground execution required")
+		}
+		if h.revoked[info.Lease] {
+			return nil, NewError(CodeSessionExpired, "session expired")
+		}
+		if op == OpMembersOnline {
+			return json.RawMessage(`{"items":[],"truncated":false}`), nil
+		}
+		if exec.permissions == nil {
+			return json.Marshal(UserPermissions{})
+		}
+		return json.Marshal(exec.permissions)
+	case OpEventsPublish, OpEventsPublishChannel, OpEventsPublishTo:
 		topic := text("topic")
 		if !topicPattern.MatchString(topic) {
 			return nil, NewError(CodeInvalidParams, "invalid topic")
 		}
-		h.Events = append(h.Events, MemoryEvent{Topic: topic, Payload: input["payload"]})
-		return json.Marshal(map[string]any{"published": true})
+		event := MemoryEvent{Topic: topic, Payload: input["payload"]}
+		if op != OpEventsPublish {
+			if info.ChannelID == "" {
+				return nil, NewError(CodeChannelContextRequired, "this execution has no channel")
+			}
+			event.ChannelID = info.ChannelID
+			if op == OpEventsPublishTo {
+				event.UserID = text("userId")
+				if event.UserID == "" || len(event.UserID) > 100 {
+					return nil, NewError(CodeInvalidParams, "invalid recipient")
+				}
+			}
+		}
+		h.Events = append(h.Events, event)
+		if op == OpEventsPublish {
+			return json.Marshal(map[string]any{"published": true})
+		}
+		return json.Marshal(map[string]any{"eventId": fmt.Sprintf("event-%d", len(h.Events))})
 	case OpConfigGet:
 		key := text("key")
 		if key == "" {

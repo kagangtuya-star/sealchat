@@ -13,7 +13,7 @@
     "theater.dialogue.subscribe", "theater.character.read", "backend.call"
   ],
   "backendCapabilities": [
-    "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send",
+    "permissions.read", "members.read", "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send",
     "secrets.read", "net.fetch", "net.websocket", "external.rest", "external.ws", "platform.reverse"
   ],
   "threeVersion": "0.185.1",

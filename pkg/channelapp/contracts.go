@@ -142,12 +142,21 @@ type Target struct {
 // accepted for foreground executions and always come from the transport's
 // authenticated connection, never from Input.
 type Invocation struct {
-	Kind      ExecutionKind
-	Target    Target
-	UserID    string
-	ChannelID string
-	Lease     string
-	Input     json.RawMessage
+	Kind        ExecutionKind
+	Target      Target
+	UserID      string
+	Permissions *UserPermissions `json:"-"`
+	ChannelID   string
+	Lease       string
+	Input       json.RawMessage
+}
+
+// UserPermissions is a host snapshot, never decoded from worker input.
+type UserPermissions struct {
+	WorldRole        string `json:"worldRole"`
+	CanManageWorld   bool   `json:"canManageWorld"`
+	CanManageChannel bool   `json:"canManageChannel"`
+	CanSendMessage   bool   `json:"canSendMessage"`
 }
 
 // ExecutionInfo is the immutable description of one execution.
@@ -166,11 +175,12 @@ type ExecutionInfo struct {
 // that was current when they were registered; once it ends, Host calls made
 // from it are rejected.
 type Execution struct {
-	info    ExecutionInfo
-	ctx     context.Context
-	cancel  context.CancelCauseFunc
-	ended   atomic.Bool
-	actions atomic.Int64
+	info        ExecutionInfo
+	permissions *UserPermissions
+	ctx         context.Context
+	cancel      context.CancelCauseFunc
+	ended       atomic.Bool
+	actions     atomic.Int64
 }
 
 func (e *Execution) Info() ExecutionInfo { return e.info }
@@ -203,19 +213,24 @@ type InstanceInfo struct {
 
 // Host operations dispatched through Host.Call.
 const (
-	OpStorageGet      = "storage.get"
-	OpStorageSet      = "storage.set"
-	OpStorageDelete   = "storage.delete"
-	OpStorageList     = "storage.list"
-	OpStorageSnapshot = "storage.snapshot"
-	OpEventsPublish   = "events.publish"
-	OpConfigGet       = "config.get"
-	OpSecretsGet      = "secrets.get"
-	OpMessagesSend    = "messages.send"
-	OpNetFetch        = "net.fetch"
-	OpChannelGet      = "channel.get"
-	OpExternalWSSend  = "external.ws.send"
-	OpExternalWSClose = "external.ws.close"
+	OpStorageGet           = "storage.get"
+	OpStorageSet           = "storage.set"
+	OpStorageDelete        = "storage.delete"
+	OpStorageList          = "storage.list"
+	OpStorageSnapshot      = "storage.snapshot"
+	OpEventsPublish        = "events.publish"
+	OpEventsPublishChannel = "events.publishChannel"
+	OpEventsPublishTo      = "events.publishTo"
+	OpPermissionsGet       = "permissions.getCurrent"
+	OpMembersOnline        = "members.listOnline"
+	OpCapabilitiesList     = "capabilities.list"
+	OpConfigGet            = "config.get"
+	OpSecretsGet           = "secrets.get"
+	OpMessagesSend         = "messages.send"
+	OpNetFetch             = "net.fetch"
+	OpChannelGet           = "channel.get"
+	OpExternalWSSend       = "external.ws.send"
+	OpExternalWSClose      = "external.ws.close"
 )
 
 // Host implements the controlled Host API. Call runs on a host goroutine,

@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"sealchat/pkg/channelapp"
 	"sealchat/pm"
 	"sealchat/protocol"
 	"sealchat/service"
+	"sealchat/utils"
 )
 
 // channelAppForegroundPort is the API implementation of
@@ -21,6 +23,38 @@ import (
 // is never chosen by the script, and nothing falls back to an installer or
 // administrator identity.
 type channelAppForegroundPort struct{}
+
+func (channelAppForegroundPort) ListOnline(ctx context.Context, lease, userID, channelID, instanceID, generation string) (json.RawMessage, error) {
+	session, ok := lockChannelAppLease(lease)
+	if !ok {
+		return nil, channelapp.NewError(channelapp.CodeSessionExpired, "foreground session is no longer valid")
+	}
+	defer session.info.channelAppActionMu.Unlock()
+	if ctx.Err() != nil || session.user.ID != userID || session.channelID != channelID || session.instanceID != instanceID || session.generation != generation {
+		return nil, channelapp.NewError(channelapp.CodeSessionExpired, "foreground session changed")
+	}
+	chat := &ChatContext{Conn: session.conn, User: session.info.User, ConnInfo: session.info, ChannelUsersMap: channelUsersMapGlobal, UserId2ConnInfo: userId2ConnInfoGlobal}
+	if _, _, err := resolveChannelExtensionScope(chat, embedScopeRequest{ChannelID: channelID, Scope: service.ChannelExtensionScope{Type: "app", ID: instanceID}}, "backend.call"); err != nil {
+		return nil, channelapp.NewError(channelapp.CodePermissionDenied, "channel access denied")
+	}
+	type member struct {
+		UserID      string `json:"userId"`
+		DisplayName string `json:"displayName"`
+	}
+	items := []member{}
+	chat.rangeChannelConnMaps(channelID, func(id string, connections *utils.SyncMap[*WsSyncConn, *ConnInfo], _ bool) bool {
+		connections.Range(func(_ *WsSyncConn, info *ConnInfo) bool {
+			if info == nil || info.User == nil || info.User.ID != id || info.ChannelId != channelID || info.IsGuest || info.IsObserver {
+				return true
+			}
+			items = append(items, member{id, info.User.Nickname})
+			return false
+		})
+		return len(items) <= 100 && ctx.Err() == nil
+	})
+	sort.Slice(items, func(i, j int) bool { return items[i].UserID < items[j].UserID })
+	return json.Marshal(map[string]any{"items": items[:min(len(items), 100)], "truncated": len(items) > 100})
+}
 
 func (channelAppForegroundPort) SendMessage(ctx context.Context, request service.ChannelAppForegroundMessage) (json.RawMessage, error) {
 	if ctx.Err() != nil {

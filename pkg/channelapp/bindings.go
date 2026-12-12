@@ -51,6 +51,15 @@ func (r *Runtime) installGlobals() error {
 		return goja.Undefined()
 	})
 	_ = events.Set("publish", r.hostOp(OpEventsPublish, r.argsObject("topic", "payload")))
+	_ = events.Set("publishChannel", r.hostOp(OpEventsPublishChannel, r.argsObject("topic", "payload")))
+	_ = events.Set("publishTo", r.hostOp(OpEventsPublishTo, r.argsObject("userId", "topic", "payload")))
+
+	permissions := vm.NewObject()
+	_ = permissions.Set("getCurrent", r.hostOp(OpPermissionsGet, r.argsObject()))
+	members := vm.NewObject()
+	_ = members.Set("listOnline", r.hostOp(OpMembersOnline, r.argsObject()))
+	capabilities := vm.NewObject()
+	_ = capabilities.Set("list", r.hostOp(OpCapabilitiesList, r.argsObject()))
 
 	storage := vm.NewObject()
 	_ = storage.Set("get", r.hostOp(OpStorageGet, r.argsObject("key")))
@@ -143,6 +152,9 @@ func (r *Runtime) installGlobals() error {
 
 	_ = root.Set("rpc", rpc)
 	_ = root.Set("events", events)
+	_ = root.Set("permissions", permissions)
+	_ = root.Set("members", members)
+	_ = root.Set("capabilities", capabilities)
 	_ = root.Set("storage", storage)
 	_ = root.Set("config", config)
 	_ = root.Set("secrets", secrets)
@@ -161,7 +173,7 @@ func (r *Runtime) installGlobals() error {
 	_ = root.Set("currentContext", func(goja.FunctionCall) goja.Value {
 		return r.makeContext(r.current, nil)
 	})
-	for _, value := range []*goja.Object{rpc, events, storage, config, secrets, messages, network, channel, external, root} {
+	for _, value := range []*goja.Object{rpc, events, permissions, members, capabilities, storage, config, secrets, messages, network, channel, external, root} {
 		r.freezeValue(value)
 	}
 	if err := vm.Set("sealchat", root); err != nil {

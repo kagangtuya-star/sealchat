@@ -2,6 +2,8 @@
 // a plain script run by SealChat's Goja executor (and the Dev Runtime's Node
 // adapter); it registers handlers on the global `sealchat` object during
 // module initialization. These types describe that global for authors.
+import type { EmbedWorldRole } from './types'
+
 export type ChannelAppBackendStatus = 'none' | 'enabled' | 'config-required'
 export const BACKEND_STATUS_NONE = 'none' as const
 export const BACKEND_STATUS_ENABLED = 'enabled' as const
@@ -11,6 +13,13 @@ export const BACKEND_STATUS_CONFIG_REQUIRED = 'config-required' as const
 // Callers may opt into a shorter local wait; it does not cancel server effects.
 export const BACKEND_CALL_TIMEOUT_MS = 0
 
+export interface ChannelAppUserPermissions {
+  readonly worldRole: EmbedWorldRole | ''
+  readonly canManageWorld: boolean
+  readonly canManageChannel: boolean
+  readonly canSendMessage: boolean
+}
+
 // Read-only execution projection. It is data, not a credential: the host
 // authorizes with its own execution record.
 export interface ChannelAppBackendContext {
@@ -19,7 +28,8 @@ export interface ChannelAppBackendContext {
   readonly source: string
   readonly channelId: string | null
   // Only foreground executions (backend.call from a real session) have a user.
-  readonly executionUser: { readonly id: string } | null
+  // Permission fields are present only with backend permissions.read.
+  readonly executionUser: ({ readonly id: string } & Partial<ChannelAppUserPermissions>) | null
   readonly instance: {
     readonly id: string
     readonly appId: string
@@ -50,7 +60,15 @@ export type ChannelAppBackendHandler<I = any, O = unknown> = (ctx: ChannelAppBac
 
 export interface SealChatBackendApi {
   rpc: { handle(name: string, handler: ChannelAppBackendHandler): void }
-  events: { on(topic: string, handler: ChannelAppBackendHandler): void; publish(topic: string, payload?: unknown): Promise<{ eventId: string }> }
+  events: {
+    on(topic: string, handler: ChannelAppBackendHandler): void
+    publish(topic: string, payload?: unknown): Promise<{ eventId: string }>
+    publishChannel(topic: string, payload?: unknown): Promise<{ eventId: string }>
+    publishTo(userId: string, topic: string, payload?: unknown): Promise<{ eventId: string }>
+  }
+  permissions: { getCurrent(): Promise<ChannelAppUserPermissions> }
+  members: { listOnline(): Promise<{ items: Array<{ userId: string; displayName: string }>; truncated: boolean }> }
+  capabilities: { list(): Promise<string[]> }
   storage: {
     get<T = unknown>(key: string): Promise<ChannelAppStorageItem<T> | null>
     set<T = unknown>(key: string, value: T, options?: { ifRevision?: number; expiresAt?: number }): Promise<ChannelAppStorageItem<T>>

@@ -33,7 +33,7 @@
           "type": "array",
           "maxItems": 64,
           "uniqueItems": true,
-          "items": { "enum": ["storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send", "secrets.read", "net.fetch", "net.websocket", "external.rest", "external.ws", "platform.reverse"] }
+          "items": { "enum": ["permissions.read", "members.read", "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send", "secrets.read", "net.fetch", "net.websocket", "external.rest", "external.ws", "platform.reverse"] }
         }
       }
     },

@@ -9,7 +9,7 @@ export interface ScenarioFile {
   worlds: Array<{
     id: string
     name?: string
-    channels: Array<{ id: string; name?: string }>
+    channels: Array<{ id: string; name?: string; managers?: string[] }>
     roles?: Record<string, WorldRole>
     apps?: Array<{ manifest: string | ChannelAppManifestV1; templateRef?: string; approve?: string[] | 'all'; enabled?: boolean; config?: Record<string, unknown>; secrets?: Record<string, string>; instances?: Array<{ id?: string; scope?: 'world' | 'channel'; channelId?: string; name?: string }> }>
   }>
@@ -23,6 +23,9 @@ export function loadScenario(server: DevServer, scenario: ScenarioFile, baseDir:
     const world = server.createWorld({ id: spec.id, name: spec.name })
     for (const channel of spec.channels) world.createChannel(channel)
     for (const [userId, role] of Object.entries(spec.roles || {})) world.setRole(userId, role)
+    for (const channel of spec.channels) {
+      for (const userId of channel.managers || []) world.setChannelManager(userId, channel.id, true)
+    }
     for (const appSpec of spec.apps || []) {
       const manifest = typeof appSpec.manifest === 'string'
         ? JSON.parse(fs.readFileSync(path.resolve(baseDir, appSpec.manifest), 'utf8'))

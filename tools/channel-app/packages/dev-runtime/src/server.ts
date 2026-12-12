@@ -214,11 +214,15 @@ export class DevInstance {
   }
 
   invokeBackend(invocation: BackendInvocation, signal?: AbortSignal) {
-    return this.backend().invoke(invocation, { signal })
+    const permissions = invocation.kind === 'foreground' && this.app.backendCapabilities().includes('permissions.read')
+      ? this.app.world.permissions(invocation.userId || '', invocation.channelId || '') : undefined
+    return this.backend().invoke({ ...invocation, permissions }, { signal })
   }
 }
 
 const DEV_OP_CAPABILITY: Record<string, string> = {
+  'events.publishChannel': 'events.publish', 'events.publishTo': 'events.publish',
+  'permissions.getCurrent': 'permissions.read', 'members.listOnline': 'members.read',
   'storage.get': 'storage.read', 'storage.list': 'storage.read', 'storage.snapshot': 'storage.read',
   'storage.set': 'storage.write', 'storage.delete': 'storage.write',
   'events.publish': 'events.publish', 'secrets.get': 'secrets.read', 'messages.send': 'messages.send', 'net.fetch': 'net.fetch',
@@ -250,6 +254,19 @@ class DevBackendHost implements BackendHost {
     const owner = this.instance.owner()
     const actor = info.kind === 'foreground' && info.userId ? info.userId : `channel_app:${this.instance.id}`
     switch (op) {
+      case 'capabilities.list': return app.backendCapabilities()
+      case 'permissions.getCurrent':
+      case 'members.listOnline': {
+        if (info.kind !== 'foreground' || !info.userId || !info.lease) throw new BackendError('USER_CONTEXT_REQUIRED')
+        const session = server.backendLeases.get(info.lease)
+        if (!session || session.closed || !session.client.connected || session.client.user.id !== info.userId
+          || session.channelId !== info.channelId || session.client.channelId !== session.channelId || session.instance !== this.instance) {
+          throw new BackendError('SESSION_EXPIRED')
+        }
+        if (op === 'permissions.getCurrent') return app.world.permissions(info.userId, session.channelId)
+        const online = server.onlineMembers(app.world, session.channelId).sort((a, b) => a.userId.localeCompare(b.userId))
+        return { items: online.slice(0, 100), truncated: online.length > 100 }
+      }
       case 'storage.get': return server.storage.get(owner, text('key'))
       case 'storage.list': return server.storage.list(owner, text('prefix'), text('cursor'), Number(input.limit) || 256)
       case 'storage.snapshot': return server.storage.snapshot(owner)
@@ -268,12 +285,20 @@ class DevBackendHost implements BackendHost {
         if (mutation.changed) server.broadcastStorage(this.instance, mutation)
         return { key: mutation.item.key, seq: mutation.seq, deleted: mutation.changed, revision: mutation.item.revision }
       }
+      case 'events.publishChannel':
+      case 'events.publishTo':
       case 'events.publish': {
         const topic = text('topic')
         if (!/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/.test(topic) || RESERVED_TOPICS.has(topic)) throw new BackendError('INVALID_PARAMS', 'invalid or reserved topic')
         const payload = input.payload === undefined ? null : input.payload
-        if (JSON.stringify(payload).length > 16 * 1024) throw new BackendError('PAYLOAD_TOO_LARGE', 'event payload is too large')
-        return { eventId: server.broadcastEvent(this.instance, info.channelId || '', topic, payload) }
+        if (Buffer.byteLength(JSON.stringify(payload)) > 16 * 1024) throw new BackendError('PAYLOAD_TOO_LARGE', 'event payload is too large')
+        const scoped = op !== 'events.publish'
+        if (scoped && !info.channelId) throw new BackendError('CHANNEL_CONTEXT_REQUIRED')
+        const channel = app.world.channels.get(info.channelId || '')
+        if (scoped && (!channel || !this.instance.visibleIn(channel))) throw new BackendError('CONTEXT_CHANGED')
+        const userId = op === 'events.publishTo' ? text('userId') : undefined
+        if (userId !== undefined && (!userId || Buffer.byteLength(userId) > 100)) throw new BackendError('INVALID_PARAMS')
+        return { eventId: server.broadcastEvent(this.instance, info.channelId || '', topic, payload, scoped, userId) }
       }
       case 'config.get': {
         const config = app.effectiveConfig()
@@ -356,6 +381,7 @@ export class DevWorld {
   readonly instances = new Map<string, DevInstance>()
   // Per-channel write bans (no text-send permission), independent of role.
   readonly mutedIn = new Map<string, Set<string>>()
+  private readonly channelManagers = new Map<string, Set<string>>()
 
   constructor(server: DevServer, id: string, name: string) {
     this.server = server
@@ -372,6 +398,28 @@ export class DevWorld {
   }
 
   role(userId: string): WorldRole | null { return this.roles.get(userId) || null }
+
+  permissions(userId: string, channelId: string) {
+    const worldRole = this.role(userId)
+    if (!this.channels.has(channelId)) throw new BackendError('CONTEXT_CHANGED')
+    if (!worldRole) throw new BackendError('PERMISSION_DENIED')
+    return Object.freeze({
+      worldRole, canManageWorld: worldRole === 'owner' || worldRole === 'admin',
+      canManageChannel: !!this.channelManagers.get(channelId)?.has(userId),
+      canSendMessage: this.canSend(userId, channelId),
+    })
+  }
+
+  setChannelManager(userId: string, channelId: string, enabled: boolean) {
+    if (!this.channels.has(channelId) || !this.role(userId)) throw new DevRuntimeError('INVALID_PARAMS')
+    const managers = this.channelManagers.get(channelId) || new Set<string>()
+    if (enabled) managers.add(userId)
+    else managers.delete(userId)
+    this.channelManagers.set(channelId, managers)
+    this.server.clientsOf(userId, this).filter((client) => client.channelId === channelId)
+      .forEach((client) => client.sessions.forEach((session) => session.contextChanged()))
+    this.server.notify()
+  }
 
   setRole(userId: string, role: WorldRole) {
     this.server.user(userId)
@@ -525,9 +573,10 @@ export class DevServer {
     this.deliver(instance, note, () => true)
   }
 
-  broadcastEvent(instance: DevInstance, _channelId: string, topic: string, payload: unknown) {
+  broadcastEvent(instance: DevInstance, channelId: string, topic: string, payload: unknown, scoped = false, userId?: string) {
     const note: GatewayNotification = { eventId: randomEmbedId('gw'), op: 'event', topic, payload: structuredClone(payload) }
-    this.deliver(instance, note, (session) => session.topics.has(topic))
+    this.deliver(instance, note, (session) => session.has('events.subscribe') && session.topics.has(topic)
+      && (!scoped || (session.channelId === channelId && session.client.channelId === channelId && (!userId || session.client.user.id === userId))))
     return note.eventId
   }
 

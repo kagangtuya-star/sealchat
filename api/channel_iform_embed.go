@@ -428,12 +428,16 @@ func hasExtensionSubscription(info *ConnInfo, channelID string, scope service.Ch
 }
 
 func dispatchEmbedEvent(channelID string, payload *protocol.ChannelIFormEmbedEventPayload, embedOnly bool) bool {
+	return dispatchEmbedEventTo(channelID, payload, embedOnly, "")
+}
+
+func dispatchEmbedEventTo(channelID string, payload *protocol.ChannelIFormEmbedEventPayload, embedOnly bool, recipient string) bool {
 	if payload == nil || channelUsersMapGlobal == nil || userId2ConnInfoGlobal == nil {
 		return false
 	}
 	event := &protocol.Event{Type: protocol.EventChannelIFormEmbed, Channel: &protocol.Channel{ID: channelID}, ChannelIFormEmbed: payload}
 	ctx := &ChatContext{ChannelUsersMap: channelUsersMapGlobal, UserId2ConnInfo: userId2ConnInfoGlobal}
-	if !embedOnly && payload.ScopeType != model.ChannelExtensionScopeApp {
+	if recipient == "" && !embedOnly && payload.ScopeType != model.ChannelExtensionScopeApp {
 		ctx.BroadcastEventInChannel(channelID, event)
 		return true
 	}
@@ -443,7 +447,7 @@ func dispatchEmbedEvent(channelID string, payload *protocol.ChannelIFormEmbedEve
 			if info == nil || !((indexed && info.ChannelId == "") || info.ChannelId == channelID) {
 				return true
 			}
-			if info.User == nil {
+			if info.User == nil || (recipient != "" && info.User.ID != recipient) {
 				return true
 			}
 			capability := embedStorageCapabilityRead

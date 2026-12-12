@@ -15,7 +15,7 @@ export const CHANNEL_EXTENSION_CAPABILITIES = [
 ] as const
 export const CHANNEL_APP_FRONTEND_CAPABILITIES = [...CHANNEL_EXTENSION_CAPABILITIES, 'backend.call'] as const
 export const CHANNEL_APP_BACKEND_CAPABILITIES = [
-  'storage.read', 'storage.write', 'events.subscribe', 'events.publish', 'messages.send',
+  'permissions.read', 'members.read', 'storage.read', 'storage.write', 'events.subscribe', 'events.publish', 'messages.send',
   'secrets.read', 'net.fetch', 'net.websocket', 'external.rest', 'external.ws', 'platform.reverse',
 ] as const
 
