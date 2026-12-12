@@ -1913,6 +1913,16 @@ watch(
 
 // 新增状态
 const showActionRibbon = ref(isTheaterEmbedMode.value);
+// 收起功能栏后，保留从布局中打开的工具窗口。
+const workbenchToolsMounted = ref(false);
+watch(
+  () => [chat.curChannel?.id, props.channelToolsVisible, showActionRibbon.value] as const,
+  ([channelId, enabled, visible], previous) => {
+    if (!enabled || channelId !== previous?.[0]) workbenchToolsMounted.value = false;
+    if (enabled && visible) workbenchToolsMounted.value = true;
+  },
+  { immediate: true },
+);
 const archiveDrawerVisible = ref(false);
 const exportManagerVisible = ref(false);
 const exportDialogVisible = ref(false);
@@ -17320,7 +17330,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <template v-if="uiVisible">
+  <template v-if="uiVisible || workbenchToolsMounted">
   <div
     ref="chatRootContainerRef"
     class="flex flex-col h-full justify-between chat-root-container"
@@ -17328,7 +17338,7 @@ onBeforeUnmount(() => {
     :data-rich-message-world-id="chat.currentWorldId || undefined"
     :data-rich-message-channel-id="chat.curChannel?.id || undefined"
   >
-    <TTSQuickControl :channel-id="chat.curChannel?.id || ''" :compact="isTheaterEmbedMode || isMobileInteractionMode" />
+    <TTSQuickControl v-if="uiVisible" :channel-id="chat.curChannel?.id || ''" :compact="isTheaterEmbedMode || isMobileInteractionMode" />
     <WorldPresentationHost
       v-if="worldPresentationChannel"
       :key="`${user.info.id}:${worldPresentationChannel.worldId}:${worldPresentationChannel.channelId}`"
@@ -17337,6 +17347,7 @@ onBeforeUnmount(() => {
       :can-manage="canManageWorldClues"
       ref="worldPresentationHost"
     />
+    <template v-if="uiVisible">
     <!-- 频道背景层 -->
     <div v-if="channelBackgroundStyle" class="channel-background-layer" :style="channelBackgroundStyle"></div>
     <div v-if="channelBackgroundOverlayStyle" class="channel-background-overlay" :style="channelBackgroundOverlayStyle"></div>
@@ -17344,6 +17355,7 @@ onBeforeUnmount(() => {
       ref="worldMessageToastStackRef"
       @select="handleWorldMessageToastSelect"
     />
+    </template>
     <!-- 功能面板 -->
     <transition name="slide-down" :duration="{ enter: 340, leave: 260 }">
       <div v-if="showActionRibbon && (!isEmbedMode || isTheaterEmbedMode || isToolbarEmbedMode || isInlineSplitEmbedMode)" class="chat-top-toolbar-stack">
@@ -17430,6 +17442,7 @@ onBeforeUnmount(() => {
       </div>
     </transition>
 
+    <template v-if="uiVisible">
     <Teleport v-if="inputExtraActionsTeleportTarget" :to="inputExtraActionsTeleportTarget">
       <div
         class="chat-input-actions__teleport-content"
@@ -19515,6 +19528,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
   </div>
+    </template>
   </div>
 
   <RightClickMenu />

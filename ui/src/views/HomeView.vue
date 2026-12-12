@@ -500,7 +500,11 @@ onBeforeUnmount(() => {
         <n-spin v-if="deepLinkPending" show description="正在连接目标世界..." />
         <div class="sc-discussion-host">
           <div class="sc-discussion-host__main">
-            <div v-show="!deepLinkPending && !deepLinkError && chatUiVisible" class="sc-channel-chat-host">
+            <div
+              v-show="!deepLinkPending && !deepLinkError"
+              class="sc-channel-chat-host"
+              :class="{ 'sc-channel-chat-host--tools-only': !chatUiVisible }"
+            >
               <div v-if="isWorkbenchChannel && workbenchMessagesVisible" class="sc-channel-chat-host__back">
                 <n-button size="small" @click="workbenchMessagesVisible = false">返回布局</n-button>
               </div>
@@ -552,6 +556,10 @@ onBeforeUnmount(() => {
   flex-direction: column;
   height: 100%;
   min-height: 0;
+}
+
+.sc-channel-chat-host--tools-only {
+  height: 0;
 }
 
 .sc-channel-chat-host__content {

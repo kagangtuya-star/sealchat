@@ -1222,7 +1222,7 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
         <span>频道应用</span>
       </n-tooltip>
 
-      <n-tooltip v-if="!props.workbenchActive" placement="bottom" trigger="hover">
+      <n-tooltip placement="bottom" trigger="hover">
         <template #trigger>
           <button type="button" class="sc-icon-button action-toggle-button" :class="{ 'is-active': actionRibbonActive }"
             @click="toggleActionRibbon" :aria-pressed="actionRibbonActive" aria-label="更多跑团功能">
