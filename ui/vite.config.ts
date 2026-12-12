@@ -70,6 +70,10 @@ export default defineConfig(({ mode }) => {
         allow: [searchForWorkspaceRoot(process.cwd()), fileURLToPath(new URL('../tools/channel-app/packages/sdk', import.meta.url))],
       },
       proxy: {
+        '/mcp': {
+          target: devBackend,
+          changeOrigin: true,
+        },
         '/api': {
           target: devBackend,
           changeOrigin: true,

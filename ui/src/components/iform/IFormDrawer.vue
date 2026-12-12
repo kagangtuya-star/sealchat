@@ -8,7 +8,18 @@
     @update:show="iform.toggleDrawer"
     class="iform-drawer"
   >
-    <n-drawer-content>
+    <n-drawer-content v-if="developing">
+      <template #header>
+        <div class="iform-drawer__title">
+          <n-button size="small" quaternary @click="developing = false">
+            <template #icon><n-icon :component="ChevronBackOutline" /></template>返回
+          </n-button>
+          <span>自己开发应用</span>
+        </div>
+      </template>
+      <ChannelAppDeveloperGuide />
+    </n-drawer-content>
+    <n-drawer-content v-else>
       <template #header>
         <div class="iform-drawer__title">
           <n-button v-if="isMobileLayout" size="tiny" quaternary @click="iform.closeDrawer()">
@@ -48,6 +59,9 @@
           <n-button size="small" tertiary :disabled="!iform.canManage || !widgetForms.length" @click="migrationModalVisible = true">迁移/复制</n-button>
           <n-button size="small" tertiary :disabled="!widgetForms.length" @click="exportForms">导出</n-button>
           <n-button size="small" tertiary :disabled="!iform.canManage" @click="openImport">导入</n-button>
+          <n-button size="small" type="primary" ghost @click="developing = true">
+            <template #icon><n-icon :component="CodeSlashOutline" /></template>自己开发应用
+          </n-button>
           <input ref="importInput" type="file" accept="application/json,.json" hidden @change="handleImportFile" />
         </div>
 
@@ -282,13 +296,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import { useWindowSize } from '@vueuse/core';
 import { useIFormStore } from '@/stores/iform';
 import { useChatStore } from '@/stores/chat';
 import { useUtilsStore } from '@/stores/utils';
 import { useMessage, useDialog } from 'naive-ui';
-import { ChevronDownOutline, LinkOutline, OpenOutline } from '@vicons/ionicons5';
+import { ChevronBackOutline, ChevronDownOutline, CodeSlashOutline, LinkOutline, OpenOutline } from '@vicons/ionicons5';
 import type { ChannelIForm } from '@/types/iform';
 import { copyTextWithFallback } from '@/utils/clipboard';
 import { generateIFormEmbedLink } from '@/utils/iformEmbedLink';
@@ -300,6 +314,7 @@ import {
 } from '@/utils/internalSurfaceLink';
 import { readHtmlFile } from '@/utils/htmlFile';
 import ChannelAppAddDialog from '@/features/channel-app/ChannelAppAddDialog.vue';
+import ChannelAppDeveloperGuide from '@/features/channel-app/ChannelAppDeveloperGuide.vue';
 import {
   channelAppApi,
   channelAppErrorMessage,
@@ -312,6 +327,10 @@ const iform = useIFormStore();
 const chat = useChatStore();
 const utils = useUtilsStore();
 iform.bootstrap();
+const developing = ref(false);
+watch(() => [iform.drawerVisible, chat.currentWorldId, iform.visibleChannelId], () => {
+  developing.value = false;
+}, { flush: 'sync' });
 
 const message = useMessage();
 const dialog = useDialog();

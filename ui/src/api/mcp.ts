@@ -46,9 +46,22 @@ export interface PersonalAPIKeyCatalog {
   allowedScopes: string[]
   path: string
 }
+export const enableChannelAppDevelopment = (preset: 'development' | 'all') =>
+  api.post('api/v1/admin/channel-app/development/enable', { preset })
+
+// Probe the MCP guard without sending a session cookie or a bearer token.
+export async function probeMCP(endpoint: string, signal: AbortSignal): Promise<string> {
+  const response = await fetch(endpoint, { credentials: 'omit', redirect: 'error', cache: 'no-store', signal })
+  const { code } = await response.json()
+  if (response.status === 401 && code === 'invalid_key') return ''
+  if (code === 'invalid_host' || code === 'invalid_origin') return '请检查站点域名及代理配置'
+  if (code === 'mcp_disabled') return 'MCP 未开启'
+  return `MCP 响应异常（${response.status}）`
+}
+
 export const personalAPIKeys = {
   list: () => api.get<PersonalAPIKeyCatalog>('api/v1/user/api-keys'),
-  create: (input: { name: string; scopes: string[]; neverExpires: boolean }) =>
+  create: (input: { name: string; scopes: string[]; neverExpires: boolean; expiresAt?: string }) =>
     api.post<{ key: PersonalAPIKey; token: string }>('api/v1/user/api-keys', input),
   update: (id: string, input: { name: string; scopes: string[] }) =>
     api.patch(`api/v1/user/api-keys/${encodeURIComponent(id)}`, input),

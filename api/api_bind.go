@@ -965,6 +965,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1Auth.Get("/bot-list", BotList)
 
 	v1AuthAdmin := v1Auth.Group("", UserRoleAdminMiddleware)
+	v1AuthAdmin.Post("/admin/channel-app/development/enable", enableChannelAppDevelopment)
 	bindExternalAuthAdminRoutes(v1AuthAdmin)
 	BindTTSAdminRoutes(v1AuthAdmin)
 	v1AuthAdmin.Get("/admin/bot-token-list", BotTokenList)
