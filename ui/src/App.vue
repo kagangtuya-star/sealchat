@@ -2553,7 +2553,14 @@ nav a:first-of-type {
     -webkit-backdrop-filter: blur(var(--sc-glass-effective-blur)) saturate(var(--sc-glass-saturation));
   }
   .sc-header, .wb-toolbar, .wb-tabs { background: var(--sc-glass-header) !important; }
+  .sc-layout-sider:has(.sc-sidebar),
+  .sc-layout-sider.n-layout-sider--collapsed {
+    border-right: none !important;
+  }
   .sc-sidebar { background: var(--sc-glass-sidebar) !important; }
+  .sc-layout-sider .sc-sidebar {
+    border-right: 1px solid var(--sc-glass-border) !important;
+  }
   .chat-root-container > .edit-area { background: var(--sc-glass-input) !important; }
 
   /* Chat input controls inherit the edit area's material without nested blur layers. */
