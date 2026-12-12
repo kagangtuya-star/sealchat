@@ -1,0 +1,7 @@
+/* 仅在触发器跟踪触屏长按或已接管指针时抑制原生选择和图片菜单。 */
+[data-sc-member-wheel-press],
+[data-sc-member-wheel-press] * {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}

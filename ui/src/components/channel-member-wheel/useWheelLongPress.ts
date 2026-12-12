@@ -1,30 +1,22 @@
 import { onBeforeUnmount, watch, type Ref } from 'vue';
 import { useEventListener } from '@vueuse/core';
+import type { WheelPointerInfo } from './types';
+import './longPress.css';
 
-// 选择弹窗打开或已有悄悄话接收人时，长按聊天面板唤起轮盘；短按保持原有交互。
-
-export const WHISPER_WHEEL_TRIGGER_SLOP_PX = 6;
-export const WHISPER_WHEEL_TRIGGER_TOUCH_SLOP_PX = 10;
-export const WHISPER_WHEEL_TRIGGER_LONG_PRESS_MS = 450;
+export const WHEEL_TRIGGER_SLOP_PX = 6;
+export const WHEEL_TRIGGER_TOUCH_SLOP_PX = 10;
+export const WHEEL_TRIGGER_LONG_PRESS_MS = 450;
 const CLICK_AFTER_UP_MS = 600;
 
-export interface WhisperWheelTriggerInfo {
-  pointerId: number;
-  pointerType: string;
-  clientX: number;
-  clientY: number;
-  composerWasFocused: boolean;
-}
-
-interface UseWhisperWheelTriggerOptions {
-  /** 聊天面板宿主，包含消息、输入区及原有对象选择弹窗。 */
+interface UseWheelLongPressOptions {
+  /** 监听长按的宿主元素。 */
   hosts: Array<Ref<HTMLElement | null>>;
-  /** 频道或接收人变化时，中止尚未完成的长按。 */
+  /** 上下文变化时，中止尚未完成的长按。 */
   context: () => string;
-  /** 是否允许唤起（正在选择或准备发送悄悄话、有发送资格、无冲突操作）。 */
+  /** 是否允许唤起。 */
   canTrigger: () => boolean;
-  isComposerFocused: () => boolean;
-  onTrigger: (info: WhisperWheelTriggerInfo) => void;
+  onPressStart?: () => void;
+  onTrigger: (info: WheelPointerInfo) => void;
 }
 
 interface TrackedPress {
@@ -36,7 +28,6 @@ interface TrackedPress {
   context: string;
   scrollTop: number;
   scrollLeft: number;
-  composerWasFocused: boolean;
   fired: boolean;
 }
 
@@ -56,7 +47,7 @@ export const isPointOnScrollbar = (element: HTMLElement, clientX: number, client
   return clientX >= contentRight || clientY >= contentBottom;
 };
 
-export function useWhisperWheelTrigger(options: UseWhisperWheelTriggerOptions) {
+export function useWheelLongPress(options: UseWheelLongPressOptions) {
   let tracked: TrackedPress | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let suppressClickUntil = 0;
@@ -67,7 +58,7 @@ export function useWhisperWheelTrigger(options: UseWhisperWheelTriggerOptions) {
       clearTimeout(timer);
       timer = null;
     }
-    tracked?.host.removeAttribute('data-sc-whisper-wheel-press');
+    tracked?.host.removeAttribute('data-sc-member-wheel-press');
     detachSequence?.();
     detachSequence = null;
     tracked = null;
@@ -77,7 +68,7 @@ export function useWhisperWheelTrigger(options: UseWhisperWheelTriggerOptions) {
     if (!tracked || tracked.fired || event.pointerId !== tracked.pointerId) {
       return;
     }
-    const slop = tracked.pointerType === 'mouse' ? WHISPER_WHEEL_TRIGGER_SLOP_PX : WHISPER_WHEEL_TRIGGER_TOUCH_SLOP_PX;
+    const slop = tracked.pointerType === 'mouse' ? WHEEL_TRIGGER_SLOP_PX : WHEEL_TRIGGER_TOUCH_SLOP_PX;
     if (Math.hypot(event.clientX - tracked.startX, event.clientY - tracked.startY) > slop) {
       endSequence();
     }
@@ -202,6 +193,7 @@ export function useWhisperWheelTrigger(options: UseWhisperWheelTriggerOptions) {
     ) {
       return;
     }
+    options.onPressStart?.();
     tracked = {
       pointerId: event.pointerId,
       pointerType: event.pointerType || 'mouse',
@@ -211,13 +203,12 @@ export function useWhisperWheelTrigger(options: UseWhisperWheelTriggerOptions) {
       context: options.context(),
       scrollTop: host.scrollTop,
       scrollLeft: host.scrollLeft,
-      composerWasFocused: options.isComposerFocused(),
       fired: false,
     };
     // 优先于消息正文/头像原有的 pointerdown 长按计时器；短按 click 仍正常冒泡。
     event.stopPropagation();
     if (event.pointerType === 'touch') {
-      host.setAttribute('data-sc-whisper-wheel-press', 'touch');
+      host.setAttribute('data-sc-member-wheel-press', 'touch');
     }
     detachSequence = attachSequence(host);
     const press = tracked;
@@ -237,15 +228,14 @@ export function useWhisperWheelTrigger(options: UseWhisperWheelTriggerOptions) {
         return;
       }
       press.fired = true;
-      press.host.setAttribute('data-sc-whisper-wheel-press', press.pointerType);
+      press.host.setAttribute('data-sc-member-wheel-press', press.pointerType);
       options.onTrigger({
         pointerId: press.pointerId,
         pointerType: press.pointerType,
         clientX: press.startX,
         clientY: press.startY,
-        composerWasFocused: press.composerWasFocused,
       });
-    }, WHISPER_WHEEL_TRIGGER_LONG_PRESS_MS);
+    }, WHEEL_TRIGGER_LONG_PRESS_MS);
   };
 
   const handleClick = (event: MouseEvent) => {

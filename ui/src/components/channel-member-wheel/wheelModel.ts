@@ -1,17 +1,16 @@
-// 悄悄话对象轮盘的纯逻辑：布局几何、环形偏移、拖动映射与确认校验。
+// 频道成员轮盘的纯逻辑：布局几何、环形偏移、拖动映射。
 // 不依赖 Vue/DOM，便于在 Node 回归中直接验证。
 
-export type WhisperWheelMode = 'single' | 'multi';
-export type WhisperWheelDetailTier = 'full' | 'standard' | 'compact';
+export type WheelDetailTier = 'full' | 'standard' | 'compact';
 
-export interface WhisperWheelLayoutInput {
+export interface WheelLayoutInput {
   width: number;
   height: number;
   count: number;
   coarsePointer: boolean;
 }
 
-export interface WhisperWheelLayout {
+export interface WheelLayout {
   /** 空间不足以保证可读、可点时为 false，调用方应降级到原选择器。 */
   usable: boolean;
   width: number;
@@ -37,10 +36,10 @@ export interface WhisperWheelLayout {
   innerRadius: number;
   detailWidth: number;
   detailHeight: number;
-  detailTier: WhisperWheelDetailTier;
+  detailTier: WheelDetailTier;
 }
 
-export interface WhisperWheelItemVisual {
+export interface WheelItemVisual {
   x: number;
   y: number;
   scale: number;
@@ -50,11 +49,11 @@ export interface WhisperWheelItemVisual {
   visible: boolean;
 }
 
-export const WHISPER_WHEEL_FOCUS_SCALE = 1.3;
-export const WHISPER_WHEEL_LABEL_HEIGHT = 16;
-export const WHISPER_WHEEL_LABEL_GAP = 5;
+export const WHEEL_FOCUS_SCALE = 1.3;
+export const WHEEL_LABEL_HEIGHT = 16;
+export const WHEEL_LABEL_GAP = 5;
 /** 焦点上方固定指示标记占用的高度。 */
-export const WHISPER_WHEEL_MARKER_SPACE = 10;
+export const WHEEL_MARKER_SPACE = 10;
 const EDGE_PAD = 12;
 const MIN_USABLE_RADIUS = 64;
 const COMPACT_RADIUS = 96;
@@ -63,9 +62,9 @@ const COMFORT_MAX_RADIUS = 150;
 const MAX_RADIUS = 200;
 
 /** 指针移动超过该距离即不再视为点按。 */
-export const WHISPER_WHEEL_TAP_SLOP_PX = 8;
+export const WHEEL_TAP_SLOP_PX = 8;
 /** 拖动期间偏离起点至少该格数，松手才算有效拖动。 */
-export const WHISPER_WHEEL_COMMIT_MIN_SLOTS = 0.35;
+export const WHEEL_COMMIT_MIN_SLOTS = 0.35;
 
 const TAU = Math.PI * 2;
 
@@ -73,7 +72,7 @@ const clamp = (value: number, min: number, max: number) => Math.min(max, Math.ma
 
 const finite = (value: number, fallback = 0) => (Number.isFinite(value) ? value : fallback);
 
-export const computeWhisperWheelLayout = (input: WhisperWheelLayoutInput): WhisperWheelLayout => {
+export const computeWheelLayout = (input: WheelLayoutInput): WheelLayout => {
   const width = Math.max(0, finite(input.width));
   const height = Math.max(0, finite(input.height));
   const count = Math.max(0, Math.floor(finite(input.count)));
@@ -81,16 +80,16 @@ export const computeWhisperWheelLayout = (input: WhisperWheelLayoutInput): Whisp
   // 少量成员时适当放大头像，紧凑但更易辨认。
   const avatarSize = count > 0 && count <= 4 ? baseAvatar + 8 : baseAvatar;
   const pitch = Math.max(avatarSize + 22, input.coarsePointer ? 72 : 66);
-  const focusScale = WHISPER_WHEEL_FOCUS_SCALE;
+  const focusScale = WHEEL_FOCUS_SCALE;
   const labelWidth = pitch - 6;
 
-  const topExtent = EDGE_PAD + WHISPER_WHEEL_MARKER_SPACE + (avatarSize * focusScale) / 2;
-  const bottomExtent = avatarSize / 2 + WHISPER_WHEEL_LABEL_GAP + WHISPER_WHEEL_LABEL_HEIGHT + EDGE_PAD;
+  const topExtent = EDGE_PAD + WHEEL_MARKER_SPACE + (avatarSize * focusScale) / 2;
+  const bottomExtent = avatarSize / 2 + WHEEL_LABEL_GAP + WHEEL_LABEL_HEIGHT + EDGE_PAD;
   const maxRadiusV = (height - topExtent - bottomExtent) / 2;
   const maxRadiusH = (width - labelWidth - EDGE_PAD * 2) / 2;
   const maxRadius = Math.floor(Math.min(maxRadiusV, maxRadiusH, MAX_RADIUS));
 
-  const base: WhisperWheelLayout = {
+  const base: WheelLayout = {
     usable: false,
     width,
     height,
@@ -152,12 +151,12 @@ export const computeWhisperWheelLayout = (input: WhisperWheelLayoutInput): Whisp
   const innerRadius = Math.max(0, radius - Math.max(avatarSize * 0.55, labelWidth / 2) - 6);
   // 详情区域：顶部焦点名称下方开始，避免与焦点头像和名称重叠。
   const focusLabelBottom = centerY - radius + (avatarSize * focusScale) / 2
-    + WHISPER_WHEEL_LABEL_GAP + WHISPER_WHEEL_LABEL_HEIGHT + 4;
+    + WHEEL_LABEL_GAP + WHEEL_LABEL_HEIGHT + 4;
   const detailWidth = Math.round(Math.min(innerRadius * 1.5, 210));
   const halfChord = Math.sqrt(Math.max(0, innerRadius * innerRadius - (detailWidth / 2) ** 2));
   const maxHalfHeight = Math.min(halfChord, centerY - focusLabelBottom);
   const detailHeight = Math.round(Math.max(0, Math.min(maxHalfHeight * 2, 176)));
-  const detailTier: WhisperWheelDetailTier = detailHeight >= 136
+  const detailTier: WheelDetailTier = detailHeight >= 136
     ? 'full'
     : (detailHeight >= 96 ? 'standard' : 'compact');
 
@@ -220,10 +219,10 @@ export const nearestEquivalentPosition = (index: number, position: number, count
   return position + wrapWheelOffset(index, position, count);
 };
 
-export const computeWhisperWheelItemVisual = (
-  layout: WhisperWheelLayout,
+export const computeWheelItemVisual = (
+  layout: WheelLayout,
   offset: number,
-): WhisperWheelItemVisual => {
+): WheelItemVisual => {
   const theta = offset * layout.step;
   const x = layout.centerX + layout.radius * Math.sin(theta);
   const y = layout.centerY - layout.radius * Math.cos(theta);
@@ -251,7 +250,7 @@ export const computeWhisperWheelItemVisual = (
  * 指针靠近圆心时切线不稳定，退化为水平方向。
  */
 export const projectWheelDragSlots = (
-  layout: WhisperWheelLayout,
+  layout: WheelLayout,
   pointerX: number,
   pointerY: number,
   dx: number,
@@ -274,86 +273,12 @@ export const projectWheelDragSlots = (
 };
 
 /** 点是否落在环外的取消区域。 */
-export const isOutsideWheelRing = (layout: WhisperWheelLayout, x: number, y: number) => {
+export const isOutsideWheelRing = (layout: WheelLayout, x: number, y: number) => {
   if (!layout.usable) {
     return true;
   }
   const distance = Math.hypot(x - layout.centerX, y - layout.centerY);
   const reach = layout.radius + (layout.avatarSize * layout.focusScale) / 2
-    + WHISPER_WHEEL_LABEL_GAP + WHISPER_WHEEL_LABEL_HEIGHT + 8;
+    + WHEEL_LABEL_GAP + WHEEL_LABEL_HEIGHT + 8;
   return distance > reach;
-};
-
-export interface WhisperWheelCommitInput {
-  mode: WhisperWheelMode;
-  /** 单选：焦点成员；多选：忽略。 */
-  focusedId: string | null;
-  /** 多选：本地勾选集合（有序）。 */
-  pendingIds: string[];
-  /** 当前有效候选的用户 ID。 */
-  candidateIds: string[];
-  candidatesReady: boolean;
-  /** 打开轮盘时已应用的接收人 ID。 */
-  appliedIdsAtOpen: string[];
-  /** 确认时真实的接收人 ID。 */
-  appliedIdsNow: string[];
-  channelIdAtOpen: string;
-  channelIdNow: string;
-}
-
-export type WhisperWheelCommitResult =
-  | { ok: true; targetIds: string[]; changed: boolean }
-  | { ok: false; reason: 'channel-changed' | 'targets-changed' | 'candidates-unavailable' | 'invalid-target' | 'empty' };
-
-const sameIdList = (a: string[], b: string[]) => (
-  a.length === b.length && a.every((id, index) => id === b[index])
-);
-
-/**
- * 确认前的最终核对。返回需要整体应用的接收人 ID 列表；
- * 任何失败都不改动真实目标，也绝不产出空列表（避免悄悄话意外变为公开消息）。
- */
-export const resolveWhisperWheelCommit = (input: WhisperWheelCommitInput): WhisperWheelCommitResult => {
-  const channelNow = String(input.channelIdNow || '').trim();
-  if (!channelNow || channelNow !== String(input.channelIdAtOpen || '').trim()) {
-    return { ok: false, reason: 'channel-changed' };
-  }
-  if (!sameIdList(input.appliedIdsAtOpen, input.appliedIdsNow)) {
-    return { ok: false, reason: 'targets-changed' };
-  }
-  if (!input.candidatesReady) {
-    return { ok: false, reason: 'candidates-unavailable' };
-  }
-  const candidateSet = new Set(input.candidateIds);
-  let targetIds: string[];
-  if (input.mode === 'single') {
-    const focusedId = String(input.focusedId || '').trim();
-    if (!focusedId) {
-      return { ok: false, reason: 'empty' };
-    }
-    if (!candidateSet.has(focusedId)) {
-      return { ok: false, reason: 'invalid-target' };
-    }
-    targetIds = [focusedId];
-  } else {
-    // 多选：候选中的勾选项可用；打开时已存在但暂不在候选中的接收人原样保留，不静默丢弃。
-    const appliedSet = new Set(input.appliedIdsAtOpen);
-    const seen = new Set<string>();
-    targetIds = [];
-    for (const raw of input.pendingIds) {
-      const id = String(raw || '').trim();
-      if (!id || seen.has(id)) {
-        continue;
-      }
-      if (!candidateSet.has(id) && !appliedSet.has(id)) {
-        return { ok: false, reason: 'invalid-target' };
-      }
-      seen.add(id);
-      targetIds.push(id);
-    }
-    if (!targetIds.length) {
-      return { ok: false, reason: 'empty' };
-    }
-  }
-  return { ok: true, targetIds, changed: !sameIdList(targetIds, input.appliedIdsNow) };
 };

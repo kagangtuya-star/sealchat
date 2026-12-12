@@ -20,6 +20,7 @@ declare module 'vue' {
     AvatarDecorationEditor: typeof import('./src/components/avatar-decoration/AvatarDecorationEditor.vue')['default']
     AvatarEditor: typeof import('./src/components/AvatarEditor.vue')['default']
     AvatarSetupPrompt: typeof import('./src/components/AvatarSetupPrompt.vue')['default']
+    ChannelMemberWheel: typeof import('./src/components/channel-member-wheel/ChannelMemberWheel.vue')['default']
     ClueBoardCanvas: typeof import('./src/components/world-clue-board/ClueBoardCanvas.vue')['default']
     ClueBoardClueNode: typeof import('./src/components/world-clue-board/ClueBoardClueNode.vue')['default']
     ClueBoardDrawingInspector: typeof import('./src/components/world-clue-board/ClueBoardDrawingInspector.vue')['default']
