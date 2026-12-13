@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +17,8 @@ import (
 	"sealchat/pm"
 	"sealchat/service"
 	"sealchat/utils"
+
+	"github.com/gofiber/fiber/v2"
 )
 
 func scopedSDKFixture(t *testing.T) {
@@ -83,6 +87,92 @@ func scopedSDKZip(t *testing.T, manifest []byte, worker string) string {
 		t.Fatal(err)
 	}
 	return f.Name()
+}
+
+func TestChannelAppInteropRequestedApprovals(t *testing.T) {
+	app := &service.WorldChannelAppDTO{RequestedInteropCapabilities: []string{"import:target/rpc/get"}}
+	if got := mcpChannelAppUnapproved(app); len(got) != 1 || got[0] != app.RequestedInteropCapabilities[0] {
+		t.Fatalf("missing interop request: %v", got)
+	}
+}
+
+func TestChannelAppInteropCLI(t *testing.T) {
+	bin := os.Getenv("SEALCHAT_INTEROP_TEST_CLI")
+	if bin == "" {
+		t.Skip("set SEALCHAT_INTEROP_TEST_CLI to the absolute path of dist/cli/bin.mjs")
+	}
+	scopedSDKFixture(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	appConfig.Domain, appConfig.WebUrl = "http://"+listener.Addr().String(), "/sub"
+	appConfig.MCP = utils.NormalizeMCPConfig(utils.MCPConfig{Enabled: true, ChannelApp: "write"})
+	scopes := []string{"channel_app:invoke:read", "channel_app:invoke:write", "channel_app:storage:read"}
+	_, token, err := service.CreatePersonalAPIKey("M", service.PersonalKeyInput{Name: "interop-cli", Scopes: scopes}, appConfig.MCP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := []byte(`{"schemaVersion":1,"kind":"sealchat-channel-app","id":"demo.character","name":"Character",
+		"frontend":{"entry":"frontend/index.html","capabilities":["context.read"]},
+		"backend":{"entry":"backend/worker.js","capabilities":["storage.read","storage.write"]},
+		"interop":{"apiVersion":"1.0.0","exports":{"rpc":{"damage":{"access":"write"}},
+		"storage":[{"prefix":"public/","access":"read"}]}}}`)
+	worker := `sealchat.rpc.handle('damage', async (ctx, input) => {
+		const prev = await sealchat.storage.get('public/hp')
+		const hp = (prev ? prev.value : 10) - input.amount
+		await sealchat.storage.set('public/hp', hp)
+		return { hp, user: ctx.executionUser.id, caller: ctx.caller.type }
+	})`
+	app, err := service.ImportWorldChannelApp(t.Context(), "O", "W", service.ChannelAppImportSource{ZipPath: scopedSDKZip(t, manifest, worker)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { service.StopChannelAppWorldApp(app.ID) })
+	enabled, approved := true, mcpChannelAppRequested(app)
+	if _, err := service.PatchWorldChannelApp("O", "W", app.ID, service.WorldChannelAppPatch{Enabled: &enabled, ApprovedCapabilities: &approved}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.CreateChannelAppInstance("O", "W", app.ID, service.ChannelAppInstanceRequest{Scope: "world"}); err != nil {
+		t.Fatal(err)
+	}
+	server := fiber.New(fiber.Config{DisableStartupMessage: true})
+	bindMCPRoutes(server, "/sub")
+	done := make(chan error, 1)
+	go func() { done <- server.Listener(listener) }()
+	defer func() {
+		_ = server.Shutdown()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	dir := t.TempDir()
+	run := func(args ...string) map[string]any {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		argv := append([]string{bin, "app"}, args...)
+		cmd := exec.CommandContext(ctx, "node", append(argv, "--world", "W", "--url", appConfig.Domain+"/sub", "--json")...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "SEALCHAT_TOKEN="+token)
+		data, err := cmd.CombinedOutput()
+		var out map[string]any
+		if err != nil || json.Unmarshal(data, &out) != nil {
+			t.Fatalf("CLI %s: %v %s", args[0], err, strings.ReplaceAll(string(data), token, "[redacted]"))
+		}
+		return out
+	}
+	for range 2 {
+		got := run("call", "demo.character", "damage", "--params", `{"amount":3}`, "--request-id", "cli-hit", "--yes")
+		result, _ := got["result"].(map[string]any)
+		if result["hp"] != float64(7) || result["user"] != "M" || result["caller"] != "mcp" {
+			t.Fatalf("CLI write: %v", got)
+		}
+	}
+	if got := run("storage", "get", "demo.character", "public/hp"); got["value"] != float64(7) {
+		t.Fatalf("CLI read: %v", got)
+	}
 }
 
 func TestChannelAppScopedSDK(t *testing.T) {

@@ -942,7 +942,7 @@ func mcpChannelAppWorldInstall(ctx context.Context, a *service.MCPActor, in mcpC
 	approved := in.ApprovedCapabilities
 	if in.ApproveRequested {
 		requested := []string{}
-		for _, capability := range append(append([]string{}, app.RequestedFrontendCapabilities...), app.RequestedBackendCapabilities...) {
+		for _, capability := range mcpChannelAppRequested(app) {
 			if !stringInSlice(requested, capability) {
 				requested = append(requested, capability)
 			}
@@ -1022,9 +1022,15 @@ func mcpChannelAppWorldInstall(ctx context.Context, a *service.MCPActor, in mcpC
 	return mcpChannelAppWorldResult(a, app, extra), nil
 }
 
+func mcpChannelAppRequested(app *service.WorldChannelAppDTO) []string {
+	requested := append([]string{}, app.RequestedFrontendCapabilities...)
+	requested = append(requested, app.RequestedBackendCapabilities...)
+	return append(requested, app.RequestedInteropCapabilities...)
+}
+
 func mcpChannelAppUnapproved(app *service.WorldChannelAppDTO) []string {
 	missing := []string{}
-	for _, capability := range append(append([]string{}, app.RequestedFrontendCapabilities...), app.RequestedBackendCapabilities...) {
+	for _, capability := range mcpChannelAppRequested(app) {
 		if !stringInSlice(app.ApprovedCapabilities, capability) && !stringInSlice(missing, capability) {
 			missing = append(missing, capability)
 		}

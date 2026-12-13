@@ -56,6 +56,10 @@ var MCPScopeCatalog = []MCPScope{
 	{"channel_app:write", "导入、配置、安装、更新和卸载世界及频道应用", false},
 	{"channel_app:admin", "创建、更新、归档和删除平台级频道应用模板（仍需平台管理员权限）", true},
 	{"channel_app:token", "签发或轮换频道应用外部网关及平台共享后端连接凭据（返回一次性明文 Token）", true},
+	{"channel_app:invoke:read", "以本人身份发现、解析频道应用实例并调用其只读导出方法", false},
+	{"channel_app:invoke:write", "以本人身份调用频道应用的写入导出方法、管理应用绑定", false},
+	{"channel_app:storage:read", "以本人身份读取频道应用导出的共享存储前缀", false},
+	{"channel_app:storage:write", "以本人身份条件写入频道应用导出的共享存储前缀", false},
 	{"workbench:read", "读取频道布局模式、网格布局、导出文档与展示状态", false},
 	{"workbench:write", "切换频道布局模式、编辑保存网格面板与控制 GM 展示状态", false},
 }
@@ -121,6 +125,13 @@ func (c MCPConfig) AllowedScopes() []string {
 	}
 	if c.CluePublish && c.Clue == "write" {
 		ret = append(ret, "clue:publish")
+	}
+	// Runtime interop follows the channel app module mode.
+	if c.ChannelApp == "read" || c.ChannelApp == "write" {
+		ret = append(ret, "channel_app:invoke:read", "channel_app:storage:read")
+	}
+	if c.ChannelApp == "write" {
+		ret = append(ret, "channel_app:invoke:write", "channel_app:storage:write")
 	}
 	if c.ChannelApp == "write" && c.ChannelAppAdmin {
 		ret = append(ret, "channel_app:admin")

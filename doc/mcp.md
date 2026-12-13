@@ -14,7 +14,7 @@ Key 只用于 `/mcp` 和专用上传端点，不能认证账号或平台管理 A
 
 关闭平台后可以在个人信息查看和撤销已有 Key，但不能新建、编辑或轮换。停用模块只使对应授权暂时无效，保留 Key 保存的 scopes；编辑时允许保留或删除已有授权，但不能新增当前平台未开放的 scope。撤销、降权或关闭平台阻止后续调用，不能回滚已提交写入或取消已接受的原生 AI 任务。轮换使旧 secret 立即失效，不延长到期时间。
 
-SealChat MCP 同时支持 **Personal API Key / PAT** 和 **OAuth 2.1 Authorization Code + PKCE**。PAT 适合 Claude、Codex 和支持自定义 Bearer 的普通 MCP Client；OAuth 主要用于 ChatGPT 等标准 OAuth MCP Client。两种凭证最终解析成同一个 `MCPActor`，复用相同工具、30 个 scopes、实时业务 ACL、限流和审计日志。OAuth access/refresh token 不能认证普通 SealChat REST API，也不会转换成网页登录 token。
+SealChat MCP 同时支持 **Personal API Key / PAT** 和 **OAuth 2.1 Authorization Code + PKCE**。PAT 适合 Claude、Codex 和支持自定义 Bearer 的普通 MCP Client；OAuth 主要用于 ChatGPT 等标准 OAuth MCP Client。两种凭证最终解析成同一个 `MCPActor`，复用相同工具、34 个 scopes、实时业务 ACL、限流和审计日志。OAuth access/refresh token 不能认证普通 SealChat REST API，也不会转换成网页登录 token。
 
 ## ChatGPT OAuth
 
@@ -57,7 +57,7 @@ OAuth 直接调用缺少 scope 的工具时，仅当工具要求的 scopes 仍�
 1. 确认 MCP 已开启、模块 scopes 已开放，ChatGPT 选择 OAuth 且没有 client secret。
 2. 在实际连接域名读取两个根 discovery 路径，核对 issuer、resource、authorize/token URL 和 HTTPS；子路径部署的反向代理也要转发根 well-known 路径。
 3. `invalid_host` 检查 `config.domain` 和代理 Host；若在 HTTPS 反代后仍识别为 `http://`，检查 `proxy.trustedProxies` 与 `X-Forwarded-Proto`，不通过信任任意 Host 解决。
-4. `invalid_scope` 检查请求是否只含 30 个已知 scope 且平台当前开放；`invalid_client/invalid_request` 检查固定 client/redirect、resource、S256 和 form 编码。
+4. `invalid_scope` 检查请求是否只含 34 个已知 scope 且平台当前开放；`invalid_client/invalid_request` 检查固定 client/redirect、resource、S256 和 form 编码。
 5. `expired/invalid_grant` 检查授权超时、服务重启、跨 domain、code 重放、verifier、连接撤销和 refresh rotation，重新连接获取新请求。MCP 401 可先查看 `resource_metadata` challenge，再检查用户状态和 access token 到期；503 检查平台开关，429 检查公开端点 IP 限流或共用用户限流。authorize 的 `temporarily_unavailable` 也可能是 CIMD 不可达/不符合必要能力或临时 store 已满。
 
 真实 ChatGPT OAuth 联调仍需要部署域名、HTTPS/代理配置及根 well-known 路由；默认模式还需要服务器可访问固定 CIMD URL，显式兼容模式无需这项出站访问。本地 stub/HTTP 测试不代表 ChatGPT 端到端连接已验证。
@@ -77,7 +77,7 @@ ChatGPT 仍填写原公开 `/mcp` 地址并选择 OAuth/CIMD，无需新建 clie
 
 ## Scopes 与工具
 
-原有 28 个工具、17 个 scope ID 保持不变；小剧场第一期新增 7 个工具及 5 个 scopes；频道嵌入（小剧场第二期）新增 4 个工具及 `embed:read`、`embed:write` 2 个 scopes。模块的“读写”明确展开为下表中的读取与写入 scopes，不使用通配符。Theater 与频道嵌入模块默认关闭；控制、截图、聊天副作用额外授权默认关闭。旧 Key 不会自动获得新增 scopes，`theater:write` 也不包含 `embed:write`。频道应用与布局频道新增 4 个工具（`channel_app_read`、`channel_app_manage`、`workbench_read`、`workbench_edit`）及 6 个 scopes，合计 47 个工具、30 个 scopes；两个模块默认关闭（`mcp.channelApp` / `mcp.workbench` 为 `off`），`channel_app:admin` 与 `channel_app:token` 是默认关闭的额外授权，只在 `channelApp: write` 且分别开启 `channelAppAdmin` / `channelAppToken` 时开放。
+原有 28 个工具、17 个 scope ID 保持不变；小剧场第一期新增 7 个工具及 5 个 scopes；频道嵌入（小剧场第二期）新增 4 个工具及 `embed:read`、`embed:write` 2 个 scopes。模块的“读写”明确展开为下表中的读取与写入 scopes，不使用通配符。Theater 与频道嵌入模块默认关闭；控制、截图、聊天副作用额外授权默认关闭。旧 Key 不会自动获得新增 scopes，`theater:write` 也不包含 `embed:write`。频道应用与布局频道新增 4 个工具（`channel_app_read`、`channel_app_manage`、`workbench_read`、`workbench_edit`）及 6 个 scopes，合计 47 个工具、30 个 scopes；两个模块默认关闭（`mcp.channelApp` / `mcp.workbench` 为 `off`），`channel_app:admin` 与 `channel_app:token` 是默认关闭的额外授权，只在 `channelApp: write` 且分别开启 `channelAppAdmin` / `channelAppToken` 时开放。频道应用跨应用互操作（App Interop）再新增 2 个工具（`channel_app_interop_read`、`channel_app_interop_write`）及 4 个 scopes（`channel_app:invoke:read`、`channel_app:invoke:write`、`channel_app:storage:read`、`channel_app:storage:write`），合计 49 个工具、34 个 scopes；它们随 `mcp.channelApp` 模块开放：`read` 模式开放 `invoke:read` 与 `storage:read`，`write` 模式再开放 `invoke:write` 与 `storage:write`。旧 Key 不会自动获得这 4 个 scopes。
 
 | Scope | 工具 |
 | --- | --- |
@@ -111,6 +111,10 @@ ChatGPT 仍填写原公开 `/mcp` 地址并选择 OAuth/CIMD，无需新建 clie
 | `channel_app:write` | `channel_app_manage` 的世界应用、实例与网页控件操作 |
 | `channel_app:admin`（额外） | `channel_app_manage` 的 `platform_template_*`，仍需实时平台管理员权限 |
 | `channel_app:token`（额外） | `channel_app_manage` 的 `world_token_reset`；与 `channel_app:admin` 同时需要才能 `platform_template_backend_set` |
+| `channel_app:invoke:read` | `channel_app_interop_read` 的 `list`、`resolve`、`describe`、`binding_list`，以及只读 `call`（只能调用 `access: "read"` 的导出方法，委托执行为只读） |
+| `channel_app:invoke:write` | `channel_app_interop_write` 的 `call`（可调用 `access: "write"` 导出方法）、`binding_set`、`binding_delete` |
+| `channel_app:storage:read` | `channel_app_interop_read` 的 `storage_get`、`storage_list`（仅导出前缀） |
+| `channel_app:storage:write` | `channel_app_interop_write` 的 `storage_set`、`storage_delete`（仅导出前缀，必须带 `ifRevision`） |
 | `workbench:read` | `workbench_read`（get、catalog、export） |
 | `workbench:write` | `workbench_edit`（set_mode、save_layout、patch_layout、apply_document、presentation） |
 
@@ -271,6 +275,7 @@ appearance_import 的 purpose 还支持 portrait-decoration、dialogue-frame，�
 完整设计见 [MCP 频道应用与布局频道](mcp-channel-app-workbench.md)。两个工具都是原生世界应用、实例、iForm 与平台模板流程的薄外观，权限、校验、存储和 WebSocket 广播与网页端完全一致。
 
 - `channel_app_read`（`channel_app:read`）：`catalog` 返回平台/内置模板目录、前后端 capabilities、与 `sealchat app pack --limits` 同构的 `runtimeLimits` 及 `packageLimits`；`template_get` 读取 `builtin:<key>` / `platform:<id>`；`world_list` / `world_get` 读取世界应用（非世界管理员不含 config、configSchema、secretsConfigured）；`instance_list` 按 `worldAppId` 列实例（附外部网关地址）或按 `channelId` 列频道有效控件并标注 `kind`（`app_instance` / `template_embed` / `web_widget`），`id` 可直接作为布局面板 `surface: "iform"` 的 `resourceId`。
+- `channel_app_interop_read` / `channel_app_interop_write`：以 MCP 调用用户本人身份访问同一世界内其他频道应用实例的导出 RPC、导出存储前缀与绑定，权限是 scope、目标应用导出声明与该用户实时世界/频道权限的交集；不存在无用户的入口，无用户时返回 `USER_CONTEXT_REQUIRED`。目标用 `appId` +（可选）`instanceId` / `channelId` 指定，未指定实例且存在多个可访问实例时返回 `APP_AMBIGUOUS` 及安全候选（仅 id、名称、范围、频道 id）。`call` 支持 `requestId` 幂等（10 分钟内同 id 同参数返回同一结果，参数不同返回 `IDEMPOTENCY_CONFLICT`）。完整协议见 `doc/channel-app-interop.md`。
 - `channel_app_manage`（`channel_app:write`）：世界级 `world_import`、`world_update_source`、`world_configure`、`world_install`、`world_uninstall`，`world_token_reset`（另需 `channel_app:token`，返回一次性 `scapp_` Token）；实例 `instance_create` / `instance_update` / `instance_delete`；网页控件 `widget_save` / `widget_delete` / `widget_world_share`；平台模板 `platform_template_create` / `update` / `archive` / `delete`（另需 `channel_app:admin`），`platform_template_backend_set`（同时需要 `channel_app:admin` 与 `channel_app:token`，`reverse` 返回一次性 `scrb_` Token 与 `reverseWsUrl`）。
 - 参数按 `operation` 生成严格 `oneOf` schema，其他 operation 的字段直接拒绝。`secrets` 只写不读，任何响应和 `mcp_write` 审计日志都不回显 secrets、Token 或源码；一次性 Token 只出现在签发它的那次响应中。仅有写入 scope 时只返回最小写引用。
 - OAuth 凭证调用需要额外 scope 的子操作时，若平台已开放该 scope，返回标准 `insufficient_scope` challenge；PAT 保持 `forbidden`。

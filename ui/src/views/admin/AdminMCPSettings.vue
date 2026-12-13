@@ -22,7 +22,7 @@ const modules: { key: 'chat' | 'search' | 'battleReport' | 'clue' | 'glossary' |
   { key: 'file', label: '基础文件上传', scopes: 'file:write', modes: ['off', 'write'] },
   { key: 'theater', label: '小剧场', scopes: 'theater:read / theater:write', modes: ['off', 'read', 'write'] },
   { key: 'embed', label: '频道嵌入', scopes: 'embed:read / embed:write', modes: ['off', 'read', 'write'] },
-  { key: 'channelApp', label: '频道应用', scopes: 'channel_app:read / channel_app:write', modes: ['off', 'read', 'write'] },
+  { key: 'channelApp', label: '频道应用', scopes: 'channel_app:read / channel_app:write（含跨应用 channel_app:invoke:* 与 channel_app:storage:*，以调用用户身份执行）', modes: ['off', 'read', 'write'] },
   { key: 'workbench', label: '布局频道', scopes: 'workbench:read / workbench:write', modes: ['off', 'read', 'write'] },
 ]
 const modeLabels = { off: '关闭', read: '只读', write: '读写' }
