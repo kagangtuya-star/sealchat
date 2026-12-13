@@ -21,8 +21,8 @@ func TestChatExportPermissionsAPI(t *testing.T) {
 	for _, row := range []any{
 		&model.WorldModel{StringPKBaseModel: model.StringPKBaseModel{ID: "export-world"}, Name: "World", OwnerID: "owner", Status: "active"},
 		&model.WorldModel{StringPKBaseModel: model.StringPKBaseModel{ID: "other-world"}, Name: "Other", InviteSlug: "other", OwnerID: "other-owner", Status: "active"},
-		&model.ChannelModel{StringPKBaseModel: model.StringPKBaseModel{ID: "export-a"}, WorldID: "export-world", Status: "active"},
-		&model.ChannelModel{StringPKBaseModel: model.StringPKBaseModel{ID: "export-b"}, WorldID: "other-world", Status: "active"},
+		&model.ChannelModel{StringPKBaseModel: model.StringPKBaseModel{ID: "export-a"}, WorldID: "export-world", PermType: "public", Status: "active"},
+		&model.ChannelModel{StringPKBaseModel: model.StringPKBaseModel{ID: "export-b"}, WorldID: "other-world", PermType: "public", Status: "active"},
 		&model.WorldMemberModel{WorldID: "export-world", UserID: "admin", Role: model.WorldRoleAdmin},
 		&model.WorldMemberModel{WorldID: "export-world", UserID: "member", Role: model.WorldRoleMember},
 		&model.WorldMemberModel{WorldID: "export-world", UserID: "other-member", Role: model.WorldRoleMember},

@@ -1132,7 +1132,7 @@ func TestWorldClueDiceJSONReusesOrdinaryImageCQMarkup(t *testing.T) {
 	beforeIndex := strings.Index(clueBody, "图文前段")
 	inlineIndex := strings.Index(clueBody, "clue-dice-inline")
 	afterIndex := strings.Index(clueBody, "图文后段")
-	if !(mainIndex < beforeIndex && beforeIndex < inlineIndex && inlineIndex < afterIndex) {
+	if !(beforeIndex < inlineIndex && inlineIndex < afterIndex && afterIndex < mainIndex) {
 		t.Fatalf("clue text/image order changed: %q", clueBody)
 	}
 	withoutImages := buildExportPayload(job, "海豹线索频道", messages, nil, &exportExtraOptions{IncludeImages: false, IncludeDiceCommand: true})

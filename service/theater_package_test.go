@@ -241,6 +241,8 @@ func TestTheaterPackageCoordinateSpaceVersionsAndImport(t *testing.T) {
 				theaterPackageWorkerState.config.StorageDir = previous
 				theaterPackageWorkerState.Unlock()
 			})
+			previousStorage := objectStorage.Load()
+			t.Cleanup(func() { objectStorage.Store(previousStorage) })
 			if _, err := InitStorageManager(utils.StorageConfig{Mode: utils.StorageModeLocal, Local: utils.LocalStorageConfig{UploadDir: t.TempDir(), TempDir: t.TempDir()}}); err != nil {
 				t.Fatal(err)
 			}
@@ -710,6 +712,9 @@ func TestSanitizeImportedTheaterActions(t *testing.T) {
 
 func TestTheaterStoragePreviewFindsAllReferencedMediaAndImageMigrationExcludesIt(t *testing.T) {
 	actorID, worldID, channelID := initWorldTheaterServiceTest(t)
+	previousStorage := objectStorage.Load()
+	objectStorage.Store(nil)
+	t.Cleanup(func() { objectStorage.Store(previousStorage) })
 	room, err := model.TheaterRoomCreateIfMissing(worldID, "", actorID)
 	if err != nil {
 		t.Fatal(err)
@@ -764,6 +769,8 @@ func TestTheaterPackageImportAppendsAndIsJobIdempotent(t *testing.T) {
 	theaterPackageWorkerState.Lock()
 	theaterPackageWorkerState.config.StorageDir = storageDir
 	theaterPackageWorkerState.Unlock()
+	previousStorage := objectStorage.Load()
+	t.Cleanup(func() { objectStorage.Store(previousStorage) })
 	if _, err := InitStorageManager(utils.StorageConfig{Mode: utils.StorageModeLocal, Local: utils.LocalStorageConfig{UploadDir: t.TempDir(), TempDir: t.TempDir()}}); err != nil {
 		t.Fatal(err)
 	}

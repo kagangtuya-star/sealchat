@@ -224,6 +224,8 @@ func TestCCFOLIAGoldenRecordImportCompatibility(t *testing.T) {
 				theaterPackageWorkerState.config = previousConfig
 				theaterPackageWorkerState.Unlock()
 			})
+			previousStorage := objectStorage.Load()
+			t.Cleanup(func() { objectStorage.Store(previousStorage) })
 			if _, err := InitStorageManager(utils.StorageConfig{Mode: utils.StorageModeLocal, Local: utils.LocalStorageConfig{UploadDir: t.TempDir(), TempDir: t.TempDir()}}); err != nil {
 				t.Fatal(err)
 			}
