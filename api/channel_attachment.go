@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"image"
@@ -159,5 +160,29 @@ func prepareChannelAsset(fh *multipart.FileHeader, imageOnly bool) (*model.Attac
 		os.Remove(tmp.Name())
 		return nil, "", err
 	}
-	return &model.AttachmentModel{Filename: fh.Filename, Hash: hash, Size: size, MimeType: mime, IsAnimated: mime == "image/gif" || (mime == "image/webp" && bytes.Contains(data, []byte("ANIM")))}, tmp.Name(), nil
+	animated := mime == "image/gif" || (mime == "image/webp" && bytes.Contains(data, []byte("ANIM"))) ||
+		(mime == "image/png" && hasAPNGControl(bytes.NewReader(data)))
+	return &model.AttachmentModel{Filename: fh.Filename, Hash: hash, Size: size, MimeType: mime, IsAnimated: animated}, tmp.Name(), nil
+}
+
+// APNG requires acTL before the first IDAT. Skip chunk contents and CRCs.
+func hasAPNGControl(r io.Reader) bool {
+	var header [8]byte
+	if _, err := io.ReadFull(r, header[:]); err != nil || string(header[:]) != "\x89PNG\r\n\x1a\n" {
+		return false
+	}
+	for {
+		if _, err := io.ReadFull(r, header[:]); err != nil {
+			return false
+		}
+		switch string(header[4:]) {
+		case "acTL":
+			return true
+		case "IDAT", "IEND":
+			return false
+		}
+		if _, err := io.CopyN(io.Discard, r, int64(binary.BigEndian.Uint32(header[:4]))+4); err != nil {
+			return false
+		}
+	}
 }
