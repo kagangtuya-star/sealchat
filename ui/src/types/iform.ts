@@ -84,6 +84,25 @@ export interface ChannelIFormTemplateCatalogItem {
   readOnly?: boolean;
   appPackage?: boolean;
   appId?: string;
+  version?: string;
+  sourceType?: 'upload' | 'template' | 'url' | 'market' | string;
+  manifestUrl?: string;
+  autoCheck?: boolean;
+  canRollback?: boolean;
+  update?: {
+    hasUpdate: boolean;
+    currentVersion?: string;
+    latestVersion?: string;
+    latestReleaseUrl?: string;
+    latestDownloadUrl?: string;
+    latestChangelog?: string;
+    latestPublishedAt?: number;
+    prerelease?: boolean;
+    compatible: boolean;
+    compatibilityReason?: string;
+    lastCheckedAt?: number;
+    lastError?: string;
+  };
 }
 
 export interface ChannelIFormBridgePolicy {

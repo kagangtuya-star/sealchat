@@ -355,33 +355,83 @@ type WorldChannelAppDTO struct {
 	InstanceCount                 int64                            `json:"instanceCount"`
 	ExternalTokenConfigured       bool                             `json:"externalTokenConfigured,omitempty"`
 	TokenRevision                 int64                            `json:"tokenRevision,omitempty"`
+	SourceType                    string                           `json:"sourceType,omitempty"`
+	ManifestURL                   string                           `json:"manifestUrl,omitempty"`
+	AutoCheck                     bool                             `json:"autoCheck,omitempty"`
+	CanRollback                   bool                             `json:"canRollback,omitempty"`
+	PreviousVersion               string                           `json:"previousVersion,omitempty"`
+	ReleaseURL                    string                           `json:"releaseUrl,omitempty"`
+	Update                        *ChannelAppUpdateInfoDTO         `json:"update,omitempty"`
 	CanManage                     bool                             `json:"canManage"`
 	CreatedAt                     int64                            `json:"createdAt"`
 	UpdatedAt                     int64                            `json:"updatedAt"`
 }
 
 func buildWorldChannelAppDTO(app *model.WorldChannelAppModel, canManage bool) *WorldChannelAppDTO {
+	return buildWorldChannelAppDTOWithStates(app, canManage, nil)
+}
+
+func buildWorldChannelAppDTOWithStates(app *model.WorldChannelAppModel, canManage bool, stateMap map[string]*model.ChannelAppUpdateStateModel) *WorldChannelAppDTO {
+	meta := parseChannelAppSourceMeta(app.SourceMetaJSON)
+	manifestURL := strings.TrimSpace(app.ManifestURL)
+	sourceType := strings.TrimSpace(app.SourceType)
+	if sourceType == "" {
+		switch {
+		case app.TemplateRef != "":
+			sourceType = model.ChannelAppSourceTemplate
+		case manifestURL != "":
+			sourceType = model.ChannelAppSourceURL
+		default:
+			sourceType = model.ChannelAppSourceUpload
+		}
+	}
 	dto := &WorldChannelAppDTO{
 		ID: app.ID, WorldID: app.WorldID, AppID: app.AppID, TemplateRef: app.TemplateRef, PackageHash: app.PackageHash,
 		Enabled: app.Enabled, PolicyRevision: app.PolicyRevision, Source: "upload",
+		SourceType:                    sourceType,
+		AutoCheck:                     meta.autoCheckEnabled(manifestURL != "" && app.TemplateRef == ""),
+		PreviousVersion:               meta.PreviousVersion,
 		RequestedFrontendCapabilities: []string{}, RequestedBackendCapabilities: []string{},
 		ApprovedCapabilities: decodeStringList(app.ApprovedCapabilitiesJSON), EffectiveFrontendCapabilities: []string{},
 		MissingCapabilities: []string{}, RequestedInteropCapabilities: []string{}, BackendStatus: ChannelAppBackendNone, CanManage: canManage,
 		CreatedAt: app.CreatedAt.UnixMilli(), UpdatedAt: app.UpdatedAt.UnixMilli(),
 	}
+	if canManage {
+		dto.ManifestURL = manifestURL
+		dto.ReleaseURL = meta.InstalledReleaseURL
+	}
 	if app.TemplateRef != "" {
 		dto.Source = "template"
+	} else {
+		dto.CanRollback = canRollbackToPackageHash(meta.PreviousPackageHash, app.PackageHash)
 	}
 	_ = model.GetDB().Model(&model.ChannelIFormModel{}).Where("world_app_id = ?", app.ID).Count(&dto.InstanceCount).Error
 	pkg, err := resolveWorldAppPackage(app)
 	if err != nil {
 		dto.Name, dto.Readiness = app.AppID, ChannelAppReadinessUnavailable
+		if canManage && app.TemplateRef == "" && manifestURL != "" {
+			var state *model.ChannelAppUpdateStateModel
+			if stateMap != nil {
+				state = stateMap[manifestURL]
+			} else {
+				state, _ = model.ChannelAppUpdateStateGetByURL(manifestURL)
+			}
+			dto.Update = buildChannelAppUpdateInfoDTO(meta.InstalledVersion, meta, state)
+		}
 		return dto
 	}
 	manifest, _ := EmbedPackageManifest(pkg)
 	dto.Available, dto.Name, dto.Version, dto.PublicHash = true, manifest.Name, manifest.Version, pkg.PublicHash
 	if app.TemplateRef != "" {
 		dto.PackageHash = pkg.Hash
+	} else if canManage && manifestURL != "" {
+		var state *model.ChannelAppUpdateStateModel
+		if stateMap != nil {
+			state = stateMap[manifestURL]
+		} else {
+			state, _ = model.ChannelAppUpdateStateGetByURL(manifestURL)
+		}
+		dto.Update = buildChannelAppUpdateInfoDTO(dto.Version, meta, state)
 	}
 	if manifest.Frontend != nil {
 		dto.RequestedFrontendCapabilities = append(dto.RequestedFrontendCapabilities, manifest.Frontend.Capabilities...)
@@ -475,9 +525,16 @@ func ListWorldChannelApps(actorID, worldID string) ([]*WorldChannelAppDTO, error
 	if err != nil {
 		return nil, err
 	}
+	manifestURLs := make([]string, 0, len(apps))
+	for _, app := range apps {
+		if canManage && app.TemplateRef == "" && strings.TrimSpace(app.ManifestURL) != "" {
+			manifestURLs = append(manifestURLs, strings.TrimSpace(app.ManifestURL))
+		}
+	}
+	stateMap, _ := model.ChannelAppUpdateStateListByURLs(manifestURLs)
 	result := make([]*WorldChannelAppDTO, 0, len(apps))
 	for _, app := range apps {
-		result = append(result, buildWorldChannelAppDTO(app, canManage))
+		result = append(result, buildWorldChannelAppDTOWithStates(app, canManage, stateMap))
 	}
 	return result, nil
 }
@@ -500,35 +557,75 @@ func GetWorldChannelApp(actorID, worldID, worldAppID string) (*WorldChannelAppDT
 	return buildWorldChannelAppDTO(app, canManage), nil
 }
 
-// ChannelAppImportSource is either an uploaded ZIP path or a platform template.
+// ChannelAppImportSource is an uploaded ZIP path, a platform template, or a remote URL.
 type ChannelAppImportSource struct {
 	ZipPath     string
 	TemplateRef string
+	RemoteURL   string
+	Expected    *ChannelAppExpectedRelease
+	UseMirror   *bool
+	SourceType  string
+	RegistryID  string
+	ListingID   string
 }
 
-func channelAppPackageFromSource(ctx context.Context, actorID string, source ChannelAppImportSource) (*model.EmbedPackageModel, string, error) {
+func buildSourceMetaFromRemote(existing ChannelAppSourceMeta, resolved ChannelAppResolvedRemoteSource, pkg *model.EmbedPackageModel, prevHash, prevVersion string) ChannelAppSourceMeta {
+	meta := existing
+	if resolved.RegistryID != "" {
+		meta.RegistryID = resolved.RegistryID
+	}
+	if resolved.ListingID != "" {
+		meta.ListingID = resolved.ListingID
+	}
+	meta.InstalledDownloadURL = resolved.DownloadURL
+	meta.InstalledZipSHA256 = resolved.ZipSHA256
+	if pkg != nil {
+		meta.InstalledVersion = pkg.Version
+	}
+	if resolved.Manifest != nil {
+		meta.InstalledReleaseURL = resolved.Manifest.ReleaseURL
+		meta.InstalledPublishedAt = parseReleasePublishedAt(resolved.Manifest.PublishedAt)
+		if meta.InstalledVersion == "" {
+			meta.InstalledVersion = resolved.Manifest.Version
+		}
+	}
+	if prevHash != "" && (pkg == nil || prevHash != pkg.Hash) {
+		meta.PreviousPackageHash = prevHash
+		meta.PreviousVersion = prevVersion
+	}
+	return meta
+}
+
+func channelAppPackageFromSource(ctx context.Context, actorID string, source ChannelAppImportSource, expectedAppID string) (*model.EmbedPackageModel, string, *ChannelAppResolvedRemoteSource, error) {
 	if ref := strings.TrimSpace(source.TemplateRef); ref != "" {
 		origin, key, err := ParseChannelIFormTemplateRef(ref)
 		if err != nil || origin != "platform" {
-			return nil, "", channelAppInvalid("只能从平台应用模板导入")
+			return nil, "", nil, channelAppInvalid("只能从平台应用模板导入")
 		}
 		app := &model.WorldChannelAppModel{TemplateRef: "platform:" + key}
 		pkg, err := resolveWorldAppPackage(app)
 		if err != nil {
-			return nil, "", channelAppInvalid("平台模板不可用或不是应用包模板")
+			return nil, "", nil, channelAppInvalid("平台模板不可用或不是应用包模板")
 		}
-		return pkg, app.TemplateRef, nil
+		return pkg, app.TemplateRef, nil, nil
+	}
+	if strings.TrimSpace(source.RemoteURL) != "" {
+		pkg, resolved, err := DownloadRemoteChannelAppPackage(ctx, actorID, source, expectedAppID)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		return pkg, "", &resolved, nil
 	}
 	if strings.TrimSpace(source.ZipPath) == "" {
-		return nil, "", channelAppInvalid("缺少应用包")
+		return nil, "", nil, channelAppInvalid("缺少应用包或远程链接")
 	}
 	validated, err := ValidateEmbedPackageZip(source.ZipPath)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	defer validated.Cleanup()
 	pkg, err := StoreEmbedPackage(ctx, validated, source.ZipPath, actorID)
-	return pkg, "", err
+	return pkg, "", nil, err
 }
 
 // ImportWorldChannelApp creates a disabled world app. Importing an id that
@@ -542,7 +639,7 @@ func ImportWorldChannelApp(ctx context.Context, actorID, worldID string, source 
 	if !canManageWorldChannelApps(actorID, worldID) {
 		return nil, ErrChannelAppPermission
 	}
-	pkg, templateRef, err := channelAppPackageFromSource(ctx, actorID, source)
+	pkg, templateRef, resolvedRemote, err := channelAppPackageFromSource(ctx, actorID, source, "")
 	if err != nil {
 		return nil, err
 	}
@@ -552,8 +649,18 @@ func ImportWorldChannelApp(ctx context.Context, actorID, worldID string, source 
 		return nil, &ChannelAppConflictError{WorldAppID: existing.ID}
 	}
 	app := &model.WorldChannelAppModel{WorldID: worldID, AppID: pkg.AppID, TemplateRef: templateRef, ApprovedCapabilitiesJSON: "[]", CreatedBy: actorID, UpdatedBy: actorID}
-	if templateRef == "" {
+	if templateRef != "" {
+		app.SourceType = model.ChannelAppSourceTemplate
+	} else {
 		app.PackageHash = pkg.Hash
+		if resolvedRemote != nil {
+			app.SourceType = resolvedRemote.SourceType
+			app.ManifestURL = resolvedRemote.ManifestURL
+			app.SourceMetaJSON = encodeChannelAppSourceMeta(buildSourceMetaFromRemote(ChannelAppSourceMeta{}, *resolvedRemote, pkg, "", ""))
+		} else {
+			app.SourceType = model.ChannelAppSourceUpload
+			app.SourceMetaJSON = encodeChannelAppSourceMeta(ChannelAppSourceMeta{InstalledVersion: pkg.Version})
+		}
 	}
 	if err := model.GetDB().Create(app).Error; err != nil {
 		if existing, _ := model.WorldChannelAppGetByAppID(worldID, pkg.AppID); existing != nil {
@@ -583,21 +690,149 @@ func UpdateWorldChannelAppSource(ctx context.Context, actorID, worldID, worldApp
 	if app == nil {
 		return nil, ErrChannelAppNotFound
 	}
-	pkg, templateRef, err := channelAppPackageFromSource(ctx, actorID, source)
+	// One-click update: when no new source is passed, reuse the tracked manifestUrl.
+	if strings.TrimSpace(source.TemplateRef) == "" && strings.TrimSpace(source.ZipPath) == "" && strings.TrimSpace(source.RemoteURL) == "" {
+		if app.TemplateRef == "" && strings.TrimSpace(app.ManifestURL) != "" {
+			source.RemoteURL = strings.TrimSpace(app.ManifestURL)
+		}
+	}
+	prevHash := ""
+	prevVersion := ""
+	if app.TemplateRef == "" && app.PackageHash != "" {
+		prevHash = app.PackageHash
+		if prevPkg, err := model.EmbedPackageGetByHash(app.PackageHash); err == nil && prevPkg != nil {
+			prevVersion = prevPkg.Version
+		}
+	}
+	pkg, templateRef, resolvedRemote, err := channelAppPackageFromSource(ctx, actorID, source, app.AppID)
 	if err != nil {
 		return nil, err
 	}
 	if pkg.AppID != app.AppID {
 		return nil, channelAppInvalid("新包的 manifest id（%s）与当前应用（%s）不一致", pkg.AppID, app.AppID)
 	}
-	packageHash := ""
-	if templateRef == "" {
-		packageHash = pkg.Hash
+	meta := parseChannelAppSourceMeta(app.SourceMetaJSON)
+	updates := map[string]any{
+		"template_ref": templateRef,
+		"updated_by":   actorID,
 	}
-	if err := model.WorldChannelAppUpdate(worldID, worldAppID, map[string]any{"template_ref": templateRef, "package_hash": packageHash, "updated_by": actorID}); err != nil {
+	if templateRef != "" {
+		updates["package_hash"] = ""
+		updates["source_type"] = model.ChannelAppSourceTemplate
+		updates["manifest_url"] = ""
+		meta.PreviousPackageHash = ""
+		meta.PreviousVersion = ""
+		updates["source_meta_json"] = encodeChannelAppSourceMeta(meta)
+	} else if resolvedRemote != nil {
+		updates["package_hash"] = pkg.Hash
+		updates["source_type"] = resolvedRemote.SourceType
+		if resolvedRemote.ManifestURL != "" {
+			updates["manifest_url"] = resolvedRemote.ManifestURL
+		}
+		nextMeta := buildSourceMetaFromRemote(meta, *resolvedRemote, pkg, prevHash, prevVersion)
+		updates["source_meta_json"] = encodeChannelAppSourceMeta(nextMeta)
+	} else {
+		updates["package_hash"] = pkg.Hash
+		if strings.TrimSpace(app.ManifestURL) == "" {
+			updates["source_type"] = model.ChannelAppSourceUpload
+		}
+		if prevHash != "" && prevHash != pkg.Hash {
+			meta.PreviousPackageHash = prevHash
+			meta.PreviousVersion = prevVersion
+		}
+		meta.InstalledVersion = pkg.Version
+		meta.InstalledZipSHA256 = ""
+		updates["source_meta_json"] = encodeChannelAppSourceMeta(meta)
+	}
+	if err := model.WorldChannelAppUpdate(worldID, worldAppID, updates); err != nil {
 		return nil, err
 	}
 	// Old generation stops; config, secrets, token and storage stay.
+	RefreshChannelAppWorldApp(worldAppID)
+	app, err = model.WorldChannelAppGet(worldID, worldAppID)
+	if err != nil || app == nil {
+		return nil, ErrChannelAppNotFound
+	}
+	return buildWorldChannelAppDTO(app, true), nil
+}
+
+// PreviewWorldChannelAppRemote fetches and validates a remote release manifest
+// (or direct ZIP link) for preview before importing into a world.
+func PreviewWorldChannelAppRemote(ctx context.Context, actorID, worldID, rawURL string, useMirror *bool) (*ChannelAppRemotePreviewDTO, error) {
+	if err := requireActiveWorld(worldID); err != nil {
+		return nil, err
+	}
+	if !canManageWorldChannelApps(actorID, worldID) {
+		return nil, ErrChannelAppPermission
+	}
+	return PreviewRemoteChannelApp(ctx, rawURL, useMirror, func(appID string) (string, string, string, string) {
+		existing, err := model.WorldChannelAppGetByAppID(worldID, appID)
+		if err != nil || existing == nil {
+			return "", "", "", ""
+		}
+		meta := parseChannelAppSourceMeta(existing.SourceMetaJSON)
+		name := existing.AppID
+		version := meta.InstalledVersion
+		if pkg, err := resolveWorldAppPackage(existing); err == nil && pkg != nil {
+			if pkg.Name != "" {
+				name = pkg.Name
+			}
+			if pkg.Version != "" {
+				version = pkg.Version
+			}
+		}
+		return existing.ID, name, version, meta.InstalledZipSHA256
+	})
+}
+
+// RollbackWorldChannelApp restores the immediately preceding package hash
+// recorded before the last update.
+func RollbackWorldChannelApp(actorID, worldID, worldAppID string) (*WorldChannelAppDTO, error) {
+	embedReferenceGate.RLock()
+	defer embedReferenceGate.RUnlock()
+	if err := requireActiveWorld(worldID); err != nil {
+		return nil, err
+	}
+	if !canManageWorldChannelApps(actorID, worldID) {
+		return nil, ErrChannelAppPermission
+	}
+	app, err := model.WorldChannelAppGet(worldID, worldAppID)
+	if err != nil {
+		return nil, err
+	}
+	if app == nil {
+		return nil, ErrChannelAppNotFound
+	}
+	if app.TemplateRef != "" {
+		return nil, channelAppInvalid("跟随平台模板的应用不支持单独回滚")
+	}
+	meta := parseChannelAppSourceMeta(app.SourceMetaJSON)
+	if !canRollbackToPackageHash(meta.PreviousPackageHash, app.PackageHash) {
+		return nil, channelAppInvalid("没有可回滚的历史版本（旧版本可能已被清理）")
+	}
+	targetPkg, err := model.EmbedPackageGetByHash(meta.PreviousPackageHash)
+	if err != nil || targetPkg == nil {
+		return nil, channelAppInvalid("历史版本包已不可用")
+	}
+	if targetPkg.AppID != app.AppID {
+		return nil, channelAppInvalid("历史版本包与应用 ID 不匹配")
+	}
+	currentVersion := meta.InstalledVersion
+	if curPkg, err := model.EmbedPackageGetByHash(app.PackageHash); err == nil && curPkg != nil && curPkg.Version != "" {
+		currentVersion = curPkg.Version
+	}
+	oldHash := app.PackageHash
+	meta.PreviousPackageHash = oldHash
+	meta.PreviousVersion = currentVersion
+	meta.InstalledVersion = targetPkg.Version
+	meta.InstalledZipSHA256 = ""
+	if err := model.WorldChannelAppUpdate(worldID, worldAppID, map[string]any{
+		"package_hash":     targetPkg.Hash,
+		"source_meta_json": encodeChannelAppSourceMeta(meta),
+		"updated_by":       actorID,
+	}); err != nil {
+		return nil, err
+	}
 	RefreshChannelAppWorldApp(worldAppID)
 	app, err = model.WorldChannelAppGet(worldID, worldAppID)
 	if err != nil || app == nil {
@@ -613,6 +848,8 @@ type WorldChannelAppPatch struct {
 	ApprovedCapabilities *[]string          `json:"approvedCapabilities"`
 	Config               map[string]any     `json:"config"`
 	Secrets              map[string]*string `json:"secrets"`
+	ManifestURL          *string            `json:"manifestUrl"`
+	AutoCheck            *bool              `json:"autoCheck"`
 }
 
 func PatchWorldChannelApp(actorID, worldID, worldAppID string, patch WorldChannelAppPatch) (*WorldChannelAppDTO, error) {
@@ -708,6 +945,36 @@ func PatchWorldChannelApp(actorID, worldID, worldAppID string, patch WorldChanne
 		}
 		data, _ := json.Marshal(secrets)
 		updates["secrets_json"] = string(data)
+	}
+	if patch.ManifestURL != nil {
+		if app.TemplateRef != "" {
+			return nil, channelAppInvalid("跟随平台模板的应用不能单独设置更新链接")
+		}
+		trimmed := strings.TrimSpace(*patch.ManifestURL)
+		if trimmed == "" {
+			updates["manifest_url"] = ""
+			if app.SourceType == model.ChannelAppSourceURL {
+				updates["source_type"] = model.ChannelAppSourceUpload
+			}
+		} else {
+			normalized, isZipHint, _, err := normalizeRemoteAppInputURL(trimmed)
+			if err != nil {
+				return nil, err
+			}
+			if isZipHint {
+				return nil, channelAppInvalid("更新链接不能是直接 ZIP，请填写发布清单 sealchat-app.json 链接或 GitHub 仓库链接")
+			}
+			updates["manifest_url"] = normalized
+			if app.SourceType == "" || app.SourceType == model.ChannelAppSourceUpload {
+				updates["source_type"] = model.ChannelAppSourceURL
+			}
+		}
+	}
+	if patch.AutoCheck != nil {
+		meta := parseChannelAppSourceMeta(app.SourceMetaJSON)
+		v := *patch.AutoCheck
+		meta.AutoCheck = &v
+		updates["source_meta_json"] = encodeChannelAppSourceMeta(meta)
 	}
 	if err := model.WorldChannelAppUpdate(worldID, worldAppID, updates); err != nil {
 		return nil, err
@@ -1072,7 +1339,9 @@ func CreateChannelIFormTemplateFromPackage(ctx context.Context, actorID, zipPath
 	}
 	template := &model.ChannelIFormTemplateModel{
 		Name: name, PackageHash: pkg.Hash, AllowPopout: true, Enabled: true,
-		CreatedBy: actorID, UpdatedBy: actorID,
+		SourceType:     model.ChannelAppSourceUpload,
+		SourceMetaJSON: encodeChannelAppSourceMeta(ChannelAppSourceMeta{InstalledVersion: pkg.Version}),
+		CreatedBy:      actorID, UpdatedBy: actorID,
 	}
 	if err := model.GetDB().Create(template).Error; err != nil {
 		return nil, nil, err
@@ -1101,15 +1370,219 @@ func SetChannelIFormTemplatePackage(ctx context.Context, actorID, templateID, zi
 	if err != nil {
 		return nil, err
 	}
+	prevHash := ""
+	prevVersion := ""
 	if template.PackageHash != "" {
-		if previous, _ := model.EmbedPackageGetByHash(template.PackageHash); previous != nil && previous.AppID != pkg.AppID {
-			return nil, channelAppInvalid("模板已绑定应用 %s，不能替换为 %s", previous.AppID, pkg.AppID)
+		if previous, _ := model.EmbedPackageGetByHash(template.PackageHash); previous != nil {
+			if previous.AppID != pkg.AppID {
+				return nil, channelAppInvalid("模板已绑定应用 %s，不能替换为 %s", previous.AppID, pkg.AppID)
+			}
+			prevHash = template.PackageHash
+			prevVersion = previous.Version
 		}
 	}
-	err = model.GetDB().Model(&model.ChannelIFormTemplateModel{}).Where("id = ?", template.ID).
-		Updates(map[string]any{"package_hash": pkg.Hash, "updated_by": actorID, "updated_at": time.Now()}).Error
+	meta := parseChannelAppSourceMeta(template.SourceMetaJSON)
+	if prevHash != "" && prevHash != pkg.Hash {
+		meta.PreviousPackageHash = prevHash
+		meta.PreviousVersion = prevVersion
+	}
+	meta.InstalledVersion = pkg.Version
+	meta.InstalledZipSHA256 = ""
+	updates := map[string]any{
+		"package_hash":     pkg.Hash,
+		"source_meta_json": encodeChannelAppSourceMeta(meta),
+		"updated_by":       actorID,
+		"updated_at":       time.Now(),
+	}
+	if strings.TrimSpace(template.SourceType) == "" && strings.TrimSpace(template.ManifestURL) == "" {
+		updates["source_type"] = model.ChannelAppSourceUpload
+	}
+	err = model.GetDB().Model(&model.ChannelIFormTemplateModel{}).Where("id = ?", template.ID).Updates(updates).Error
 	if err == nil {
 		refreshChannelAppTemplateFollowers(template.ID)
 	}
 	return pkg, err
+}
+
+// PreviewPlatformTemplateRemote previews a remote app release for platform template import.
+func PreviewPlatformTemplateRemote(ctx context.Context, rawURL string, useMirror *bool) (*ChannelAppRemotePreviewDTO, error) {
+	return PreviewRemoteChannelApp(ctx, rawURL, useMirror, func(appID string) (string, string, string, string) {
+		var templates []model.ChannelIFormTemplateModel
+		if err := model.GetDB().Where("package_hash <> '' AND archived = ?", false).Find(&templates).Error; err != nil {
+			return "", "", "", ""
+		}
+		for _, tpl := range templates {
+			pkg, err := model.EmbedPackageGetByHash(tpl.PackageHash)
+			if err != nil || pkg == nil || pkg.AppID != appID {
+				continue
+			}
+			meta := parseChannelAppSourceMeta(tpl.SourceMetaJSON)
+			ver := pkg.Version
+			if ver == "" {
+				ver = meta.InstalledVersion
+			}
+			return tpl.ID, tpl.Name, ver, meta.InstalledZipSHA256
+		}
+		return "", "", "", ""
+	})
+}
+
+// CreateChannelIFormTemplateFromURL creates an enabled platform app template from a remote URL.
+func CreateChannelIFormTemplateFromURL(ctx context.Context, actorID string, source ChannelAppImportSource) (*model.ChannelIFormTemplateModel, *model.EmbedPackageModel, error) {
+	embedReferenceGate.RLock()
+	defer embedReferenceGate.RUnlock()
+	pkg, resolved, err := DownloadRemoteChannelAppPackage(ctx, actorID, source, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	name := strings.TrimSpace(pkg.Name)
+	if name == "" {
+		name = pkg.AppID
+	}
+	description := ""
+	if resolved.Manifest != nil {
+		description = strings.TrimSpace(resolved.Manifest.Summary)
+		if description == "" {
+			description = strings.TrimSpace(resolved.Manifest.Description)
+		}
+		if len([]rune(description)) > 500 {
+			description = string([]rune(description)[:500])
+		}
+	}
+	meta := buildSourceMetaFromRemote(ChannelAppSourceMeta{}, resolved, pkg, "", "")
+	template := &model.ChannelIFormTemplateModel{
+		Name: name, Description: description, PackageHash: pkg.Hash, AllowPopout: true, Enabled: true,
+		SourceType:     resolved.SourceType,
+		ManifestURL:    resolved.ManifestURL,
+		SourceMetaJSON: encodeChannelAppSourceMeta(meta),
+		CreatedBy:      actorID, UpdatedBy: actorID,
+	}
+	if err := model.GetDB().Create(template).Error; err != nil {
+		return nil, nil, err
+	}
+	return template, pkg, nil
+}
+
+// SetChannelIFormTemplatePackageFromURL updates a platform app template from a remote URL
+// (or from its tracked manifestUrl when RemoteURL is empty).
+func SetChannelIFormTemplatePackageFromURL(ctx context.Context, actorID, templateID string, source ChannelAppImportSource) (*model.EmbedPackageModel, error) {
+	embedReferenceGate.RLock()
+	defer embedReferenceGate.RUnlock()
+	var template model.ChannelIFormTemplateModel
+	if err := model.GetDB().Where("id = ?", templateID).Limit(1).Find(&template).Error; err != nil {
+		return nil, err
+	}
+	if template.ID == "" {
+		return nil, ErrChannelIFormTemplateMissing
+	}
+	if strings.TrimSpace(source.RemoteURL) == "" {
+		source.RemoteURL = strings.TrimSpace(template.ManifestURL)
+	}
+	if source.RemoteURL == "" {
+		return nil, channelAppInvalid("模板未绑定远程更新链接，请提供应用链接")
+	}
+	expectedAppID := ""
+	prevHash := ""
+	prevVersion := ""
+	if template.PackageHash != "" {
+		if previous, _ := model.EmbedPackageGetByHash(template.PackageHash); previous != nil {
+			expectedAppID = previous.AppID
+			prevHash = template.PackageHash
+			prevVersion = previous.Version
+		}
+	}
+	pkg, resolved, err := DownloadRemoteChannelAppPackage(ctx, actorID, source, expectedAppID)
+	if err != nil {
+		return nil, err
+	}
+	if expectedAppID != "" && pkg.AppID != expectedAppID {
+		return nil, channelAppInvalid("模板已绑定应用 %s，不能替换为 %s", expectedAppID, pkg.AppID)
+	}
+	meta := parseChannelAppSourceMeta(template.SourceMetaJSON)
+	nextMeta := buildSourceMetaFromRemote(meta, resolved, pkg, prevHash, prevVersion)
+	updates := map[string]any{
+		"package_hash":     pkg.Hash,
+		"source_type":      resolved.SourceType,
+		"source_meta_json": encodeChannelAppSourceMeta(nextMeta),
+		"updated_by":       actorID,
+		"updated_at":       time.Now(),
+	}
+	if resolved.ManifestURL != "" {
+		updates["manifest_url"] = resolved.ManifestURL
+	}
+	if err := model.GetDB().Model(&model.ChannelIFormTemplateModel{}).Where("id = ?", template.ID).Updates(updates).Error; err != nil {
+		return nil, err
+	}
+	refreshChannelAppTemplateFollowers(template.ID)
+	return pkg, nil
+}
+
+// RollbackPlatformTemplatePackage restores a platform app template to its previous package hash.
+func RollbackPlatformTemplatePackage(actorID, templateID string) (*model.EmbedPackageModel, error) {
+	embedReferenceGate.RLock()
+	defer embedReferenceGate.RUnlock()
+	var template model.ChannelIFormTemplateModel
+	if err := model.GetDB().Where("id = ?", templateID).Limit(1).Find(&template).Error; err != nil {
+		return nil, err
+	}
+	if template.ID == "" {
+		return nil, ErrChannelIFormTemplateMissing
+	}
+	meta := parseChannelAppSourceMeta(template.SourceMetaJSON)
+	if !canRollbackToPackageHash(meta.PreviousPackageHash, template.PackageHash) {
+		return nil, channelAppInvalid("没有可回滚的历史版本（旧版本可能已被清理）")
+	}
+	targetPkg, err := model.EmbedPackageGetByHash(meta.PreviousPackageHash)
+	if err != nil || targetPkg == nil {
+		return nil, channelAppInvalid("历史版本包已不可用")
+	}
+	curVersion := meta.InstalledVersion
+	if curPkg, err := model.EmbedPackageGetByHash(template.PackageHash); err == nil && curPkg != nil {
+		if curPkg.AppID != targetPkg.AppID {
+			return nil, channelAppInvalid("历史版本包与当前模板应用 ID 不一致")
+		}
+		if curPkg.Version != "" {
+			curVersion = curPkg.Version
+		}
+	}
+	oldHash := template.PackageHash
+	meta.PreviousPackageHash = oldHash
+	meta.PreviousVersion = curVersion
+	meta.InstalledVersion = targetPkg.Version
+	meta.InstalledZipSHA256 = ""
+	if err := model.GetDB().Model(&model.ChannelIFormTemplateModel{}).Where("id = ?", template.ID).Updates(map[string]any{
+		"package_hash":     targetPkg.Hash,
+		"source_meta_json": encodeChannelAppSourceMeta(meta),
+		"updated_by":       actorID,
+		"updated_at":       time.Now(),
+	}).Error; err != nil {
+		return nil, err
+	}
+	refreshChannelAppTemplateFollowers(template.ID)
+	return targetPkg, nil
+}
+
+// ValidateChannelAppManifestURLForPatch validates and normalizes a manifestUrl
+// when an admin edits a platform app template's remote update URL.
+func ValidateChannelAppManifestURLForPatch(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	normalized, isZipHint, _, err := normalizeRemoteAppInputURL(trimmed)
+	if err != nil {
+		return "", err
+	}
+	if isZipHint {
+		return "", channelAppInvalid("更新链接不能是直接 ZIP，请填写发布清单 sealchat-app.json 链接或 GitHub 仓库链接")
+	}
+	return normalized, nil
+}
+
+// ApplyChannelAppAutoCheckPatch updates the autoCheck preference inside sourceMetaJSON.
+func ApplyChannelAppAutoCheckPatch(rawMeta string, autoCheck bool) string {
+	meta := parseChannelAppSourceMeta(rawMeta)
+	v := autoCheck
+	meta.AutoCheck = &v
+	return encodeChannelAppSourceMeta(meta)
 }

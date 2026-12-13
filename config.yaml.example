@@ -273,3 +273,7 @@ channelApp:
   #   - templateRef: "platform:模板记录ID"
   #     endpoint: "https://apps.example.org/sealchat/events"
   #     keyEnv: "SEALCHAT_EVENTS_SIGNING_KEY"
+  # 远程链接安装（sealchat-app.json）与内置自动更新检查配置：
+  downloadProxy: ""             # 可选：GitHub 镜像代理前缀；留空时复用 updateCheck.downloadProxy（默认 https://sealchat-update.aivu.top/）
+  updateCheckEnabled: true      # 是否启用远程频道应用后台定期更新检查
+  updateCheckIntervalSec: 21600 # 后台定期检查间隔秒数（默认 6 小时）

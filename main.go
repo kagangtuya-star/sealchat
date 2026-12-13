@@ -317,6 +317,7 @@ func main() {
 			CurrentVersion: utils.BuildVersion,
 		})
 	}
+	service.StartChannelAppUpdateCheckWorker(config.ChannelApp)
 
 	// 启动 SQLite 备份 Worker
 	if config.Backup.Enabled {

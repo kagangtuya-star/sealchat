@@ -11,6 +11,90 @@ export interface ChannelAppConfigField {
 /** Server-derived, visible to every world member; see service.channelAppReadiness. */
 export type ChannelAppReadiness = 'unavailable' | 'pending' | 'needs_config' | 'limited' | 'ready';
 
+export interface ChannelAppUpdateInfo {
+  hasUpdate: boolean;
+  currentVersion?: string;
+  latestVersion?: string;
+  latestReleaseUrl?: string;
+  latestDownloadUrl?: string;
+  latestChangelog?: string;
+  latestPublishedAt?: number;
+  prerelease?: boolean;
+  compatible: boolean;
+  compatibilityReason?: string;
+  lastCheckedAt?: number;
+  lastError?: string;
+}
+
+export interface ChannelAppReleaseAuthor {
+  name: string;
+  url?: string;
+  email?: string;
+}
+
+export interface ChannelAppReleaseRuntimeSummary {
+  hasBackend?: boolean;
+  defaultScope?: string;
+  frontendCapabilities?: string[];
+  backendCapabilities?: string[];
+  interop?: {
+    apiVersion?: string;
+    dependencies?: { appId: string; required?: boolean; apiVersion?: string }[];
+  };
+}
+
+export interface ChannelAppReleaseMarketplaceMeta {
+  authors?: ChannelAppReleaseAuthor[];
+  homepage?: string;
+  repository?: string;
+  bugs?: string;
+  license?: string;
+  icon?: string;
+  screenshots?: string[];
+  category?: string;
+  tags?: string[];
+}
+
+export interface ChannelAppRemotePreview {
+  inputUrl: string;
+  resolvedKind: 'manifest' | 'direct-zip';
+  manifestUrl?: string;
+  downloadUrl: string;
+  id?: string;
+  name?: string;
+  version?: string;
+  summary?: string;
+  description?: string;
+  releaseUrl?: string;
+  changelog?: string;
+  publishedAt?: number;
+  prerelease?: boolean;
+  sha256?: string;
+  size?: number;
+  usedMirror: boolean;
+  mirrorAvailable: boolean;
+  compatible: boolean;
+  compatibilityReason?: string;
+  runtime?: ChannelAppReleaseRuntimeSummary;
+  marketplace?: ChannelAppReleaseMarketplaceMeta;
+  existingId?: string;
+  existingName?: string;
+  existingVersion?: string;
+  hasUpdate?: boolean;
+  warnings?: string[];
+}
+
+export interface ChannelAppRemoteSourceInput {
+  remoteUrl?: string;
+  expected?: { id: string; version: string; sha256?: string };
+  manifestUrl?: string;
+  url?: string;
+  useMirror?: boolean;
+  sourceType?: 'url' | 'market';
+  registryId?: string;
+  listingId?: string;
+}
+
 export interface WorldChannelApp {
   id: string;
   worldId: string;
@@ -18,6 +102,13 @@ export interface WorldChannelApp {
   name: string;
   version?: string;
   source: 'upload' | 'template';
+  sourceType?: 'upload' | 'template' | 'url' | 'market' | string;
+  manifestUrl?: string;
+  autoCheck?: boolean;
+  canRollback?: boolean;
+  previousVersion?: string;
+  releaseUrl?: string;
+  update?: ChannelAppUpdateInfo;
   templateRef?: string;
   packageHash?: string;
   publicHash?: string;
@@ -117,6 +208,8 @@ export interface WorldChannelAppPatch {
   approvedCapabilities?: string[];
   config?: Record<string, unknown>;
   secrets?: Record<string, string | null>;
+  manifestUrl?: string;
+  autoCheck?: boolean;
 }
 
 const base = (worldId: string) => `api/v1/worlds/${encodeURIComponent(worldId)}/channel-apps`;
@@ -136,6 +229,14 @@ export const channelAppApi = {
     const resp = await api.post<{ item: WorldChannelApp }>(base(worldId), { templateRef });
     return resp.data.item;
   },
+  async previewRemote(worldId: string, url: string, useMirror = true) {
+    const resp = await api.post<{ preview: ChannelAppRemotePreview }>(`${base(worldId)}/remote/preview`, { url, useMirror });
+    return resp.data.preview;
+  },
+  async importFromUrl(worldId: string, payload: ChannelAppRemoteSourceInput) {
+    const resp = await api.post<{ item: WorldChannelApp }>(base(worldId), payload, { timeout: 180000 });
+    return resp.data.item;
+  },
   async updateSource(worldId: string, worldAppId: string, source: File | string) {
     let body: FormData | { templateRef: string };
     if (typeof source === 'string') {
@@ -145,6 +246,18 @@ export const channelAppApi = {
       body.append('file', source);
     }
     const resp = await api.post<{ item: WorldChannelApp }>(`${base(worldId)}/${worldAppId}/update`, body);
+    return resp.data.item;
+  },
+  async updateFromUrl(worldId: string, worldAppId: string, payload: ChannelAppRemoteSourceInput = {}) {
+    const resp = await api.post<{ item: WorldChannelApp }>(`${base(worldId)}/${worldAppId}/update`, payload, { timeout: 180000 });
+    return resp.data.item;
+  },
+  async checkUpdates(worldId: string, options: { worldAppId?: string; useMirror?: boolean } = {}) {
+    const resp = await api.post<{ items: WorldChannelApp[]; checked: number; failed: number }>(`${base(worldId)}/check-updates`, options, { timeout: 60000 });
+    return resp.data;
+  },
+  async rollback(worldId: string, worldAppId: string) {
+    const resp = await api.post<{ item: WorldChannelApp }>(`${base(worldId)}/${worldAppId}/rollback`);
     return resp.data.item;
   },
   async patch(worldId: string, worldAppId: string, patch: WorldChannelAppPatch) {
@@ -172,6 +285,35 @@ export const channelAppApi = {
   },
   async deleteInstance(worldId: string, worldAppId: string, instanceId: string) {
     await api.delete(`${base(worldId)}/${worldAppId}/instances/${instanceId}`);
+  },
+};
+
+export const platformAppTemplateApi = {
+  async previewRemote(url: string, useMirror = true) {
+    const resp = await api.post<{ preview: ChannelAppRemotePreview }>('api/v1/admin/channel-embed-tools/templates/remote/preview', { url, useMirror });
+    return resp.data.preview;
+  },
+  async createFromUrl(payload: ChannelAppRemoteSourceInput) {
+    const resp = await api.post<{ item: any; appId: string; version?: string }>('api/v1/admin/channel-embed-tools/templates/package', payload, { timeout: 180000 });
+    return resp.data;
+  },
+  async updateFromUrl(templateId: string, payload: ChannelAppRemoteSourceInput = {}) {
+    const resp = await api.post<{ appId: string; version?: string; packageHash: string; publicHash: string }>(
+      `api/v1/admin/channel-embed-tools/templates/${encodeURIComponent(templateId)}/package`,
+      payload,
+      { timeout: 180000 },
+    );
+    return resp.data;
+  },
+  async checkUpdates(options: { templateId?: string; useMirror?: boolean } = {}) {
+    const resp = await api.post<{ checked: number; failed: number }>('api/v1/admin/channel-embed-tools/templates/check-updates', options, { timeout: 60000 });
+    return resp.data;
+  },
+  async rollback(templateId: string) {
+    const resp = await api.post<{ appId: string; version?: string; packageHash: string; publicHash: string }>(
+      `api/v1/admin/channel-embed-tools/templates/${encodeURIComponent(templateId)}/rollback`,
+    );
+    return resp.data;
   },
 };
 

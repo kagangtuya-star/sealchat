@@ -13,6 +13,7 @@
       <template v-if="step === 'browse'">
         <div class="channel-app-add__toolbar">
           <n-input v-model:value="search" size="small" clearable placeholder="搜索应用" class="channel-app-add__search" />
+          <n-button v-if="canManageWorld" size="small" secondary :disabled="busy" @click="step = 'remote'">从链接安装</n-button>
           <n-button v-if="canManageWorld" size="small" :loading="busy" @click="pickZip">上传应用包 ZIP</n-button>
           <input ref="zipInput" type="file" accept=".zip,application/zip" hidden @change="onZipChosen" />
         </div>
@@ -30,9 +31,12 @@
                   <strong>{{ app.name || app.appId }}</strong>
                   <span v-if="app.version" class="channel-app-add__muted">v{{ app.version }}</span>
                   <n-tag size="small" :type="readiness(app).type" :bordered="false">{{ readiness(app).label }}</n-tag>
+                  <n-tag v-if="app.update?.hasUpdate && app.update?.latestVersion" size="small" type="warning" :bordered="false">
+                    可更新 v{{ app.update.latestVersion.replace(/^v/i, '') }}
+                  </n-tag>
                 </div>
                 <div class="channel-app-add__muted">
-                  {{ app.source === 'template' ? '平台应用' : '世界上传' }}
+                  {{ app.source === 'template' ? '平台应用' : app.sourceType === 'url' ? '远程链接' : app.sourceType === 'market' ? '应用市场' : '世界上传' }}
                   <template v-if="installedHere(app)"> · 本频道已添加 {{ installedHere(app) }} 个</template>
                   <template v-else-if="app.instanceCount"> · 世界中已添加 {{ app.instanceCount }} 个</template>
                 </div>
@@ -47,7 +51,7 @@
             <n-empty v-if="!filteredWorldApps.length && !loading" size="small" :description="search ? '没有匹配的应用' : '本世界还没有应用'">
               <template v-if="!search" #extra>
                 <span class="channel-app-add__muted">
-                  {{ canManageWorld ? '可在「平台与内置」中选择，或上传应用包 ZIP。' : '可在「平台与内置」中选择，或请世界管理员添加应用。' }}
+                  {{ canManageWorld ? '可在「平台与内置」中选择，或从链接安装 / 上传应用包 ZIP。' : '可在「平台与内置」中选择，或请世界管理员添加应用。' }}
                 </span>
               </template>
             </n-empty>
@@ -110,6 +114,16 @@
             </div>
           </div>
         </n-spin>
+      </template>
+
+      <template v-else-if="step === 'remote'">
+        <ChannelAppRemoteInstall
+          mode="world"
+          :world-id="worldId"
+          cancel-text="返回"
+          @cancel="step = 'browse'"
+          @installed-world="onRemoteInstalled"
+        />
       </template>
 
       <template v-else-if="step === 'consent' && current">
@@ -180,6 +194,7 @@ import { api } from '@/stores/_config';
 import { useIFormStore } from '@/stores/iform';
 import type { ChannelIForm, ChannelIFormTemplateCatalogItem } from '@/types/iform';
 import ChannelAppConsent from './ChannelAppConsent.vue';
+import ChannelAppRemoteInstall from './ChannelAppRemoteInstall.vue';
 import {
   CHANNEL_APP_SCOPE_HINT,
   channelAppApi,
@@ -217,7 +232,7 @@ const iform = useIFormStore();
 const message = useMessage();
 const dialog = useDialog();
 
-type Step = 'browse' | 'consent' | 'target';
+type Step = 'browse' | 'remote' | 'consent' | 'target';
 const step = ref<Step>('browse');
 const tab = ref<'world' | 'catalog' | 'web'>('world');
 const search = ref('');
@@ -240,6 +255,7 @@ const isCurrentContext = (context: AddContext) => props.show && context.epoch ==
   && context.worldId === props.worldId && context.channelId === props.channelId;
 
 const title = computed(() => {
+  if (step.value === 'remote') return '从链接安装应用';
   if (step.value === 'consent') return '审核权限并启用';
   if (step.value === 'target') return '添加应用';
   return '添加应用';
@@ -405,6 +421,21 @@ const importTemplate = (item: ChannelIFormTemplateCatalogItem) => run(async (con
   replaceApp(app);
   startConsent(app, true);
 }, '导入失败');
+
+const onRemoteInstalled = ({ app, updated }: { app: WorldChannelApp; updated: boolean }) => {
+  replaceApp(app);
+  if (!updated) {
+    startConsent(app, true);
+    return;
+  }
+  if (app.readiness === 'pending') {
+    startConsent(app, false);
+    return;
+  }
+  step.value = 'browse';
+  tab.value = 'world';
+  message.success(app.readiness === 'limited' ? '应用已更新；新请求的权限需在世界应用库中审核' : '应用已更新');
+};
 
 const pickZip = () => {
   if (!zipInput.value) return;

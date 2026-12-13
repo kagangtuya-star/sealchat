@@ -17,7 +17,8 @@ import (
 func NormalizeChannelAppConfig(cfg ChannelAppConfig) ChannelAppConfig {
 	d := channelapp.DefaultLimits()
 	defaults := ChannelAppConfig{
-		MaxActiveRuntimes: 128, MaxRuntimesPerWorld: 32,
+		UpdateCheckIntervalSec: 6 * 60 * 60,
+		MaxActiveRuntimes:      128, MaxRuntimesPerWorld: 32,
 		MaxSourceBytes: d.MaxSourceBytes, SliceBudgetMs: int(d.SliceBudget / time.Millisecond),
 		InitBudgetMs: int(d.InitBudget / time.Millisecond), CallTimeoutMs: int(d.CallTimeout / time.Millisecond),
 		QueueSize: d.QueueSize, MaxPending: d.MaxPending, MaxHostIO: d.MaxHostIO,

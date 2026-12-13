@@ -24,6 +24,9 @@ type WorldChannelAppModel struct {
 	AppID                    string `json:"appId" gorm:"size:100;not null;uniqueIndex:idx_world_channel_app,priority:2"`
 	TemplateRef              string `json:"templateRef,omitempty" gorm:"size:160;index"`
 	PackageHash              string `json:"packageHash,omitempty" gorm:"size:64;index"`
+	SourceType               string `json:"sourceType,omitempty" gorm:"size:32;default:''"`
+	ManifestURL              string `json:"manifestUrl,omitempty" gorm:"size:1024;index"`
+	SourceMetaJSON           string `json:"-" gorm:"type:text"`
 	ConfigJSON               string `json:"-" gorm:"type:text"`
 	SecretsJSON              string `json:"-" gorm:"type:text"`
 	ApprovedCapabilitiesJSON string `json:"-" gorm:"type:text"`

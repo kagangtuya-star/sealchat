@@ -307,6 +307,11 @@ type ProxyConfig struct {
 type ChannelAppConfig struct {
 	PlatformBackends []ChannelAppPlatformBackend `json:"-" yaml:"platformBackends"`
 
+	// DownloadProxy 可选覆盖远程应用下载的 GitHub 镜像加速地址；留空时复用 updateCheck.downloadProxy。
+	DownloadProxy          string `json:"-" yaml:"downloadProxy"`
+	UpdateCheckEnabled     *bool  `json:"-" yaml:"updateCheckEnabled"`
+	UpdateCheckIntervalSec int    `json:"-" yaml:"updateCheckIntervalSec"`
+
 	MaxActiveRuntimes   int      `json:"-" yaml:"maxActiveRuntimes"`
 	MaxRuntimesPerWorld int      `json:"-" yaml:"maxRuntimesPerWorld"`
 	NetworkAllow        []string `json:"-" yaml:"networkAllow"`

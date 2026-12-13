@@ -8,8 +8,10 @@
         </p>
       </div>
       <n-space size="small">
+        <n-button size="small" type="primary" secondary :disabled="busy" @click="remoteModal = true">从链接安装</n-button>
         <n-button size="small" :loading="busy" @click="pickZip()">导入应用包</n-button>
         <n-button size="small" secondary :disabled="!templates.length" @click="templateModal = true">从平台模板导入</n-button>
+        <n-button size="small" secondary :loading="checkingUpdates" :disabled="busy || !hasRemoteApps" @click="checkAllUpdates()">检查更新</n-button>
       </n-space>
     </header>
     <input ref="fileInput" type="file" accept=".zip,application/zip" class="world-channel-apps__file" @change="onFileChosen" />
@@ -22,16 +24,75 @@
             <span class="world-channel-apps__name">{{ app.name || app.appId }}</span>
             <n-tag size="small" :bordered="false" class="world-channel-apps__tag">{{ app.version || '未标版本' }}</n-tag>
             <n-tag size="small" :type="readinessMeta(app).type" :bordered="false" class="world-channel-apps__tag">{{ readinessMeta(app).label }}</n-tag>
+            <n-tag v-if="app.update?.hasUpdate && app.update?.latestVersion" size="small" type="warning" :bordered="false" class="world-channel-apps__tag">
+              可更新 v{{ app.update.latestVersion.replace(/^v/i, '') }}
+            </n-tag>
           </template>
           <div class="world-channel-apps__body">
             <p v-if="readinessMeta(app).hint" class="world-channel-apps__warn">{{ readinessMeta(app).hint }}</p>
             <p class="world-channel-apps__meta">
-              id：{{ app.appId }} · 来源：{{ app.source === 'template' ? `平台模板 ${app.templateRef}` : '上传包' }} · 实例：{{ app.instanceCount }} ·
+              id：{{ app.appId }} · 来源：{{ sourceLabel(app) }} · 实例：{{ app.instanceCount }} ·
               资源：{{ app.cdnReady ? 'CDN 直读' : 'SealChat 网关' }}<template v-if="!app.cdnReady && app.cdnReason">（{{ app.cdnReason }}）</template>
             </p>
             <p v-if="app.hasBackend" class="world-channel-apps__meta">
               后台：{{ app.backendStatus === 'config-required' ? '缺少必填配置，填写后才会运行' : '服务端运行（批准的能力生效；无用户的后台任务不能代发消息）' }}
             </p>
+
+            <div v-if="app.source !== 'template' && app.update?.hasUpdate" class="world-channel-apps__update-box">
+              <div class="world-channel-apps__update-head">
+                <div>
+                  <strong>发现新版本 v{{ (app.update.latestVersion || '').replace(/^v/i, '') }}</strong>
+                  <span v-if="app.update.prerelease" class="world-channel-apps__meta">（预发布）</span>
+                  <a
+                    v-if="app.update.latestReleaseUrl"
+                    :href="app.update.latestReleaseUrl"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="world-channel-apps__link"
+                  >
+                    查看 Release ↗
+                  </a>
+                </div>
+                <n-button
+                  v-if="app.canManage"
+                  size="tiny"
+                  type="primary"
+                  :loading="busy"
+                  :disabled="!app.update.compatible"
+                  @click="applyRemoteUpdate(app)"
+                >
+                  一键更新到 v{{ (app.update.latestVersion || '').replace(/^v/i, '') }}
+                </n-button>
+              </div>
+              <p v-if="!app.update.compatible" class="world-channel-apps__warn">
+                暂不兼容当前 SealChat 版本：{{ app.update.compatibilityReason }}
+              </p>
+              <pre v-if="app.update.latestChangelog" class="world-channel-apps__changelog">{{ app.update.latestChangelog }}</pre>
+            </div>
+
+            <div v-if="app.source !== 'template' && app.canManage" class="world-channel-apps__section">
+              <div class="world-channel-apps__label">远程更新来源</div>
+              <div class="world-channel-apps__remote-row">
+                <n-input
+                  v-model:value="manifestDraft[app.id]"
+                  size="small"
+                  clearable
+                  placeholder="绑定 sealchat-app.json 或 GitHub 仓库链接以支持一键更新"
+                />
+                <n-button size="tiny" :loading="busy" @click="saveManifestUrl(app)">保存链接</n-button>
+                <n-button v-if="app.manifestUrl" size="tiny" secondary :loading="checkingUpdates" @click="checkOneUpdate(app)">检查更新</n-button>
+              </div>
+              <div v-if="app.manifestUrl" class="world-channel-apps__remote-meta">
+                <n-switch size="small" :value="!!app.autoCheck" :disabled="busy" @update:value="(v: boolean) => patchApp(app, { autoCheck: v })" />
+                <span class="world-channel-apps__meta">自动检查更新</span>
+                <span v-if="app.update?.lastCheckedAt" class="world-channel-apps__meta">
+                  · 上次检查：{{ formatTime(app.update.lastCheckedAt) }}
+                </span>
+                <span v-if="app.update?.lastError" class="world-channel-apps__warn">
+                  · 上次检查失败：{{ app.update.lastError }}
+                </span>
+              </div>
+            </div>
 
             <n-form-item label="启用" label-placement="left" :show-feedback="false">
               <n-switch :value="app.enabled" :disabled="!app.canManage || !app.available" @update:value="(value: boolean) => setEnabled(app, value)" />
@@ -146,7 +207,15 @@
             </div>
 
             <n-space size="small">
-              <n-button size="small" secondary @click="pickZip(app)">更新应用包</n-button>
+              <n-button size="small" secondary @click="pickZip(app)">上传 ZIP 更新</n-button>
+              <n-popconfirm v-if="app.canRollback && app.canManage" @positive-click="rollbackApp(app)">
+                <template #trigger>
+                  <n-button size="small" secondary type="warning">
+                    回滚{{ app.previousVersion ? `到 v${app.previousVersion.replace(/^v/i, '')}` : '上一版本' }}
+                  </n-button>
+                </template>
+                将应用代码切回更新前的版本；实例、配置和数据均保留。
+              </n-popconfirm>
               <n-button size="small" secondary title="只含代码，不含配置、密钥与数据" @click="exportApp(app)">导出代码包</n-button>
               <n-popconfirm :positive-button-props="{ type: 'error' }" positive-text="卸载" @positive-click="removeApp(app)">
                 <template #trigger><n-button size="small" type="error" secondary>卸载</n-button></template>
@@ -172,6 +241,17 @@
       </div>
     </n-modal>
 
+    <n-modal v-model:show="remoteModal" preset="card" title="从链接安装应用" style="width: min(600px, 96vw)" :mask-closable="!busy">
+      <ChannelAppRemoteInstall
+        v-if="remoteModal"
+        mode="world"
+        :world-id="worldId"
+        cancel-text="取消"
+        @cancel="remoteModal = false"
+        @installed-world="onRemoteInstalled"
+      />
+    </n-modal>
+
     <n-modal v-model:show="templateModal" preset="card" title="从平台模板导入" style="max-width: 480px">
       <n-space vertical>
         <div v-for="item in templates" :key="item.ref" class="world-channel-apps__instance">
@@ -184,13 +264,15 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
+import dayjs from 'dayjs';
 import { useDialog, useMessage } from 'naive-ui';
 import { api } from '@/stores/_config';
 import { useChatStore } from '@/stores/chat';
 import type { ChannelIFormTemplateCatalogItem } from '@/types/iform';
 import { copyTextWithFallback } from '@/utils/clipboard';
 import ChannelAppConsent from './ChannelAppConsent.vue';
+import ChannelAppRemoteInstall from './ChannelAppRemoteInstall.vue';
 import {
   CHANNEL_APP_INTEROP_DEPENDENCY_STATUS,
   CHANNEL_APP_SCOPE_HINT,
@@ -223,11 +305,23 @@ const secretDraft = reactive<Record<string, string>>({});
 const issuedToken = reactive<Record<string, string>>({});
 const templates = ref<ChannelIFormTemplateCatalogItem[]>([]);
 const templateModal = ref(false);
+const remoteModal = ref(false);
+const checkingUpdates = ref(false);
+const manifestDraft = reactive<Record<string, string>>({});
 const loading = ref(false);
 const busy = ref(false);
 const fileInput = ref<HTMLInputElement | null>(null);
 let updateTarget: WorldChannelApp | null = null;
 let loadGeneration = 0;
+
+const hasRemoteApps = computed(() => apps.value.some((app) => app.source !== 'template' && !!app.manifestUrl));
+const sourceLabel = (app: WorldChannelApp) => {
+  if (app.source === 'template') return `平台模板 ${app.templateRef}`;
+  if (app.sourceType === 'market') return '应用市场';
+  if (app.sourceType === 'url' || app.manifestUrl) return '远程链接';
+  return '上传包';
+};
+const formatTime = (ms: number) => dayjs(ms).format('MM-DD HH:mm');
 
 const capabilityLabel = channelAppCapabilityLabel;
 const dependencyMeta = (status: ChannelAppInteropDependencyStatus) => CHANNEL_APP_INTEROP_DEPENDENCY_STATUS[status] || CHANNEL_APP_INTEROP_DEPENDENCY_STATUS.not_ready;
@@ -257,6 +351,7 @@ const replaceApp = (item: WorldChannelApp) => {
   const index = apps.value.findIndex((app) => app.id === item.id);
   if (index >= 0) apps.value.splice(index, 1, item);
   else apps.value.unshift(item);
+  manifestDraft[item.id] = item.manifestUrl || '';
 };
 
 const load = async () => {
@@ -270,6 +365,7 @@ const load = async () => {
     const items = await channelAppApi.list(worldId);
     if (generation !== loadGeneration) return;
     apps.value = items;
+    items.forEach((item) => { manifestDraft[item.id] = item.manifestUrl || ''; });
     await Promise.all(apps.value.map((app) => loadInstances(app)));
   } catch (error) {
     message.error(channelAppErrorMessage(error, '加载频道应用失败'));
@@ -443,8 +539,84 @@ const removeApp = (app: WorldChannelApp) => run(async () => {
   await channelAppApi.remove(props.worldId, app.id);
   apps.value = apps.value.filter((item) => item.id !== app.id);
   delete issuedToken[app.id];
+  delete manifestDraft[app.id];
   message.success('已卸载');
 }, '卸载失败');
+
+const onRemoteInstalled = ({ app, updated }: { app: WorldChannelApp; updated: boolean }) => {
+  remoteModal.value = false;
+  replaceApp(app);
+  void loadInstances(app);
+  if (!updated) {
+    openConsent(app, true);
+    return;
+  }
+  if (app.readiness === 'pending' || app.readiness === 'limited') {
+    openConsent(app, false);
+    message.info('应用已更新，请审核新增或未批准的权限');
+    return;
+  }
+  message.success('应用已更新');
+};
+
+const saveManifestUrl = (app: WorldChannelApp) => run(async () => {
+  const next = (manifestDraft[app.id] || '').trim();
+  const updated = await channelAppApi.patch(props.worldId, app.id, { manifestUrl: next });
+  replaceApp(updated);
+  message.success(next ? '更新链接已保存' : '已解除远程更新链接');
+}, '保存更新链接失败');
+
+const checkAllUpdates = async () => {
+  if (checkingUpdates.value) return;
+  checkingUpdates.value = true;
+  try {
+    const res = await channelAppApi.checkUpdates(props.worldId);
+    apps.value = res.items || apps.value;
+    apps.value.forEach((item) => { manifestDraft[item.id] = item.manifestUrl || ''; });
+    const count = apps.value.filter((a) => a.update?.hasUpdate).length;
+    if (res.failed > 0) message.warning(`检查完成（${res.checked} 个，${res.failed} 个失败），发现 ${count} 个可更新应用`);
+    else message.success(count > 0 ? `发现 ${count} 个可更新应用` : '所有远程应用均已是最新版本');
+  } catch (error) {
+    message.error(channelAppErrorMessage(error, '检查更新失败'));
+  } finally {
+    checkingUpdates.value = false;
+  }
+};
+
+const checkOneUpdate = async (app: WorldChannelApp) => {
+  if (checkingUpdates.value) return;
+  checkingUpdates.value = true;
+  try {
+    const res = await channelAppApi.checkUpdates(props.worldId, { worldAppId: app.id });
+    apps.value = res.items || apps.value;
+    apps.value.forEach((item) => { manifestDraft[item.id] = item.manifestUrl || ''; });
+    const latest = apps.value.find((item) => item.id === app.id);
+    if (res.failed > 0) message.warning(latest?.update?.lastError || '检查更新失败');
+    else if (latest?.update?.hasUpdate) message.success(`发现新版本 v${(latest.update.latestVersion || '').replace(/^v/i, '')}`);
+    else message.success('当前已是最新版本');
+  } catch (error) {
+    message.error(channelAppErrorMessage(error, '检查更新失败'));
+  } finally {
+    checkingUpdates.value = false;
+  }
+};
+
+const applyRemoteUpdate = (app: WorldChannelApp) => run(async () => {
+  const updated = await channelAppApi.updateFromUrl(props.worldId, app.id, { useMirror: true });
+  replaceApp(updated);
+  if (updated.readiness === 'limited' || updated.readiness === 'pending') {
+    openConsent(updated, false);
+    message.info(`已更新到 v${updated.version || ''}，请审核新增权限`);
+  } else {
+    message.success(`已更新到 v${updated.version || ''}`);
+  }
+}, '一键更新失败');
+
+const rollbackApp = (app: WorldChannelApp) => run(async () => {
+  const rolled = await channelAppApi.rollback(props.worldId, app.id);
+  replaceApp(rolled);
+  message.success(`已回滚到 v${rolled.version || ''}`);
+}, '回滚失败');
 
 onMounted(load);
 watch(() => props.worldId, load);
@@ -539,5 +711,55 @@ watch(() => props.worldId, load);
 .world-channel-apps__config :deep(.n-input) {
   flex: 1 1 180px;
   max-width: 320px;
+}
+.world-channel-apps__update-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--sc-border-warning, rgba(217, 119, 6, 0.4));
+  background: rgba(217, 119, 6, 0.08);
+}
+.world-channel-apps__update-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.world-channel-apps__link {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--primary-color, #18a058);
+  text-decoration: none;
+}
+.world-channel-apps__changelog {
+  margin: 0;
+  padding: 6px 8px;
+  max-height: 140px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  border-radius: 6px;
+  background: var(--sc-bg-elevated, rgba(128, 128, 128, 0.08));
+}
+.world-channel-apps__remote-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.world-channel-apps__remote-row :deep(.n-input) {
+  flex: 1 1 260px;
+  max-width: 520px;
+}
+.world-channel-apps__remote-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 </style>

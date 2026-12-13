@@ -96,6 +96,9 @@ type ChannelIFormTemplateModel struct {
 	UpdatedBy        string                   `json:"updatedBy"`
 	// PackageHash marks a channel app template; URL/EmbedCode templates keep it empty.
 	PackageHash        string `json:"packageHash,omitempty" gorm:"size:64;index"`
+	SourceType         string `json:"sourceType,omitempty" gorm:"size:32;default:''"`
+	ManifestURL        string `json:"manifestUrl,omitempty" gorm:"size:1024;index"`
+	SourceMetaJSON     string `json:"-" gorm:"type:text"`
 	ReverseBackendHash string `json:"-" gorm:"size:64"`
 }
 

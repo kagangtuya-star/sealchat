@@ -19,10 +19,13 @@ func bindChannelAppRoutes(v1Auth fiber.Router) {
 	apps := v1Auth.Group("/worlds/:worldId/channel-apps")
 	apps.Get("/", WorldChannelAppList)
 	apps.Post("/", WorldChannelAppImport)
+	apps.Post("/remote/preview", WorldChannelAppRemotePreview)
+	apps.Post("/check-updates", WorldChannelAppCheckUpdates)
 	apps.Get("/:worldAppId", WorldChannelAppGet)
 	apps.Patch("/:worldAppId", WorldChannelAppPatch)
 	apps.Delete("/:worldAppId", WorldChannelAppDelete)
 	apps.Post("/:worldAppId/update", WorldChannelAppUpdateSource)
+	apps.Post("/:worldAppId/rollback", WorldChannelAppRollback)
 	apps.Get("/:worldAppId/export", WorldChannelAppExport)
 	apps.Post("/:worldAppId/token/reset", WorldChannelAppTokenReset)
 	apps.Get("/:worldAppId/instances", WorldChannelAppInstanceList)
@@ -92,7 +95,7 @@ func saveChannelAppUpload(c *fiber.Ctx) (string, error) {
 	return target.Name(), nil
 }
 
-// channelAppImportSource accepts a multipart ZIP or JSON {"templateRef"}.
+// channelAppImportSource accepts a multipart ZIP or JSON {"templateRef"} / {"remoteUrl"|"manifestUrl"|"url", "useMirror"}.
 func channelAppImportSource(c *fiber.Ctx) (service.ChannelAppImportSource, func(), error) {
 	cleanup := func() {}
 	if strings.HasPrefix(strings.ToLower(c.Get(fiber.HeaderContentType)), fiber.MIMEMultipartForm) {
@@ -102,13 +105,39 @@ func channelAppImportSource(c *fiber.Ctx) (service.ChannelAppImportSource, func(
 		}
 		return service.ChannelAppImportSource{ZipPath: path}, func() { _ = os.Remove(path) }, nil
 	}
+	if len(strings.TrimSpace(string(c.Body()))) == 0 {
+		return service.ChannelAppImportSource{}, cleanup, nil
+	}
 	var payload struct {
-		TemplateRef string `json:"templateRef"`
+		TemplateRef string                             `json:"templateRef"`
+		Expected    *service.ChannelAppExpectedRelease `json:"expected"`
+		RemoteURL   string                             `json:"remoteUrl"`
+		ManifestURL string                             `json:"manifestUrl"`
+		URL         string                             `json:"url"`
+		UseMirror   *bool                              `json:"useMirror"`
+		SourceType  string                             `json:"sourceType"`
+		RegistryID  string                             `json:"registryId"`
+		ListingID   string                             `json:"listingId"`
 	}
 	if err := c.BodyParser(&payload); err != nil {
 		return service.ChannelAppImportSource{}, cleanup, &service.ChannelAppInvalidError{Message: "请求体解析失败"}
 	}
-	return service.ChannelAppImportSource{TemplateRef: payload.TemplateRef}, cleanup, nil
+	remoteURL := strings.TrimSpace(payload.RemoteURL)
+	if remoteURL == "" {
+		remoteURL = strings.TrimSpace(payload.ManifestURL)
+	}
+	if remoteURL == "" {
+		remoteURL = strings.TrimSpace(payload.URL)
+	}
+	return service.ChannelAppImportSource{
+		TemplateRef: payload.TemplateRef,
+		Expected:    payload.Expected,
+		RemoteURL:   remoteURL,
+		UseMirror:   payload.UseMirror,
+		SourceType:  payload.SourceType,
+		RegistryID:  payload.RegistryID,
+		ListingID:   payload.ListingID,
+	}, cleanup, nil
 }
 
 func broadcastChannelAppChannels(c *fiber.Ctx, channelIDs []string) {
@@ -189,6 +218,57 @@ func WorldChannelAppUpdateSource(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"item": item})
 }
 
+func WorldChannelAppRemotePreview(c *fiber.Ctx) error {
+	var payload struct {
+		URL         string `json:"url"`
+		RemoteURL   string `json:"remoteUrl"`
+		ManifestURL string `json:"manifestUrl"`
+		UseMirror   *bool  `json:"useMirror"`
+	}
+	if err := c.BodyParser(&payload); err != nil {
+		return wrapErrorStatus(c, fiber.StatusBadRequest, err, "请求体解析失败")
+	}
+	rawURL := strings.TrimSpace(payload.URL)
+	if rawURL == "" {
+		rawURL = strings.TrimSpace(payload.RemoteURL)
+	}
+	if rawURL == "" {
+		rawURL = strings.TrimSpace(payload.ManifestURL)
+	}
+	preview, err := service.PreviewWorldChannelAppRemote(c.UserContext(), getCurUser(c).ID, c.Params("worldId"), rawURL, payload.UseMirror)
+	if err != nil {
+		return channelAppErrorResponse(c, err)
+	}
+	return c.JSON(fiber.Map{"preview": preview})
+}
+
+func WorldChannelAppCheckUpdates(c *fiber.Ctx) error {
+	var payload struct {
+		WorldAppID string `json:"worldAppId"`
+		UseMirror  *bool  `json:"useMirror"`
+	}
+	if len(strings.TrimSpace(string(c.Body()))) > 0 {
+		if err := c.BodyParser(&payload); err != nil {
+			return wrapErrorStatus(c, fiber.StatusBadRequest, err, "请求体解析失败")
+		}
+	}
+	items, checked, failed, err := service.CheckWorldChannelAppUpdates(c.UserContext(), getCurUser(c).ID, c.Params("worldId"), payload.WorldAppID, payload.UseMirror)
+	if err != nil {
+		return channelAppErrorResponse(c, err)
+	}
+	return c.JSON(fiber.Map{"items": items, "checked": checked, "failed": failed})
+}
+
+func WorldChannelAppRollback(c *fiber.Ctx) error {
+	worldID, worldAppID := c.Params("worldId"), c.Params("worldAppId")
+	item, err := service.RollbackWorldChannelApp(getCurUser(c).ID, worldID, worldAppID)
+	if err != nil {
+		return channelAppErrorResponse(c, err)
+	}
+	broadcastWorldChannelAppChange(c, worldID, worldAppID)
+	return c.JSON(fiber.Map{"item": item})
+}
+
 func WorldChannelAppDelete(c *fiber.Ctx) error {
 	affected, err := service.DeleteWorldChannelApp(getCurUser(c).ID, c.Params("worldId"), c.Params("worldAppId"))
 	if err != nil {
@@ -261,10 +341,25 @@ func WorldChannelAppInstanceDelete(c *fiber.Ctx) error {
 }
 
 // AdminChannelIFormTemplatePackage attaches a validated app package to a
-// platform template; worlds following the template switch code with it.
+// platform template (via multipart ZIP or JSON remote URL); worlds following the
+// template switch code with it.
 func AdminChannelIFormTemplatePackage(c *fiber.Ctx) error {
 	if err := requirePlatformAdmin(c); err != nil {
 		return err
+	}
+	if !strings.HasPrefix(strings.ToLower(c.Get(fiber.HeaderContentType)), fiber.MIMEMultipartForm) {
+		source, _, err := channelAppImportSource(c)
+		if err != nil {
+			return channelAppErrorResponse(c, err)
+		}
+		pkg, err := service.SetChannelIFormTemplatePackageFromURL(c.UserContext(), getCurUser(c).ID, c.Params("templateId"), source)
+		if err != nil {
+			if errors.Is(err, service.ErrChannelIFormTemplateMissing) {
+				return wrapErrorStatus(c, fiber.StatusNotFound, nil, "模板不存在")
+			}
+			return channelAppErrorResponse(c, err)
+		}
+		return c.JSON(fiber.Map{"appId": pkg.AppID, "version": pkg.Version, "packageHash": pkg.Hash, "publicHash": pkg.PublicHash})
 	}
 	path, err := saveChannelAppUpload(c)
 	if err != nil {
@@ -282,10 +377,21 @@ func AdminChannelIFormTemplatePackage(c *fiber.Ctx) error {
 }
 
 // AdminChannelIFormTemplateCreateFromPackage creates a platform app template
-// directly from an uploaded ZIP, without a placeholder URL/HTML.
+// directly from an uploaded ZIP or a remote URL, without a placeholder URL/HTML.
 func AdminChannelIFormTemplateCreateFromPackage(c *fiber.Ctx) error {
 	if err := requirePlatformAdmin(c); err != nil {
 		return err
+	}
+	if !strings.HasPrefix(strings.ToLower(c.Get(fiber.HeaderContentType)), fiber.MIMEMultipartForm) {
+		source, _, err := channelAppImportSource(c)
+		if err != nil {
+			return channelAppErrorResponse(c, err)
+		}
+		template, pkg, err := service.CreateChannelIFormTemplateFromURL(c.UserContext(), getCurUser(c).ID, source)
+		if err != nil {
+			return channelAppErrorResponse(c, err)
+		}
+		return c.Status(fiber.StatusCreated).JSON(fiber.Map{"item": template, "appId": pkg.AppID, "version": pkg.Version})
 	}
 	path, err := saveChannelAppUpload(c)
 	if err != nil {
@@ -297,6 +403,67 @@ func AdminChannelIFormTemplateCreateFromPackage(c *fiber.Ctx) error {
 		return channelAppErrorResponse(c, err)
 	}
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"item": template, "appId": pkg.AppID, "version": pkg.Version})
+}
+
+func AdminChannelIFormTemplateRemotePreview(c *fiber.Ctx) error {
+	if err := requirePlatformAdmin(c); err != nil {
+		return err
+	}
+	var payload struct {
+		URL         string `json:"url"`
+		RemoteURL   string `json:"remoteUrl"`
+		ManifestURL string `json:"manifestUrl"`
+		UseMirror   *bool  `json:"useMirror"`
+	}
+	if err := c.BodyParser(&payload); err != nil {
+		return wrapErrorStatus(c, fiber.StatusBadRequest, err, "请求体解析失败")
+	}
+	rawURL := strings.TrimSpace(payload.URL)
+	if rawURL == "" {
+		rawURL = strings.TrimSpace(payload.RemoteURL)
+	}
+	if rawURL == "" {
+		rawURL = strings.TrimSpace(payload.ManifestURL)
+	}
+	preview, err := service.PreviewPlatformTemplateRemote(c.UserContext(), rawURL, payload.UseMirror)
+	if err != nil {
+		return channelAppErrorResponse(c, err)
+	}
+	return c.JSON(fiber.Map{"preview": preview})
+}
+
+func AdminChannelIFormTemplateCheckUpdates(c *fiber.Ctx) error {
+	if err := requirePlatformAdmin(c); err != nil {
+		return err
+	}
+	var payload struct {
+		TemplateID string `json:"templateId"`
+		UseMirror  *bool  `json:"useMirror"`
+	}
+	if len(strings.TrimSpace(string(c.Body()))) > 0 {
+		if err := c.BodyParser(&payload); err != nil {
+			return wrapErrorStatus(c, fiber.StatusBadRequest, err, "请求体解析失败")
+		}
+	}
+	checked, failed, err := service.CheckPlatformTemplateAppUpdates(c.UserContext(), payload.TemplateID, payload.UseMirror)
+	if err != nil {
+		return channelAppErrorResponse(c, err)
+	}
+	return c.JSON(fiber.Map{"checked": checked, "failed": failed})
+}
+
+func AdminChannelIFormTemplateRollback(c *fiber.Ctx) error {
+	if err := requirePlatformAdmin(c); err != nil {
+		return err
+	}
+	pkg, err := service.RollbackPlatformTemplatePackage(getCurUser(c).ID, c.Params("templateId"))
+	if err != nil {
+		if errors.Is(err, service.ErrChannelIFormTemplateMissing) {
+			return wrapErrorStatus(c, fiber.StatusNotFound, nil, "模板不存在")
+		}
+		return channelAppErrorResponse(c, err)
+	}
+	return c.JSON(fiber.Map{"appId": pkg.AppID, "version": pkg.Version, "packageHash": pkg.Hash, "publicHash": pkg.PublicHash})
 }
 
 // AdminEmbedAssetProbe checks whether Channel App assets may be read directly

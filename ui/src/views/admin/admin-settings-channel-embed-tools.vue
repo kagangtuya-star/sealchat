@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import dayjs from 'dayjs'
 import { computed, h, onMounted, reactive, ref } from 'vue'
-import { NButton, NSpace, useMessage, useDialog } from 'naive-ui'
+import { NButton, NSpace, NTag, useMessage, useDialog } from 'naive-ui'
 import { api } from '@/stores/_config'
 import { triggerBlobDownload } from '@/utils/download'
 import { readHtmlFile } from '@/utils/htmlFile'
+import ChannelAppRemoteInstall from '@/features/channel-app/ChannelAppRemoteInstall.vue'
+import { channelAppErrorMessage, platformAppTemplateApi, type ChannelAppUpdateInfo } from '@/features/channel-app/channelAppApi'
 import TemplateBackendDialog from './TemplateBackendDialog.vue'
 
 interface TemplateItem {
@@ -21,6 +23,12 @@ interface TemplateItem {
   updatedAt?: string
   appPackage?: boolean
   appId?: string
+  version?: string
+  sourceType?: string
+  manifestUrl?: string
+  autoCheck?: boolean
+  canRollback?: boolean
+  update?: ChannelAppUpdateInfo
 }
 
 const message = useMessage()
@@ -35,27 +43,64 @@ const editingId = ref('')
 const editingAppPackage = ref(false)
 const items = ref<TemplateItem[]>([])
 const backendTemplate = ref<TemplateItem | null>(null)
+const remoteModalVisible = ref(false)
+const checkingUpdates = ref(false)
 const searchText = ref('')
 const importFileInputRef = ref<HTMLInputElement | null>(null)
 const templateHtmlFileInputRef = ref<HTMLInputElement | null>(null)
+const hasRemoteTemplates = computed(() => items.value.some((item) => item.appPackage && !!item.manifestUrl && !item.archived))
 const filteredItems = computed(() => {
   const query = searchText.value.trim().toLowerCase()
   if (!query) return items.value
-  return items.value.filter((item) => [item.name, item.description || ''].some((value) => value.toLowerCase().includes(query)))
+  return items.value.filter((item) => [item.name, item.description || '', item.appId || ''].some((value) => value.toLowerCase().includes(query)))
 })
 const columns = [
   { title: '名称', key: 'name' },
   { title: '描述', key: 'description' },
-  { title: '来源', key: 'origin', render: (row: TemplateItem) => row.origin === 'builtin' ? '内置' : row.appPackage ? `平台应用包（${row.appId || '?'}）` : '平台' },
-  { title: '状态', key: 'status', render: (row: TemplateItem) => row.archived ? '已归档' : (row.installable ? '可用' : '停用') },
+  {
+    title: '来源 / 版本',
+    key: 'origin',
+    render: (row: TemplateItem) => {
+      if (row.origin === 'builtin') return '内置'
+      if (!row.appPackage) return '平台'
+      const children: any[] = [
+        h('span', null, `平台应用（${row.appId || '?'}${row.version ? ` v${row.version.replace(/^v/i, '')}` : ''}）`),
+      ]
+      if (row.manifestUrl) {
+        children.push(h(NTag, { size: 'tiny', bordered: false, type: 'info' }, { default: () => '远程' }))
+      }
+      if (row.update?.hasUpdate && row.update?.latestVersion) {
+        children.push(h(NTag, { size: 'tiny', bordered: false, type: 'warning' }, { default: () => `可更新 v${row.update!.latestVersion!.replace(/^v/i, '')}` }))
+      }
+      return h(NSpace, { size: 4, align: 'center' }, { default: () => children })
+    },
+  },
+  { title: '状态', key: 'status', render: (row: TemplateItem) => row.archived ? '已归档' : (row.enabled !== false ? '可用' : '停用') },
   { title: '引用数', key: 'references', render: (row: TemplateItem) => row.origin === 'platform' ? (row.references || 0) : '—' },
   { title: '上次更新时间', key: 'updatedAt', render: (row: TemplateItem) => row.origin === 'platform' && row.updatedAt ? dayjs(row.updatedAt).format('YYYY-MM-DD HH:mm') : '—' },
   { title: '操作', key: 'actions', render: (row: TemplateItem) => row.origin === 'builtin'
     ? '查看（只读）'
     : h(NSpace, { size: 'small' }, { default: () => [
+      row.appPackage && row.update?.hasUpdate && h(NButton, {
+        size: 'small',
+        type: 'primary',
+        disabled: row.update?.compatible === false,
+        onClick: () => applyRemoteTemplateUpdate(row),
+      }, { default: () => `更新到 v${(row.update?.latestVersion || '').replace(/^v/i, '')}` }),
+      row.appPackage && row.manifestUrl && !row.update?.hasUpdate && h(NButton, {
+        size: 'small',
+        tertiary: true,
+        onClick: () => checkTemplateUpdates(row),
+      }, { default: () => '检查更新' }),
+      row.appPackage && row.canRollback && h(NButton, {
+        size: 'small',
+        tertiary: true,
+        type: 'warning',
+        onClick: () => rollbackTemplate(row),
+      }, { default: () => '回滚' }),
       h(NButton, { size: 'small', tertiary: true, onClick: () => exportTemplate(row) }, { default: () => '导出' }),
       h(NButton, { size: 'small', tertiary: true, onClick: () => openEdit(row) }, { default: () => '编辑' }),
-      h(NButton, { size: 'small', tertiary: true, onClick: () => triggerPackageUpload(row) }, { default: () => row.appPackage ? '更新应用包' : '上传应用包' }),
+      h(NButton, { size: 'small', tertiary: true, onClick: () => triggerPackageUpload(row) }, { default: () => row.appPackage ? '上传 ZIP 更新' : '上传应用包' }),
       row.appPackage && h(NButton, { size: 'small', tertiary: true, onClick: () => { backendTemplate.value = row } }, { default: () => '共享后端' }),
       h(NButton, { size: 'small', tertiary: true, onClick: () => setArchived(row, !row.archived) }, { default: () => row.archived ? '恢复' : '归档' }),
       h(NButton, { size: 'small', tertiary: true, type: 'error', onClick: () => deleteTemplate(row) }, { default: () => '删除' }),
@@ -65,6 +110,7 @@ const defaultBridgeCapabilities = 'context.read,user.read,members.read,world.adm
 const form = reactive({
   name: '', description: '', url: '', embedCode: '', defaultWidth: 640, defaultHeight: 360,
   defaultCollapsed: false, defaultFloating: true, allowPopout: true, enabled: true,
+  manifestUrl: '', autoCheck: true,
   mediaOptions: { autoPlay: false, autoUnmute: false, autoExpand: false, allowAudio: true, allowVideo: true },
   bridgePolicy: { enabled: true, allowedOrigins: '', capabilities: defaultBridgeCapabilities },
 })
@@ -84,7 +130,7 @@ const setImageUploadCapability = (enabled: boolean) => toggleBridgeCapability('a
 const reset = () => {
   editingId.value = ''
   editingAppPackage.value = false
-  Object.assign(form, { name: '', description: '', url: '', embedCode: '', defaultWidth: 640, defaultHeight: 360, defaultCollapsed: false, defaultFloating: true, allowPopout: true, enabled: true, mediaOptions: { autoPlay: false, autoUnmute: false, autoExpand: false, allowAudio: true, allowVideo: true }, bridgePolicy: { enabled: true, allowedOrigins: '', capabilities: defaultBridgeCapabilities } })
+  Object.assign(form, { name: '', description: '', url: '', embedCode: '', defaultWidth: 640, defaultHeight: 360, defaultCollapsed: false, defaultFloating: true, allowPopout: true, enabled: true, manifestUrl: '', autoCheck: true, mediaOptions: { autoPlay: false, autoUnmute: false, autoExpand: false, allowAudio: true, allowVideo: true }, bridgePolicy: { enabled: true, allowedOrigins: '', capabilities: defaultBridgeCapabilities } })
 }
 
 const toStringArray = (value: unknown) => {
@@ -188,6 +234,8 @@ const openEdit = async (item: TemplateItem) => {
     const detail = data?.item || {}
     Object.assign(form, {
       ...detail,
+      manifestUrl: detail.manifestUrl || item.manifestUrl || '',
+      autoCheck: item.autoCheck !== false,
       mediaOptions: {
         autoPlay: !!detail.mediaOptions?.autoPlay,
         autoUnmute: !!detail.mediaOptions?.autoUnmute,
@@ -214,7 +262,11 @@ const openEdit = async (item: TemplateItem) => {
 const save = async () => {
   if (!form.name.trim()) return message.warning('模板名称不能为空')
   try {
-    const payload = buildPayload(form)
+    const payload: Record<string, any> = buildPayload(form)
+    if (editingAppPackage.value) {
+      payload.manifestUrl = String(form.manifestUrl || '').trim()
+      payload.autoCheck = !!form.autoCheck
+    }
     if (editingId.value) await api.patch(`api/v1/admin/channel-embed-tools/templates/${editingId.value}`, payload)
     else await api.post('api/v1/admin/channel-embed-tools/templates', payload)
     modalVisible.value = false
@@ -323,6 +375,68 @@ const handlePackageUpload = async (event: Event) => {
   }
 }
 
+const onPlatformRemoteInstalled = async ({ appId, version, updated }: { appId: string; version?: string; updated: boolean }) => {
+  remoteModalVisible.value = false
+  await load()
+  const label = `${appId || ''} ${version ? `v${version.replace(/^v/i, '')}` : ''}`.trim()
+  message.success(updated ? `平台应用已更新：${label}` : `已创建平台应用 ${label}，各世界可在「添加应用」中启用`)
+}
+
+const checkTemplateUpdates = async (target?: TemplateItem) => {
+  if (checkingUpdates.value) return
+  checkingUpdates.value = true
+  try {
+    const templateId = target ? target.ref.replace(/^platform:/, '') : undefined
+    const res = await platformAppTemplateApi.checkUpdates({ templateId, useMirror: true })
+    await load()
+    if (res.failed > 0) message.warning(`检查完成（${res.checked} 个，${res.failed} 个失败）`)
+    else message.success(res.checked > 0 ? `已完成 ${res.checked} 个远程应用的更新检查` : '暂无可检查的远程应用模板')
+  } catch (error: any) {
+    message.error(channelAppErrorMessage(error, '检查更新失败'))
+  } finally {
+    checkingUpdates.value = false
+  }
+}
+
+const applyRemoteTemplateUpdate = (item: TemplateItem) => {
+  const id = item.ref.replace(/^platform:/, '')
+  const nextVer = item.update?.latestVersion ? ` v${item.update.latestVersion.replace(/^v/i, '')}` : ''
+  dialog.info({
+    title: `更新平台应用${nextVer}`,
+    content: `将从远程清单下载最新应用包并更新「${item.name}」。所有跟随该模板的世界会自动切换代码，新增权限仍由各世界管理员审核。`,
+    positiveText: '立即更新',
+    negativeText: '取消',
+    async onPositiveClick() {
+      try {
+        const res = await platformAppTemplateApi.updateFromUrl(id, { useMirror: true })
+        await load()
+        message.success(`已更新到 v${(res.version || '').replace(/^v/i, '')}`)
+      } catch (error: any) {
+        message.error(channelAppErrorMessage(error, '更新平台应用失败'))
+      }
+    },
+  })
+}
+
+const rollbackTemplate = (item: TemplateItem) => {
+  const id = item.ref.replace(/^platform:/, '')
+  dialog.warning({
+    title: '回滚平台应用版本',
+    content: `确认将「${item.name}」回滚到上一次更新前的版本？所有跟随该模板的世界会同步切换。`,
+    positiveText: '确认回滚',
+    negativeText: '取消',
+    async onPositiveClick() {
+      try {
+        const res = await platformAppTemplateApi.rollback(id)
+        await load()
+        message.success(`已回滚到 v${(res.version || '').replace(/^v/i, '')}`)
+      } catch (error: any) {
+        message.error(channelAppErrorMessage(error, '回滚失败'))
+      }
+    },
+  })
+}
+
 const setArchived = (item: TemplateItem, archived: boolean) => {
   const id = item.ref.replace(/^platform:/, '')
   dialog.warning({ title: archived ? '归档模板' : '恢复模板', content: `确认${archived ? '归档' : '恢复'}「${item.name}」？`, positiveText: '确认', negativeText: '取消', async onPositiveClick() {
@@ -367,8 +481,10 @@ onMounted(load)
       <n-input v-model:value="searchText" clearable placeholder="搜索模板名称或描述" style="width: 280px" />
       <n-space>
         <n-button secondary :disabled="loading" @click="openEmbedSettings">嵌入设置</n-button>
+        <n-button secondary :loading="checkingUpdates" :disabled="loading || !hasRemoteTemplates" @click="checkTemplateUpdates()">检查更新</n-button>
         <n-button secondary @click="triggerImport">导入模板</n-button>
         <n-button secondary @click="openCreate">创建网页模板</n-button>
+        <n-button type="primary" secondary @click="remoteModalVisible = true">从链接创建应用</n-button>
         <n-button type="primary" @click="triggerPackageUpload(null)">上传应用包创建</n-button>
       </n-space>
     </n-space>
@@ -414,8 +530,16 @@ onMounted(load)
         <n-form-item label="名称"><n-input v-model:value="form.name" /></n-form-item>
         <n-form-item label="描述"><n-input v-model:value="form.description" type="textarea" /></n-form-item>
         <n-alert v-if="editingAppPackage" type="info" :bordered="false" class="mb-3">
-          应用代码来自应用包，权限由各世界的世界管理员审核；需要换代码请使用「更新应用包」。
+          应用代码来自应用包，权限由各世界的世界管理员审核；需要换代码请使用「上传 ZIP 更新」或绑定远程更新链接。
         </n-alert>
+        <template v-if="editingAppPackage">
+          <n-form-item label="远程更新链接">
+            <n-input v-model:value="form.manifestUrl" clearable placeholder="https://github.com/owner/repo/releases/latest/download/sealchat-app.json" />
+          </n-form-item>
+          <n-form-item label="自动检查更新">
+            <n-switch v-model:value="form.autoCheck" />
+          </n-form-item>
+        </template>
         <template v-if="!editingAppPackage">
         <n-form-item label="URL"><n-input v-model:value="form.url" /></n-form-item>
         <n-form-item label="嵌入代码">
@@ -487,6 +611,15 @@ onMounted(load)
         </template>
       </n-form>
       <template #footer><n-space justify="end"><n-button @click="modalVisible = false">取消</n-button><n-button type="primary" @click="save">保存</n-button></n-space></template>
+    </n-modal>
+    <n-modal v-model:show="remoteModalVisible" preset="card" title="从链接创建或更新平台应用" style="width: min(600px, 96vw);">
+      <ChannelAppRemoteInstall
+        v-if="remoteModalVisible"
+        mode="platform"
+        cancel-text="取消"
+        @cancel="remoteModalVisible = false"
+        @installed-platform="onPlatformRemoteInstalled"
+      />
     </n-modal>
   </div>
 </template>

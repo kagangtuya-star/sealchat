@@ -62,6 +62,24 @@ func sweepEmbedPackage(ctx context.Context, now time.Time, hash string) error {
 	if err != nil {
 		return err
 	}
+	// Only the immediately preceding package is retained for rollback.
+	if !referenced {
+		for _, table := range []any{&model.ChannelIFormTemplateModel{}, &model.WorldChannelAppModel{}} {
+			var sources []string
+			if err := db.Model(table).Where("source_meta_json LIKE ?", "%"+hash+"%").Pluck("source_meta_json", &sources).Error; err != nil {
+				return err
+			}
+			for _, raw := range sources {
+				if parseChannelAppSourceMeta(raw).PreviousPackageHash == hash {
+					referenced = true
+					break
+				}
+			}
+			if referenced {
+				break
+			}
+		}
+	}
 	channelAppRuntimes.mu.Lock()
 	for _, entry := range channelAppRuntimes.entries {
 		if entry.packageHash == hash {

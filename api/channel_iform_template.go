@@ -35,8 +35,14 @@ type channelIFormTemplateCatalogItem struct {
 	References  int64  `json:"references,omitempty"`
 	// AppPackage marks a platform Channel App template: worlds import it as
 	// a world app instead of installing it as a plain iForm.
-	AppPackage bool   `json:"appPackage,omitempty"`
-	AppID      string `json:"appId,omitempty"`
+	AppPackage  bool                             `json:"appPackage,omitempty"`
+	AppID       string                           `json:"appId,omitempty"`
+	Version     string                           `json:"version,omitempty"`
+	SourceType  string                           `json:"sourceType,omitempty"`
+	ManifestURL string                           `json:"manifestUrl,omitempty"`
+	AutoCheck   bool                             `json:"autoCheck"`
+	CanRollback bool                             `json:"canRollback,omitempty"`
+	Update      *service.ChannelAppUpdateInfoDTO `json:"update,omitempty"`
 }
 
 func ChannelIFormTemplateCatalog(c *fiber.Ctx) error {
@@ -111,7 +117,18 @@ func listChannelIFormTemplateCatalog(search, originFilter string, isAdmin bool) 
 		if err := query.Find(&templates).Error; err != nil {
 			return nil, newIFormMutationError(fiber.StatusInternalServerError, err, "读取频道嵌入模板失败")
 		}
-		for _, template := range templates {
+		var stateMap map[string]*model.ChannelAppUpdateStateModel
+		if isAdmin {
+			manifestURLs := make([]string, 0, len(templates))
+			for _, tpl := range templates {
+				if tpl.PackageHash != "" && strings.TrimSpace(tpl.ManifestURL) != "" {
+					manifestURLs = append(manifestURLs, strings.TrimSpace(tpl.ManifestURL))
+				}
+			}
+			stateMap, _ = model.ChannelAppUpdateStateListByURLs(manifestURLs)
+		}
+		for i := range templates {
+			template := templates[i]
 			if !isAdmin && (!template.Enabled || template.Archived) {
 				continue
 			}
@@ -122,13 +139,27 @@ func listChannelIFormTemplateCatalog(search, originFilter string, isAdmin bool) 
 			if !template.UpdatedAt.IsZero() {
 				updatedAt = template.UpdatedAt.UTC().Format(time.RFC3339Nano)
 			}
-			items = append(items, channelIFormTemplateCatalogItem{
+			item := channelIFormTemplateCatalogItem{
 				Ref: "platform:" + template.ID, Origin: "platform", Name: template.Name,
 				Description: template.Description, Installable: template.Enabled && !template.Archived && template.PackageHash == "",
 				UpdatedAt: updatedAt, AppPackage: template.PackageHash != "", AppID: catalogTemplateAppID(template.PackageHash),
 				Archived: template.Archived, Enabled: template.Enabled, Editable: isAdmin,
 				References: referenceCounts["platform:"+template.ID],
-			})
+			}
+			if template.PackageHash != "" {
+				if isAdmin {
+					ver, srcType, autoCheck, canRollback, updateInfo := service.GetPlatformTemplateUpdateInfo(&template, stateMap)
+					item.Version = ver
+					item.SourceType = srcType
+					item.ManifestURL = strings.TrimSpace(template.ManifestURL)
+					item.AutoCheck = autoCheck
+					item.CanRollback = canRollback
+					item.Update = updateInfo
+				} else if pkg, err := model.EmbedPackageGetByHash(template.PackageHash); err == nil && pkg != nil {
+					item.Version = pkg.Version
+				}
+			}
+			items = append(items, item)
 		}
 	}
 	return items, nil
@@ -169,6 +200,8 @@ type channelIFormTemplateWriteRequest struct {
 	MediaOptions     model.ChannelIFormMediaOptions `json:"mediaOptions"`
 	BridgePolicy     model.ChannelIFormBridgePolicy `json:"bridgePolicy"`
 	Enabled          *bool                          `json:"enabled"`
+	ManifestURL      *string                        `json:"manifestUrl"`
+	AutoCheck        *bool                          `json:"autoCheck"`
 }
 
 func requirePlatformAdmin(c *fiber.Ctx) error {
@@ -393,6 +426,23 @@ func updatePlatformIFormTemplate(user *model.UserModel, templateID string, apply
 	template.AllowPopout, template.MediaOptions, template.BridgePolicy = payload.AllowPopout, normalizeMediaOptions(payload.MediaOptions), normalizeBridgePolicy(&payload.BridgePolicy)
 	if payload.Enabled != nil {
 		template.Enabled = *payload.Enabled
+	}
+	if template.PackageHash != "" {
+		if payload.ManifestURL != nil {
+			normalized, err := service.ValidateChannelAppManifestURLForPatch(*payload.ManifestURL)
+			if err != nil {
+				return nil, newIFormMutationError(fiber.StatusBadRequest, err, err.Error())
+			}
+			template.ManifestURL = normalized
+			if normalized != "" && (template.SourceType == "" || template.SourceType == model.ChannelAppSourceUpload) {
+				template.SourceType = model.ChannelAppSourceURL
+			} else if normalized == "" && template.SourceType == model.ChannelAppSourceURL {
+				template.SourceType = model.ChannelAppSourceUpload
+			}
+		}
+		if payload.AutoCheck != nil {
+			template.SourceMetaJSON = service.ApplyChannelAppAutoCheckPatch(template.SourceMetaJSON, *payload.AutoCheck)
+		}
 	}
 	template.UpdatedBy = user.ID
 	template.Normalize()

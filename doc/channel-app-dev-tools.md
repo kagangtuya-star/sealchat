@@ -116,8 +116,12 @@ npm run pack
 ## 导入真实 SealChat
 
 1. 要打包内置示例，运行 `node tools/sealchat-cli/dist/cli/bin.mjs app pack tools/sealchat-cli/templates/channel-app/basic`。
-2. 用世界管理员账号在频道中打开 **频道应用 → 添加应用 → 上传应用包 ZIP**（也可在 **世界详情 → 应用库 → 导入应用包** 上传）。“导入控件 JSON”只接收网页控件，不接收 ZIP。
-3. 上传后在同一流程中审核权限、填写必填配置并启用，再选择 **仅此频道**（数据只属于该频道）或 **整个世界**（所有频道共用一份数据）。平台管理员可在 **平台管理 → 频道嵌入工具 → 上传应用包创建** 直接把 ZIP 发布为平台应用。
+2. 用世界管理员账号在频道中打开 **频道应用 → 添加应用 → 上传应用包 ZIP**（也可点击 **从链接安装** 粘贴 `sealchat-app.json` / GitHub 仓库链接，或在 **世界详情 → 应用库 → 从链接安装 / 导入应用包** 操作）。“导入控件 JSON”只接收网页控件，不接收 ZIP。
+3. 上传或从链接安装后在同一流程中审核权限、填写必填配置并启用，再选择 **仅此频道**（数据只属于该频道）或 **整个世界**（所有频道共用一份数据）。平台管理员可在 **平台管理 → 频道嵌入工具 → 从链接创建应用 / 上传应用包创建** 直接发布为平台应用。
+
+### GitHub 自动发布与内置更新
+
+如需面向社区分发应用并支持 SealChat 内置一键更新与回滚，可使用 `sealchat app init-release` 生成 GitHub Actions 自动发布工作流，在 GitHub Release 发布时自动打包 ZIP 并生成 `sealchat-app.json`。完整规范见 [频道应用发布与远程更新指南](channel-app-release-guide.md)。
 
 可选的 `backend/worker.js` 私有保存，在服务器的 Goja 中执行；本地开发使用 Node adapter。`frontend/` 是公开资源，不要把密钥放进前端代码或构建产物。
 
