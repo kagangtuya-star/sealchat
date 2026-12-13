@@ -69,6 +69,12 @@ export interface EmbedUploadedImage {
   mimeType: string
   size: number
 }
+export interface EmbedAttachment extends EmbedUploadedImage {
+  revision: number
+  createdAt: number
+  updatedAt: number
+  cleanupPending?: boolean
+}
 export type EmbedTheaterDialogueMessage = any
 export type EmbedTheaterDialogueMessageRemoved = any
 export interface EmbedTheaterCharacterSnapshot {

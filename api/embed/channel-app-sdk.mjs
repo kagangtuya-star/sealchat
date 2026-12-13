@@ -1,9 +1,9 @@
-/* SealChat Channel Embed SDK v1. Generated from tools/channel-app/packages/sdk; do not edit or vendor this file. */
+/* SealChat Channel Embed SDK v1. Generated from ui/channel-sdk; do not edit. */
 var __defProp = Object.defineProperty;
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
 
-// tools/channel-app/packages/sdk/src/protocol.ts
+// ui/channel-sdk/src/protocol.ts
 var CHANNEL_EMBED_VERSION = 1;
 var CHANNEL_EMBED_HANDSHAKE = "sealchat.embed.handshake";
 var CHANNEL_EMBED_HANDSHAKE_ACK = "sealchat.embed.handshake.ack";
@@ -26,10 +26,10 @@ var randomEmbedId = (prefix) => {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
 };
 
-// tools/channel-app/packages/sdk/src/backend.ts
+// ui/channel-sdk/src/backend.ts
 var BACKEND_CALL_TIMEOUT_MS = 0;
 
-// tools/channel-app/packages/sdk/src/frontend.ts
+// ui/channel-sdk/src/frontend.ts
 var SealChatEmbedError = class extends Error {
   constructor(error) {
     super(error.message);
@@ -208,7 +208,12 @@ var ChannelEmbedClient = class {
       uploadImage: (file, options) => this.request("attachments.uploadImage", {
         file,
         filename: options?.filename
-      }, 6e4)
+      }, 6e4),
+      uploadFile: (file, options) => this.request("attachments.uploadFile", { file, filename: options?.filename }, 6e4),
+      replace: (attachmentId, file, options) => this.request("attachments.replace", { attachmentId, file, filename: options?.filename, ifRevision: options?.ifRevision }, 6e4),
+      delete: (attachmentId, options) => this.request("attachments.delete", { attachmentId, ifRevision: options?.ifRevision }, 6e4),
+      get: (attachmentId) => this.request("attachments.get", { attachmentId }),
+      list: (options) => this.request("attachments.list", options)
     });
     __publicField(this, "messages", { send: (params) => this.request("messages.send", params) });
     // Managed Channel App helpers. `app` is null in legacy iForms.

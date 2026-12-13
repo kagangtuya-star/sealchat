@@ -1,5 +1,5 @@
 {
-  "comment": "Shared Channel App v1 contract fixture. Read by tools/channel-app/tests/contract.test.ts and by Go tests in service/ and api/; change both sides together.",
+  "comment": "Shared Channel App v1 contract fixture. Read by CLI tests/contract.test.ts and SealChat Go tests via ui/channel-sdk; change both sides together.",
   "errorCodes": [
     "ORIGIN_DENIED", "HANDSHAKE_FAILED", "SESSION_EXPIRED", "CONTEXT_CHANGED",
     "CAPABILITY_DENIED", "PERMISSION_DENIED", "INVALID_PARAMS", "NOT_FOUND",
@@ -10,6 +10,7 @@
   "frontendCapabilities": [
     "context.read", "user.read", "members.read", "world.admins.read", "characters.read", "characterCard.read", "characterCard.write",
     "permissions.read", "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send", "attachments.upload",
+    "attachments.read", "attachments.replace", "attachments.delete", "attachments.manage",
     "theater.dialogue.subscribe", "theater.character.read", "backend.call"
   ],
   "backendCapabilities": [

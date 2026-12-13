@@ -12,6 +12,7 @@ sealchat-data
 build
 
 ui/node_modules
+tools/sealchat-cli
 ui/dist-export-viewer
 
 *.exe

@@ -555,19 +555,28 @@ await sealchat.messages.send({
 
 未指定 `identityId` 时使用当前激活角色。指定角色或变体时，必须属于当前频道且当前用户有权使用。
 
-### 图片附件上传
+### 受管附件
 
 | API | Capability | 说明 |
 | --- | --- | --- |
 | `attachments.uploadImage(file, options?)` | `attachments.upload` | 通过 Host 代理上传当前 Embed Session 用户的图片附件 |
+| `attachments.uploadFile(file, options?)` | `attachments.upload` | 原样上传图片、UTF-8 纯文本或 JSON |
+| `attachments.get(attachmentId)` | `attachments.read` | 查询本实例的附件和最新 URL |
+| `attachments.list({ cursor?, limit? }?)` | `attachments.read` | 按 ID 升序分页，默认 50，最多 100；返回 `{ items, nextCursor }`，游标为空时结束 |
+| `attachments.replace(attachmentId, file, options?)` | `attachments.replace` | 保留附件 ID，原样写入新文件，返回新版本 |
+| `attachments.delete(attachmentId, options?)` | `attachments.delete` | 返回 `{ attachmentId, cleanupPending }` |
 
 ```ts
-interface EmbedUploadedImage {
+interface EmbedAttachment {
   attachmentId: string
   url: string
   filename: string
   mimeType: string
   size: number
+  revision: number
+  createdAt: number // Unix 毫秒
+  updatedAt: number
+  cleanupPending?: boolean
 }
 
 const input = document.querySelector('input[type=file]')!
@@ -581,11 +590,18 @@ const blob = await new Promise<Blob | null>(resolve =>
 const mapImage = await sealchat.attachments.uploadImage(blob!, {
   filename: 'battle-map.png',
 })
+const latest = await sealchat.attachments.replace(mapImage.attachmentId, blob!, {
+  ifRevision: mapImage.revision, filename: 'battle-map-v2.png',
+})
+// 确认不再使用后再删除；删除不会改写聊天记录或应用文档。
+await sealchat.attachments.delete(latest.attachmentId, { ifRevision: latest.revision })
 ```
 
-该 API 仅接受 `File | Blob`，且 MIME 必须是 `image/*`。请求由 ChannelEmbedHost 代理，iframe 不会获得 SealChat token、cookie、Authorization header 或原始 WebSocket，也不能指定任意 `channelId`、`userId`、`ownerUserId`、`rootId`、`parentId` 或其他附件内部关系。Host 使用当前登录态调用标准 `POST /api/v1/attachment-upload`，随后立即调用 `POST /api/v1/attachment-confirm` 并设置 `isTemp: false`；上传附件归当前 Embed Session 的已认证用户。
+文件为非空 `File | Blob`，可指定 `filename`。存储格式为 PNG、JPEG、WebP、GIF、`text/plain`、`application/json`，上限 16 MiB，实例配置可能更低。正式 Host 的 `uploadImage` 复用 `compressImage()`（GIF 除外），`uploadFile` 和 `replace` 不重新压缩。写入超时 60 秒。`ifRevision` 是可选正整数；版本过期返回 `REVISION_CONFLICT`，请重新查询后处理冲突。替换应切换到返回的 `url`，不要自行拼接路径。
 
-Host 复用现有 `compressImage()`：非 GIF 图片沿用 `imageCompressQuality`、默认 2048 尺寸和 WebP 策略，GIF 按现有逻辑保留原文件。普通 Embed RPC 默认超时为 10 秒，图片上传单独使用 60 秒。返回的 `url` 是兼容 SealChat `WebUrl`/base path 的 absolute URL，可直接用于 `<img src>`；附件接口可能进一步重定向至 S3。Session 用户变化、退出登录或频道上下文失效时沿用 `SESSION_EXPIRED` / `CONTEXT_CHANGED`；缺少 capability 返回 `CAPABILITY_DENIED`，参数错误返回 `INVALID_PARAMS`，图片或上传大小超限尽量返回 `PAYLOAD_TOO_LARGE`。
+Host 使用已登录会话代理 `POST /api/v1/channel-extension/attachments/:action`；不把凭据交给 iframe。作用域与共享存储一致。默认仅创建者可改删，操作他人资源还需 `attachments.manage` 和世界管理员身份。只读会话禁止写入。普通附件及旧版上传不会自动获得受管归属。附件内容 URL 仍为公开读取，不要存放秘密数据。权限不足返回 `CAPABILITY_DENIED` 或 `PERMISSION_DENIED`；无效文件返回 `INVALID_PARAMS`，超限返回 `PAYLOAD_TOO_LARGE`。
+
+替换和删除在数据库提交后同步清理旧存储对象。`cleanupPending: true` 表示操作已提交但物理清理待重试，不应重发写请求。正式服务器定期重试，本地可使用 `assets verify` 和 `assets gc`。
 
 ### Client 通用方法
 

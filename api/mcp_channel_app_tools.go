@@ -194,7 +194,7 @@ func mcpChannelAppCapabilityCatalog() map[string][]mcpChannelAppCapability {
 	return map[string][]mcpChannelAppCapability{"frontend": frontend, "backend": backend}
 }
 
-// mcpChannelAppRuntimeLimits matches the `tools/channel-app --limits` JSON so
+// mcpChannelAppRuntimeLimits matches the `sealchat app pack --limits` JSON so
 // a CLI can validate locally against the deployment budgets.
 func mcpChannelAppRuntimeLimits() map[string]any {
 	l := service.ChannelAppRuntimeLimits()
@@ -1469,7 +1469,7 @@ func mcpChannelAppTemplateBackendSet(ctx context.Context, a *service.MCPActor, i
 
 func mcpChannelAppTools() []mcpToolSpec {
 	return []mcpToolSpec{
-		mcpSpec("channel_app_read", "频道应用只读查询。catalog：平台/内置模板目录（appPackageOnly/appId 过滤）、前后端 capabilities、与 tools/channel-app --limits 同构的 runtimeLimits、应用包 packageLimits；template_get：builtin:<key>/platform:<id> 详情（平台管理员含引用数、包摘要与共享后端状态，不含 Token）；world_list/world_get：世界应用（非世界管理员不含配置）；instance_list：按 worldAppId 列应用实例（含外部网关地址）或按 channelId 列频道有效控件并标注 kind，每项 theater 链接可用于 Theater iframe。不回显 secrets 或 Token。", []string{"channel_app:read"}, false, false, true, mcpChannelAppRead, mcpOperationSchema(mcpChannelAppReadBranches)),
+		mcpSpec("channel_app_read", "频道应用只读查询。catalog：平台/内置模板目录（appPackageOnly/appId 过滤）、前后端 capabilities、与 sealchat app pack --limits 同构的 runtimeLimits、应用包 packageLimits；template_get：builtin:<key>/platform:<id> 详情（平台管理员含引用数、包摘要与共享后端状态，不含 Token）；world_list/world_get：世界应用（非世界管理员不含配置）；instance_list：按 worldAppId 列应用实例（含外部网关地址）或按 channelId 列频道有效控件并标注 kind，每项 theater 链接可用于 Theater iframe。不回显 secrets 或 Token。", []string{"channel_app:read"}, false, false, true, mcpChannelAppRead, mcpOperationSchema(mcpChannelAppReadBranches)),
 		mcpSpec("channel_app_manage", "频道应用管理，复用原生权限、校验与广播。世界级（世界管理员）：world_import/world_update_source（templateRef 或 profile=channel_app 的 packageUploadId，一次性消费，冲突返回 details.worldAppId）、world_configure（启用、能力 replace/merge、config、secrets）、world_install（幂等一站式：导入或 updateExisting 升级 → 授权配置 → ensure/create 实例；后续阶段失败不回滚，details 返回 worldAppId/stage 供续做）、world_uninstall、world_token_reset（另需 channel_app:token，返回一次性 scapp_ Token 与外部网关地址）。实例：instance_create/update/delete（频道实例可由频道 iForm 管理者操作）。网页控件：widget_save/widget_delete/widget_world_share。平台模板（另需 channel_app:admin 与平台管理员）：platform_template_create/update/archive/delete；platform_template_backend_set 另需 channel_app:token，reverse 返回一次性 scrb_ Token。", []string{"channel_app:write"}, true, true, false, mcpChannelAppManage, mcpOperationSchema(mcpChannelAppManageBranches)),
 	}
 }

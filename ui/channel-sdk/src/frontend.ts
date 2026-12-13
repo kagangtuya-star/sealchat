@@ -25,7 +25,7 @@ import type {
   EmbedTheaterCharacterSnapshot,
   EmbedTheaterDialogueMessage,
   EmbedTheaterDialogueMessageRemoved,
-  EmbedUploadedImage,
+  EmbedAttachment,
   EmbedWorldAdmin,
 } from './types'
 import { BACKEND_CALL_TIMEOUT_MS, type ChannelAppState } from './backend'
@@ -355,10 +355,19 @@ export class ChannelEmbedClient {
     },
   }
   readonly attachments = {
-    uploadImage: (file: File | Blob, options?: { filename?: string }) => this.request<EmbedUploadedImage>('attachments.uploadImage', {
+    uploadImage: (file: File | Blob, options?: { filename?: string }) => this.request<EmbedAttachment>('attachments.uploadImage', {
       file,
       filename: options?.filename,
     }, 60_000),
+    uploadFile: (file: Blob, options?: { filename?: string }) =>
+      this.request<EmbedAttachment>('attachments.uploadFile', { file, filename: options?.filename }, 60_000),
+    replace: (attachmentId: string, file: Blob, options?: { filename?: string; ifRevision?: number }) =>
+      this.request<EmbedAttachment>('attachments.replace', { attachmentId, file, filename: options?.filename, ifRevision: options?.ifRevision }, 60_000),
+    delete: (attachmentId: string, options?: { ifRevision?: number }) =>
+      this.request<{ attachmentId: string; cleanupPending: boolean }>('attachments.delete', { attachmentId, ifRevision: options?.ifRevision }, 60_000),
+    get: (attachmentId: string) => this.request<EmbedAttachment>('attachments.get', { attachmentId }),
+    list: (options?: { cursor?: string; limit?: number }) =>
+      this.request<{ items: EmbedAttachment[]; nextCursor?: string }>('attachments.list', options),
   }
   readonly messages = { send: (params: { text: string; replyTo?: string; identityId?: string; identityVariantId?: string; icMode?: 'ic' | 'ooc' }) => this.request('messages.send', params) }
   // Managed Channel App helpers. `app` is null in legacy iForms.

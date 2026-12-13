@@ -11,6 +11,7 @@ export const CHANNEL_APP_THREE_VERSION = '0.185.1'
 export const CHANNEL_EXTENSION_CAPABILITIES = [
   'context.read', 'user.read', 'members.read', 'world.admins.read', 'characters.read', 'characterCard.read', 'characterCard.write',
   'permissions.read', 'storage.read', 'storage.write', 'events.subscribe', 'events.publish', 'messages.send', 'attachments.upload',
+  'attachments.read', 'attachments.replace', 'attachments.delete', 'attachments.manage',
   'theater.dialogue.subscribe', 'theater.character.read',
 ] as const
 export const CHANNEL_APP_FRONTEND_CAPABILITIES = [...CHANNEL_EXTENSION_CAPABILITIES, 'backend.call'] as const

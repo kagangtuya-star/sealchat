@@ -4,7 +4,8 @@ import { chatEvent } from '@/stores/chat'
 import type { CharacterCardApiStatus, CharacterCardAttrsPatchResult, CharacterCardData } from '@/stores/characterCard'
 import type { ChannelCharacterSnapshotItem } from '@/stores/channelCharacterSnapshot'
 import { resolveAttachmentUrl } from '@/composables/useAttachmentResolver'
-import { uploadChannelEmbedImage } from '@/services/embed/channelEmbedImageUpload'
+import { channelAttachmentRequest } from '@/services/embed/channelEmbedImageUpload'
+import { attachmentCapability, validateAttachmentParams } from '@channel-sdk/attachments'
 import type { createChannelEmbedTheaterDialogue } from './channelEmbedTheaterDialogue'
 import type { ChatCharactersSnapshotPayload } from '@/views/theater/bridge/theater-bridge-protocol'
 import { randomEmbedId } from './channelEmbedProtocol'
@@ -508,10 +509,23 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
     if (method === 'events.publish' && !has('events.publish')) throw new Error('CAPABILITY_DENIED')
     if (method === 'events.subscribe' && !has('events.subscribe')) throw new Error('CAPABILITY_DENIED')
     if (method === 'messages.send' && !has('messages.send')) throw new Error('CAPABILITY_DENIED')
-    if (method === 'attachments.uploadImage' && !has('attachments.upload')) throw new Error('CAPABILITY_DENIED')
+    const assetCapability = attachmentCapability(method)
+    if (assetCapability) {
+      const check = () => {
+        ensureSessionContext()
+        if (sessions.get(request.sessionId) !== session) throw new Error('SESSION_EXPIRED')
+        if (!has(assetCapability)) throw new Error('CAPABILITY_DENIED')
+        requireContext(request, true)
+      }
+      check()
+      validateAttachmentParams(method, params)
+      const result = await channelAttachmentRequest(method, params, deps.channelId, deps.scope, check)
+      check()
+      return result
+    }
     if (method.startsWith('characterCard.') && !has(method === 'characterCard.updateAttrs' ? 'characterCard.write' : 'characterCard.read')) throw new Error('CAPABILITY_DENIED')
     if (method === 'members.list' && params.scope === 'world-admins' && !has('world.admins.read')) throw new Error('CAPABILITY_DENIED')
-    const contextSensitive = method.startsWith('storage.') || method === 'members.list' || method === 'member.getCurrent' || method.startsWith('characters.') || method.startsWith('characterCard.') || method.startsWith('theater.character.') || method === 'permissions.getCurrent' || method === 'events.publish' || method === 'events.subscribe' || method === 'messages.send' || method === 'attachments.uploadImage'
+    const contextSensitive = method.startsWith('storage.') || method === 'members.list' || method === 'member.getCurrent' || method.startsWith('characters.') || method.startsWith('characterCard.') || method.startsWith('theater.character.') || method === 'permissions.getCurrent' || method === 'events.publish' || method === 'events.subscribe' || method === 'messages.send'
     requireContext(request, contextSensitive)
     switch (method) {
       case 'theater.dialogue.subscribe': {
@@ -633,16 +647,6 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
         if (params.icMode !== undefined && params.icMode !== 'ic' && params.icMode !== 'ooc') throw new Error('INVALID_PARAMS')
         const clientId = deps.scope.type === 'iform' ? `iform_embed:${deps.scope.id}:${randomEmbedId('message')}` : `channel_extension:${deps.scope.type}:${deps.scope.id}:${randomEmbedId('message')}`
         return deps.chat.messageCreate(text, replyTo, undefined, clientId, identityId || null, undefined, undefined, undefined, undefined, variantId, params.icMode, deps.channelId)
-      }
-      case 'attachments.uploadImage': {
-        if (!hasOnlyKeys(params, ['file', 'filename'])) throw new Error('INVALID_PARAMS')
-        if (typeof Blob === 'undefined' || !(params.file instanceof Blob)) throw new Error('INVALID_PARAMS')
-        const mimeType = safeString(params.file.type, 128).toLowerCase()
-        if (!mimeType.startsWith('image/')) throw new Error('INVALID_PARAMS')
-        const filename = params.filename === undefined ? undefined : boundedString(params.filename, 255)
-        const result = await uploadChannelEmbedImage(params.file, filename || undefined)
-        requireContext(request, true)
-        return result
       }
       case 'realtime.send':
       case 'state.get':

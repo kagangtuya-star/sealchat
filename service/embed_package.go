@@ -88,7 +88,7 @@ type ChannelAppManifestNetwork struct {
 	Origins []string `json:"origins,omitempty"`
 }
 
-// ChannelAppManifest is schema v1 (tools/channel-app/packages/sdk/schema/manifest-v1.schema.json).
+// ChannelAppManifest is schema v1 (ui/channel-sdk/schema/manifest-v1.schema.json).
 type ChannelAppManifest struct {
 	SchemaVersion int                              `json:"schemaVersion"`
 	Kind          string                           `json:"kind"`

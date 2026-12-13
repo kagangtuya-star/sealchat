@@ -270,7 +270,7 @@ appearance_import 的 purpose 还支持 portrait-decoration、dialogue-frame，�
 
 完整设计见 [MCP 频道应用与布局频道](mcp-channel-app-workbench.md)。两个工具都是原生世界应用、实例、iForm 与平台模板流程的薄外观，权限、校验、存储和 WebSocket 广播与网页端完全一致。
 
-- `channel_app_read`（`channel_app:read`）：`catalog` 返回平台/内置模板目录、前后端 capabilities、与 `tools/channel-app --limits` 同构的 `runtimeLimits` 及 `packageLimits`；`template_get` 读取 `builtin:<key>` / `platform:<id>`；`world_list` / `world_get` 读取世界应用（非世界管理员不含 config、configSchema、secretsConfigured）；`instance_list` 按 `worldAppId` 列实例（附外部网关地址）或按 `channelId` 列频道有效控件并标注 `kind`（`app_instance` / `template_embed` / `web_widget`），`id` 可直接作为布局面板 `surface: "iform"` 的 `resourceId`。
+- `channel_app_read`（`channel_app:read`）：`catalog` 返回平台/内置模板目录、前后端 capabilities、与 `sealchat app pack --limits` 同构的 `runtimeLimits` 及 `packageLimits`；`template_get` 读取 `builtin:<key>` / `platform:<id>`；`world_list` / `world_get` 读取世界应用（非世界管理员不含 config、configSchema、secretsConfigured）；`instance_list` 按 `worldAppId` 列实例（附外部网关地址）或按 `channelId` 列频道有效控件并标注 `kind`（`app_instance` / `template_embed` / `web_widget`），`id` 可直接作为布局面板 `surface: "iform"` 的 `resourceId`。
 - `channel_app_manage`（`channel_app:write`）：世界级 `world_import`、`world_update_source`、`world_configure`、`world_install`、`world_uninstall`，`world_token_reset`（另需 `channel_app:token`，返回一次性 `scapp_` Token）；实例 `instance_create` / `instance_update` / `instance_delete`；网页控件 `widget_save` / `widget_delete` / `widget_world_share`；平台模板 `platform_template_create` / `update` / `archive` / `delete`（另需 `channel_app:admin`），`platform_template_backend_set`（同时需要 `channel_app:admin` 与 `channel_app:token`，`reverse` 返回一次性 `scrb_` Token 与 `reverseWsUrl`）。
 - 参数按 `operation` 生成严格 `oneOf` schema，其他 operation 的字段直接拒绝。`secrets` 只写不读，任何响应和 `mcp_write` 审计日志都不回显 secrets、Token 或源码；一次性 Token 只出现在签发它的那次响应中。仅有写入 scope 时只返回最小写引用。
 - OAuth 凭证调用需要额外 scope 的子操作时，若平台已开放该 scope，返回标准 `insufficient_scope` challenge；PAT 保持 `forbidden`。
@@ -310,7 +310,7 @@ appearance_import 的 purpose 还支持 portrait-decoration、dialogue-frame，�
 1. 本地开发与打包，并与远端预算对齐：
 
 ```bash
-node tools/channel-app/scripts/channel-app.mjs pack ./my-app --limits ./limits.json
+npx @sealchat/cli app pack ./my-app --limits ./limits.json
 ```
 
 `limits.json` 可直接取自 `channel_app_read({"operation":"catalog","appPackageOnly":true})` 返回的 `runtimeLimits`。

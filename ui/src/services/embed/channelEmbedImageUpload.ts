@@ -3,13 +3,8 @@ import { api, urlBase } from '@/stores/_config'
 import { useUserStore } from '@/stores/user'
 import { useUtilsStore } from '@/stores/utils'
 
-export interface EmbedUploadedImage {
-  attachmentId: string
-  url: string
-  filename: string
-  mimeType: string
-  size: number
-}
+import type { ChannelExtensionScope } from '@/bridge/channelExtensionContext'
+import type { EmbedAttachment } from '@channel-sdk/types'
 
 const MAX_FILENAME_LENGTH = 255
 const UPLOAD_TIMEOUT_MS = 60_000
@@ -46,80 +41,41 @@ const normalizeFile = (file: File | Blob, filename?: string): File => {
   })
 }
 
-const attachmentIdFromResponse = (value: unknown): string => {
-  if (Array.isArray(value)) {
-    if (value.length !== 1) return ''
-    return typeof value[0] === 'string' ? value[0].trim() : ''
-  }
-  return typeof value === 'string' ? value.trim() : ''
-}
-
-const toUploadError = (error: any, fallback: string) => {
-  const status = Number(error?.response?.status)
-  if (status === 401 || status === 403) return new Error('SESSION_EXPIRED: Login required')
-  if (status === 413) return new Error('PAYLOAD_TOO_LARGE: 图片文件过大')
-  return error instanceof Error ? error : new Error(fallback)
-}
-
-const buildAttachmentUrl = (attachmentId: string) => {
+const withURL = (row: EmbedAttachment) => {
   const base = new URL(`${String(urlBase || '').replace(/\/+$/, '')}/`, window.location.href)
-  return new URL(`api/v1/attachment/${encodeURIComponent(attachmentId)}`, base).toString()
+  return { ...row, url: new URL(`api/v1/attachment/${encodeURIComponent(row.attachmentId)}?v=${row.revision}`, base).toString() }
 }
 
-export const uploadChannelEmbedImage = async (
-  file: File | Blob,
-  filename?: string,
-): Promise<EmbedUploadedImage> => {
-  const normalized = normalizeFile(file, filename)
-  const mimeType = normalized.type.trim().toLowerCase()
-  if (!mimeType.startsWith('image/')) throw new Error('INVALID_PARAMS: only image files are supported')
-
-  const utils = useUtilsStore()
-  const sizeLimit = Number(utils.fileSizeLimit)
-
+export const channelAttachmentRequest = async (
+  method: string, params: Record<string, any>, channelId: string, scope: ChannelExtensionScope, check: () => void,
+) => {
   const user = useUserStore()
   if (!user.token || !user.info?.id) throw new Error('SESSION_EXPIRED: Login required')
-
-  const uploadFile = mimeType === 'image/gif' ? normalized : await compressImage(normalized)
-  await assertDecodableImage(uploadFile)
-  if (Number.isFinite(sizeLimit) && sizeLimit > 0 && uploadFile.size > sizeLimit) {
-    throw new Error('PAYLOAD_TOO_LARGE: 图片文件过大')
-  }
-
+  const { file, filename, ...metadata } = params
   const formData = new FormData()
-  formData.append('file', uploadFile, uploadFile.name)
-  const headers = { Authorization: user.token }
-
-  let response
-  try {
-    response = await api.post('api/v1/attachment-upload', formData, {
-      headers,
-      timeout: UPLOAD_TIMEOUT_MS,
-    })
-  } catch (error) {
-    throw toUploadError(error, '上传失败，请稍后重试')
+  formData.append('request', JSON.stringify({ ...metadata, channelId, scope }))
+  if (file) {
+    const sizeLimit = Number(useUtilsStore().fileSizeLimit)
+    let upload = normalizeFile(file, filename)
+    if (method === 'attachments.uploadImage') {
+      if (!upload.type.startsWith('image/')) throw new Error('INVALID_PARAMS')
+      if (upload.type !== 'image/gif') upload = await compressImage(upload)
+    }
+    if (upload.size > 16 * 1024 * 1024 || (sizeLimit > 0 && upload.size > sizeLimit)) throw new Error('PAYLOAD_TOO_LARGE')
+    if (upload.type.startsWith('image/')) await assertDecodableImage(upload)
+    formData.append('file', upload, upload.name)
   }
-
-  const attachmentId = attachmentIdFromResponse(response.data?.ids)
-  if (!attachmentId) throw new Error('INTERNAL_ERROR: upload response did not contain an attachment id')
-
+  check()
   try {
-    await api.post('api/v1/attachment-confirm', {
-      ids: [attachmentId],
-      isTemp: false,
-    }, {
-      headers,
-      timeout: UPLOAD_TIMEOUT_MS,
+    const { data } = await api.post(`api/v1/channel-extension/attachments/${method.slice('attachments.'.length)}`, formData, {
+      headers: { Authorization: user.token }, timeout: UPLOAD_TIMEOUT_MS,
     })
-  } catch (error) {
-    throw toUploadError(error, '附件确认失败，请稍后重试')
-  }
-
-  return {
-    attachmentId,
-    url: buildAttachmentUrl(attachmentId),
-    filename: uploadFile.name,
-    mimeType: uploadFile.type || mimeType,
-    size: uploadFile.size,
+    if (method === 'attachments.list') return { ...data, items: data.items.map(withURL) }
+    return method === 'attachments.delete' ? data : withURL(data)
+  } catch (error: any) {
+    const response = error?.response
+    if (response?.status === 401) throw new Error('SESSION_EXPIRED')
+    if (response?.status === 413) throw new Error('PAYLOAD_TOO_LARGE')
+    throw new Error(response?.data?.code || 'INTERNAL_ERROR')
   }
 }

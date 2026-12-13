@@ -7,6 +7,7 @@
 
 # Test binary, built with `go test -c`
 *.test
+.sealchat-dev/
 
 # Output of the go coverage tool, specifically when used with LiteIDE
 *.out
@@ -21,6 +22,8 @@
 *.test.mjs
 *.test.cjs
 *.test.cts
+!service/channel_attachment_test.go
+!api/channel_attachment_test.go
 ui/scripts/*.cjs
 !ui/scripts/theater-presentation-loop-regression.cjs
 info.db
@@ -99,5 +102,5 @@ api/channel_extension_test.go
 /doc/examples
 /tools/tegaki-board
 /tools/channel-app-battle
-/tools/channel-app/examples
+/tools/sealchat-cli/
 /tools/situation-clock

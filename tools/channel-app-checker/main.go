@@ -5,8 +5,8 @@
 // against channelapp.MemoryHost so the Node adapter can be compared with the
 // production executor. It is not a production sidecar and opens no network.
 //
-//	go run ./tools/channel-app/checker dist/backend/worker.js
-//	go run ./tools/channel-app/checker -cases cases.json dist/backend/worker.js
+//	go run ./tools/channel-app-checker dist/backend/worker.js
+//	go run ./tools/channel-app-checker -cases cases.json dist/backend/worker.js
 package main
 
 import (
