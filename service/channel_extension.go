@@ -213,6 +213,9 @@ func ResolveChannelExtensionScope(actorID, channelID string, scope ChannelExtens
 		}
 		result.App = app
 		result.Capabilities = app.FrontendCapabilities
+		if channelAppHasFrontendInterop(app) {
+			result.Capabilities = append(append([]string{}, app.FrontendCapabilities...), ChannelAppInteropFrontendCapability)
+		}
 		result.StorageOwner = app.StorageOwner()
 	}
 	if result.StorageOwner.Kind == "" {

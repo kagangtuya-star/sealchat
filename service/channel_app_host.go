@@ -238,6 +238,14 @@ func (h *channelAppHost) Call(ctx context.Context, exec *channelapp.Execution, o
 	if err != nil {
 		return nil, err
 	}
+	if info := exec.Info(); info.Kind == channelapp.ExecutionDelegated {
+		if err := checkChannelAppDelegation(info, h.instanceID, h.generation); err != nil {
+			return nil, err
+		}
+	}
+	if channelapp.IsInteropOp(op) || op == channelapp.OpInteropPublish {
+		return channelAppInteropHostOp(ctx, h, resolved, exec, op, args)
+	}
 	capabilities := ChannelAppBackendCapabilitiesFor(resolved)
 	if capability, ok := channelAppOpCapability[op]; ok && !stringSetContains(capabilities, capability) {
 		return nil, channelapp.NewError(channelapp.CodeCapabilityDenied, "%s is not approved for this app", capability)
@@ -258,6 +266,13 @@ func (h *channelAppHost) Call(ctx context.Context, exec *channelapp.Execution, o
 	case channelapp.OpCapabilitiesList:
 		return json.Marshal(capabilities)
 	case channelapp.OpPermissionsGet, channelapp.OpMembersOnline:
+		if op == channelapp.OpPermissionsGet && info.Kind == channelapp.ExecutionDelegated {
+			p, err := interopUserPermissions(resolved, info.UserID, info.ChannelID)
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(p)
+		}
 		if info.Kind != channelapp.ExecutionForeground || info.UserID == "" || info.Lease == "" {
 			return nil, channelapp.NewError(channelapp.CodeUserContextRequired, "foreground execution required")
 		}
@@ -479,6 +494,11 @@ func (h *channelAppHost) Connect(ctx context.Context, exec *channelapp.Execution
 	if !exec.Alive() {
 		return nil, channelapp.NewError(channelapp.CodeSessionExpired, "execution has ended")
 	}
+	if info := exec.Info(); info.Kind == channelapp.ExecutionDelegated {
+		if err := checkChannelAppDelegation(info, h.instanceID, h.generation); err != nil {
+			return nil, err
+		}
+	}
 	resolved, err := h.current()
 	if err != nil {
 		return nil, err
@@ -514,7 +534,7 @@ func (h *channelAppHost) Log(exec *channelapp.Execution, level, message string) 
 var channelAppLogSanitizer = regexp.MustCompile(`[\r\n\t]+`)
 
 func (h *channelAppHost) actor(info channelapp.ExecutionInfo) string {
-	if info.Kind == channelapp.ExecutionForeground && info.UserID != "" {
+	if (info.Kind == channelapp.ExecutionForeground || info.Kind == channelapp.ExecutionDelegated) && info.UserID != "" {
 		return info.UserID
 	}
 	return "channel_app:" + h.instanceID

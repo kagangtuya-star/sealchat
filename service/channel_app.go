@@ -93,6 +93,8 @@ type ChannelAppView struct {
 	MissingCapabilities []string `json:"missingCapabilities,omitempty"`
 	BackendStatus       string   `json:"backendStatus"`
 	Generation          string   `json:"generation,omitempty"`
+	// Approved imports or event exports allow a frontend interop session.
+	Interop bool `json:"interop,omitempty"`
 }
 
 func stringSetContains(values []string, value string) bool {
@@ -151,7 +153,7 @@ func channelAppRequestedCapabilities(manifest ChannelAppManifest) []string {
 			}
 		}
 	}
-	return result
+	return append(result, channelAppInteropCapabilities(manifest)...)
 }
 
 func channelAppGeneration(packageHash string, policyRevision, appRevision int64) string {
@@ -251,7 +253,7 @@ func (r *ResolvedChannelApp) View() *ChannelAppView {
 		Enabled: r.WorldApp.Enabled, Available: true,
 		Readiness:    channelAppReadiness(r.WorldApp.Enabled, len(channelAppMissingConfig(r)) > 0, channelAppRequestedCapabilities(r.Manifest), r.Approved),
 		Capabilities: r.FrontendCapabilities, MissingCapabilities: r.MissingCapabilities,
-		BackendStatus: backend, Generation: r.Generation,
+		BackendStatus: backend, Generation: r.Generation, Interop: r.WorldApp.Enabled && channelAppHasFrontendInterop(r),
 	}
 }
 
@@ -336,6 +338,8 @@ type WorldChannelAppDTO struct {
 	ApprovedCapabilities          []string                         `json:"approvedCapabilities"`
 	EffectiveFrontendCapabilities []string                         `json:"effectiveFrontendCapabilities"`
 	MissingCapabilities           []string                         `json:"missingCapabilities"`
+	RequestedInteropCapabilities  []string                         `json:"requestedInteropCapabilities"`
+	Interop                       *ChannelAppInteropDTO            `json:"interop,omitempty"`
 	HasBackend                    bool                             `json:"hasBackend"`
 	BackendStatus                 string                           `json:"backendStatus"`
 	DefaultScope                  string                           `json:"defaultScope,omitempty"`
@@ -362,7 +366,7 @@ func buildWorldChannelAppDTO(app *model.WorldChannelAppModel, canManage bool) *W
 		Enabled: app.Enabled, PolicyRevision: app.PolicyRevision, Source: "upload",
 		RequestedFrontendCapabilities: []string{}, RequestedBackendCapabilities: []string{},
 		ApprovedCapabilities: decodeStringList(app.ApprovedCapabilitiesJSON), EffectiveFrontendCapabilities: []string{},
-		MissingCapabilities: []string{}, BackendStatus: ChannelAppBackendNone, CanManage: canManage,
+		MissingCapabilities: []string{}, RequestedInteropCapabilities: []string{}, BackendStatus: ChannelAppBackendNone, CanManage: canManage,
 		CreatedAt: app.CreatedAt.UnixMilli(), UpdatedAt: app.UpdatedAt.UnixMilli(),
 	}
 	if app.TemplateRef != "" {
@@ -387,6 +391,10 @@ func buildWorldChannelAppDTO(app *model.WorldChannelAppModel, canManage bool) *W
 		dto.RequestedBackendCapabilities = append(dto.RequestedBackendCapabilities, manifest.Backend.Capabilities...)
 	}
 	dto.EffectiveFrontendCapabilities, dto.MissingCapabilities = channelAppFrontendCapabilities(manifest, dto.ApprovedCapabilities)
+	if interop := channelAppInteropCapabilities(manifest); len(interop) > 0 {
+		dto.RequestedInteropCapabilities = interop
+	}
+	dto.Interop = buildChannelAppInteropDTO(app, manifest, dto.ApprovedCapabilities)
 	dto.Builtins = manifest.Builtins
 	if manifest.Network != nil {
 		dto.NetworkOrigins = manifest.Network.Origins

@@ -100,6 +100,7 @@ type ChannelAppManifest struct {
 	ConfigSchema  map[string]ChannelAppConfigField `json:"configSchema,omitempty"`
 	Network       *ChannelAppManifestNetwork       `json:"network,omitempty"`
 	Builtins      map[string]string                `json:"builtins,omitempty"`
+	Interop       *ChannelAppInterop               `json:"interop,omitempty"`
 }
 
 // EmbedPackageFile is one verified archive entry. Digests are computed while
@@ -242,6 +243,9 @@ func parseChannelAppManifest(data []byte) (ChannelAppManifest, []byte, error) {
 		if stringSetContains(backend.Capabilities, "state") && (stringSetContains(manifest.Frontend.Capabilities, "storage.read") || stringSetContains(manifest.Frontend.Capabilities, "storage.write")) {
 			return manifest, nil, embedPackageErr("backend.state 不能与前端直接存储权限同时使用")
 		}
+	}
+	if err := validateChannelAppInterop(&manifest); err != nil {
+		return manifest, nil, err
 	}
 	if len(manifest.ConfigSchema) > 64 {
 		return manifest, nil, embedPackageErr("configSchema 字段过多")
@@ -458,7 +462,7 @@ func ValidateEmbedPackageZip(zipPath string) (*ValidatedEmbedPackage, error) {
 		if err != nil {
 			return fail(err)
 		}
-		if err := checkChannelAppWorkerRegistrations(*manifest.Backend, registrations); err != nil {
+		if err := checkChannelAppWorkerRegistrations(manifest, registrations); err != nil {
 			return fail(err)
 		}
 	}
@@ -676,8 +680,30 @@ func channelAppWorkerErrorText(err error) string {
 // checkChannelAppWorkerRegistrations keeps handlers consistent with the
 // manifest: events come only from declared subscriptions, external entries
 // need their declared capability.
-func checkChannelAppWorkerRegistrations(backend ChannelAppManifestBackend, registrations channelapp.Registrations) error {
+func checkChannelAppWorkerRegistrations(manifest ChannelAppManifest, registrations channelapp.Registrations) error {
+	backend := *manifest.Backend
+	interopHandlers := map[string]bool{}
+	if manifest.Interop != nil {
+		for appID, item := range manifest.Interop.Imports {
+			for _, topic := range item.Events {
+				interopHandlers[channelapp.InteropEventTopic(appID, topic)] = true
+			}
+		}
+		if manifest.Interop.Exports != nil {
+			for name := range manifest.Interop.Exports.RPC {
+				if !stringSetContains(registrations.RPC, name) {
+					return embedPackageErr("interop.exports.rpc 声明了 %s，但 %s 未注册该 RPC", name, ChannelAppBackendEntry)
+				}
+			}
+		}
+	}
 	for _, topic := range registrations.Events {
+		if strings.HasPrefix(topic, "interop:") {
+			if !interopHandlers[topic] {
+				return embedPackageErr("%s 订阅了未在 interop.imports 声明的应用事件：%s", ChannelAppBackendEntry, strings.TrimPrefix(topic, "interop:"))
+			}
+			continue
+		}
 		if !stringSetContains(backend.Subscriptions, topic) {
 			return embedPackageErr("%s 订阅了未在 backend.subscriptions 声明的事件：%s", ChannelAppBackendEntry, topic)
 		}
