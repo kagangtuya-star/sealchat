@@ -252,12 +252,25 @@ func (r *Runtime) Invoke(ctx context.Context, inv Invocation) (json.RawMessage, 
 		if inv.UserID == "" || inv.Lease == "" {
 			return nil, NewError(CodeUserContextRequired, "foreground execution requires a session lease")
 		}
+	case ExecutionDelegated:
+		if inv.UserID == "" || inv.Lease == "" {
+			return nil, NewError(CodeUserContextRequired, "delegated execution requires a user and a delegation lease")
+		}
+		if inv.Caller == nil || (inv.Caller.Type != "app" && inv.Caller.Type != "mcp") {
+			return nil, NewError(CodeInvalidParams, "delegated execution requires a trusted caller")
+		}
+		if inv.Target.Type != TargetRPC {
+			return nil, NewError(CodeInvalidParams, "delegated executions only run rpc handlers")
+		}
 	case ExecutionBackground, ExecutionExternal:
 		if inv.UserID != "" || inv.Lease != "" {
 			return nil, NewError(CodeInvalidParams, "only foreground executions carry a user")
 		}
 	default:
 		return nil, NewError(CodeInvalidParams, "unknown execution kind")
+	}
+	if inv.Kind != ExecutionDelegated && (inv.Caller != nil || inv.ReadOnly) {
+		return nil, NewError(CodeInvalidParams, "only delegated executions carry a caller")
 	}
 	if len(inv.Input) > r.limits.MaxPayloadBytes {
 		return nil, NewError(CodePayloadTooLarge, "input exceeds %d bytes", r.limits.MaxPayloadBytes)
@@ -385,3 +398,5 @@ func (rejectingHost) Connect(context.Context, *Execution, json.RawMessage, func(
 func (rejectingHost) Log(*Execution, string, string) {}
 
 var errNotInitializing = errors.New("handlers can only be registered during module initialization")
+
+var errNotObject = errors.New("argument must be an object")

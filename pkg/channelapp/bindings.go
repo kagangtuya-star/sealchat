@@ -3,6 +3,7 @@ package channelapp
 import (
 	_ "embed"
 	"encoding/json"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -11,6 +12,11 @@ import (
 
 //go:embed collaboration.js
 var collaborationSource string
+
+//go:embed interop.js
+var interopSource string
+
+var interopAppIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 
 // installGlobals exposes the Host API V1. There is no require, process,
 // filesystem, module loader or reflection bridge: only explicit functions
@@ -189,6 +195,9 @@ func (r *Runtime) installGlobals() error {
 	shared := module.ToObject(vm)
 	_ = root.Set("realtime", shared.Get("realtime"))
 	_ = root.Set("state", shared.Get("state"))
+	if err := r.installInterop(root); err != nil {
+		return err
+	}
 	r.handlers.realtime, _ = goja.AssertFunction(shared.Get("dispatch"))
 	r.handlers.stateRead, _ = goja.AssertFunction(shared.Get("read"))
 	for _, value := range []*goja.Object{rpc, events, permissions, members, capabilities, storage, config, secrets, messages, network, channel, external, root} {
@@ -215,6 +224,59 @@ func (r *Runtime) installGlobals() error {
 		})
 	}
 	return vm.Set("console", console)
+}
+
+// installInterop exposes sealchat.apps and sealchat.interop. Every native is
+// a host operation taking one JSON object; interop.on registers an event
+// handler under the internal key InteropEventTopic(appId, topic).
+func (r *Runtime) installInterop(root *goja.Object) error {
+	vm := r.vm
+	native := vm.NewObject()
+	pass := func(call goja.FunctionCall) (goja.Value, error) {
+		if _, ok := call.Argument(0).(*goja.Object); !ok {
+			return nil, errNotObject
+		}
+		return call.Argument(0), nil
+	}
+	for name, op := range map[string]string{
+		"list": OpAppsList, "resolve": OpAppsResolve, "describe": OpAppsDescribe, "call": OpAppsCall,
+		"storageGet": OpAppsStorageGet, "storageList": OpAppsStorageList, "storageSet": OpAppsStorageSet,
+		"storageDelete": OpAppsStorageDelete, "bindingList": OpAppsBindingList, "bindingSet": OpAppsBindingSet,
+		"bindingDelete": OpAppsBindingDelete, "publish": OpInteropPublish,
+	} {
+		_ = native.Set(name, r.hostOp(op, pass))
+	}
+	_ = native.Set("on", func(call goja.FunctionCall) goja.Value {
+		r.requireInit()
+		appID := call.Argument(0).String()
+		topic := call.Argument(1).String()
+		r.requireFunction(call.Argument(2))
+		if !interopAppIDPattern.MatchString(appID) || !topicPattern.MatchString(topic) {
+			r.throw(NewError(CodeInvalidParams, "invalid interop event"))
+		}
+		key := InteropEventTopic(appID, topic)
+		if _, exists := r.handlers.events[key]; !exists && len(r.handlers.events) >= 64 {
+			r.throw(NewError(CodeQuotaExceeded, "too many event topics"))
+		}
+		if len(r.handlers.events[key]) >= 8 {
+			r.throw(NewError(CodeQuotaExceeded, "too many handlers for %s", topic))
+		}
+		r.handlers.events[key] = append(r.handlers.events[key], call.Argument(2))
+		return goja.Undefined()
+	})
+	source, err := vm.RunString(interopSource)
+	if err != nil {
+		return err
+	}
+	install, _ := goja.AssertFunction(source)
+	module, err := install(goja.Undefined(), native, vm.ToValue(r.requireInit))
+	if err != nil {
+		return err
+	}
+	shared := module.ToObject(vm)
+	_ = root.Set("apps", shared.Get("apps"))
+	_ = root.Set("interop", shared.Get("interop"))
+	return nil
 }
 
 func (r *Runtime) requireInit() {
@@ -277,6 +339,10 @@ func (r *Runtime) hostOp(op string, build func(goja.FunctionCall) (goja.Value, e
 			return fail(NewError(CodeSessionExpired, "execution has ended"))
 		case op == OpMessagesSend && exec.info.Kind != ExecutionForeground:
 			return fail(NewError(CodeUserContextRequired, "messages.send requires a foreground execution"))
+		case exec.info.Kind == ExecutionDelegated && IsInteropOp(op):
+			return fail(NewError(CodeCallDepthExceeded, "a delegated execution cannot call another app"))
+		case exec.info.ReadOnly && IsMutatingOp(op):
+			return fail(NewError(CodeReadOnly, "%s is not allowed in a read-only execution", op))
 		}
 		value, err := build(call)
 		if err != nil {

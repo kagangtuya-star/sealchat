@@ -475,16 +475,27 @@ func (r *Runtime) startInvocation(job *invocationJob) {
 	if inv.Kind != ExecutionForeground && channelID == "" {
 		channelID = r.backgroundChannel()
 	}
+	var onSettle func(*Error)
 	parent := r.baseCtx
-	if inv.Kind == ExecutionExternal {
+	if inv.Kind == ExecutionExternal || inv.Kind == ExecutionDelegated {
+		// A delegated execution never outlives the call that started it: when
+		// the caller's execution, connection or MCP request ends, so does it.
 		parent = job.ctx
 	}
 	exec := r.executionWithParent(parent, inv.Kind, source, inv.UserID, channelID, inv.Lease, job.deadline)
-	if inv.Kind == ExecutionForeground && inv.Permissions != nil {
+	if (inv.Kind == ExecutionForeground || inv.Kind == ExecutionDelegated) && inv.Permissions != nil {
 		snapshot := *inv.Permissions
 		exec.permissions = &snapshot
 	}
-	var onSettle func(*Error)
+	if inv.Kind == ExecutionDelegated {
+		caller := *inv.Caller
+		exec.info.Caller = &caller
+		exec.info.ReadOnly = inv.ReadOnly
+		exec.info.RequestID = truncate(inv.RequestID, 128)
+		exec.info.Source = "interop"
+		stop := context.AfterFunc(r.baseCtx, func() { exec.end(context.Cause(r.baseCtx)) })
+		onSettle = func(*Error) { stop() }
+	}
 	if inv.Kind == ExecutionExternal {
 		// External credentials can be revoked mid-execution (token reset):
 		// end the execution at once so its later Host calls are rejected.
@@ -769,7 +780,7 @@ func (r *Runtime) makeContext(exec *Execution, extra map[string]goja.Value) goja
 	} else {
 		_ = object.Set("channelId", goja.Null())
 	}
-	if info.Kind == ExecutionForeground && info.UserID != "" {
+	if (info.Kind == ExecutionForeground || info.Kind == ExecutionDelegated) && info.UserID != "" {
 		user := r.vm.NewObject()
 		_ = user.Set("id", info.UserID)
 		if p := exec.permissions; p != nil {
@@ -797,6 +808,26 @@ func (r *Runtime) makeContext(exec *Execution, extra map[string]goja.Value) goja
 	r.freezeValue(instance)
 	_ = object.Set("instance", instance)
 	_ = object.Set("deadline", info.Deadline.UnixMilli())
+	if info.Kind == ExecutionDelegated && info.Caller != nil {
+		caller := r.vm.NewObject()
+		_ = caller.Set("type", info.Caller.Type)
+		// Fixed key order: scripts may serialize ctx.caller.
+		for _, field := range [...]struct{ key, value string }{
+			{"appId", info.Caller.AppID}, {"instanceId", info.Caller.InstanceID}, {"channelId", info.Caller.ChannelID},
+		} {
+			if field.value != "" {
+				_ = caller.Set(field.key, field.value)
+			} else {
+				_ = caller.Set(field.key, goja.Null())
+			}
+		}
+		r.freezeValue(caller)
+		_ = object.Set("caller", caller)
+		_ = object.Set("readOnly", info.ReadOnly)
+		_ = object.Set("requestId", info.RequestID)
+		_ = object.Set("worldId", r.instance.WorldID)
+		_ = object.Set("instanceId", r.instance.InstanceID)
+	}
 	for key, value := range extra {
 		_ = object.Set(key, value)
 	}
@@ -813,6 +844,9 @@ func (r *Runtime) freezeValue(value goja.Value) {
 func (r *Runtime) setTimer(call goja.FunctionCall, repeat bool) goja.Value {
 	if r.initializing {
 		r.throw(NewError(CodeNotSupported, "timers cannot start during module initialization"))
+	}
+	if r.current != nil && r.current.info.ReadOnly {
+		r.throw(NewError(CodeReadOnly, "read-only executions cannot schedule deferred work"))
 	}
 	fn, ok := goja.AssertFunction(call.Argument(0))
 	if !ok {
@@ -844,6 +878,9 @@ func (r *Runtime) setTimer(call goja.FunctionCall, repeat bool) goja.Value {
 }
 
 func (r *Runtime) clearTimer(call goja.FunctionCall) goja.Value {
+	if r.current != nil && r.current.info.ReadOnly {
+		r.throw(NewError(CodeReadOnly, "read-only executions cannot cancel timers"))
+	}
 	id := call.Argument(0).ToInteger()
 	if item, ok := r.timers[id]; ok {
 		item.timer.Stop()
@@ -912,6 +949,8 @@ func (r *Runtime) connectSocket(call goja.FunctionCall) goja.Value {
 		return fail(NewError(CodeNotSupported, "network is unavailable during module initialization"))
 	case exec == nil:
 		return fail(NewError(CodeContextChanged, "no active execution"))
+	case exec.info.ReadOnly:
+		return fail(NewError(CodeReadOnly, "read-only executions cannot open sockets"))
 	case !exec.Alive():
 		return fail(NewError(CodeSessionExpired, "execution has ended"))
 	case len(r.sockets) >= r.limits.MaxSockets:
@@ -1019,6 +1058,10 @@ func (r *Runtime) socketHandle(item *jsSocket) goja.Value {
 			_ = reject(r.jsError(NewError(CodeSessionExpired, "socket or execution is closed")))
 			return r.vm.ToValue(promise)
 		}
+		if exec.info.ReadOnly {
+			_ = reject(r.jsError(NewError(CodeReadOnly, "read-only executions cannot send socket frames")))
+			return r.vm.ToValue(promise)
+		}
 		data := call.Argument(0).String()
 		if len(data) > r.limits.MaxPayloadBytes {
 			_ = reject(r.jsError(NewError(CodePayloadTooLarge, "frame exceeds %d bytes", r.limits.MaxPayloadBytes)))
@@ -1042,6 +1085,9 @@ func (r *Runtime) socketHandle(item *jsSocket) goja.Value {
 		return r.vm.ToValue(promise)
 	})
 	_ = handle.Set("close", func(call goja.FunctionCall) goja.Value {
+		if r.current != nil && r.current.info.ReadOnly {
+			r.throw(NewError(CodeReadOnly, "read-only executions cannot close sockets"))
+		}
 		if !item.closed && item.socket != nil {
 			item.closed = true
 			code := int(call.Argument(0).ToInteger())

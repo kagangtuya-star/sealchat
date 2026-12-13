@@ -27,6 +27,11 @@ const (
 	ExecutionBackground ExecutionKind = "background"
 	// External executions come from the world-app token gateway; no user.
 	ExecutionExternal ExecutionKind = "external"
+	// Delegated executions run an exported RPC of this app on behalf of a
+	// real user who reached it through another app or an MCP credential
+	// (App Interop). They carry the user, a host-issued delegation lease and
+	// the trusted caller; they can never start another delegation.
+	ExecutionDelegated ExecutionKind = "delegated"
 )
 
 // Stable public error codes, shared with the Embed protocol and the Node
@@ -50,6 +55,27 @@ const (
 	CodeConfigRequired         = "CONFIG_REQUIRED"
 	CodeAppError               = "APP_ERROR"
 	CodeInternal               = "INTERNAL_ERROR"
+
+	// App Interop codes. Resolution errors never name inaccessible
+	// instances; READ_ONLY and the call-chain codes come from the runtime.
+	CodeReadOnly               = "READ_ONLY"
+	CodeCallDepthExceeded      = "CALL_DEPTH_EXCEEDED"
+	CodeCallCycleDetected      = "CALL_CYCLE_DETECTED"
+	CodeAppNotFound            = "APP_NOT_FOUND"
+	CodeAppAmbiguous           = "APP_AMBIGUOUS"
+	CodeAppDisabled            = "APP_DISABLED"
+	CodeAppNotReady            = "APP_NOT_READY"
+	CodeInstanceNotFound       = "INSTANCE_NOT_FOUND"
+	CodeInstanceMismatch       = "INSTANCE_MISMATCH"
+	CodeAppBindingStale        = "APP_BINDING_STALE"
+	CodeAppDependencyMissing   = "APP_DEPENDENCY_MISSING"
+	CodeAppVersionIncompatible = "APP_VERSION_INCOMPATIBLE"
+	CodeAppMethodNotFound      = "APP_METHOD_NOT_FOUND"
+	CodeAppMethodNotExported   = "APP_METHOD_NOT_EXPORTED"
+	CodeAppStorageDenied       = "APP_STORAGE_DENIED"
+	CodeAppEventDenied         = "APP_EVENT_DENIED"
+	CodeIdempotencyConflict    = "IDEMPOTENCY_CONFLICT"
+	CodeResultUnknown          = "RESULT_UNKNOWN"
 )
 
 // PublicErrorCodes may cross the script boundary in either direction.
@@ -58,6 +84,10 @@ var PublicErrorCodes = []string{
 	CodeChannelContextRequired, CodeContextChanged, CodeSessionExpired, CodeRevisionConflict,
 	CodeRuntimeBusy, CodeTimeout, CodeNotSupported, CodeNotFound, CodePayloadTooLarge,
 	CodeQuotaExceeded, CodeRateLimited, CodeConfigRequired, CodeAppError, CodeInternal,
+	CodeReadOnly, CodeCallDepthExceeded, CodeCallCycleDetected, CodeAppNotFound, CodeAppAmbiguous,
+	CodeAppDisabled, CodeAppNotReady, CodeInstanceNotFound, CodeInstanceMismatch, CodeAppBindingStale,
+	CodeAppDependencyMissing, CodeAppVersionIncompatible, CodeAppMethodNotFound, CodeAppMethodNotExported,
+	CodeAppStorageDenied, CodeAppEventDenied, CodeIdempotencyConflict, CodeResultUnknown,
 }
 
 func isPublicErrorCode(code string) bool {
@@ -141,8 +171,9 @@ type Target struct {
 }
 
 // Invocation is one host-initiated execution. UserID and Lease are only
-// accepted for foreground executions and always come from the transport's
-// authenticated connection, never from Input.
+// accepted for foreground and delegated executions and always come from the
+// transport's authenticated connection or the host's delegation registry,
+// never from Input. Caller, ReadOnly and RequestID are delegated-only.
 type Invocation struct {
 	Kind        ExecutionKind
 	Target      Target
@@ -151,6 +182,18 @@ type Invocation struct {
 	ChannelID   string
 	Lease       string
 	Input       json.RawMessage
+	Caller      *Caller
+	ReadOnly    bool
+	RequestID   string
+}
+
+// Caller is the trusted origin of a delegated execution, built by the host.
+// Type is "app" (another channel app instance) or "mcp".
+type Caller struct {
+	Type       string `json:"type"`
+	AppID      string `json:"appId,omitempty"`
+	InstanceID string `json:"instanceId,omitempty"`
+	ChannelID  string `json:"channelId,omitempty"`
 }
 
 // UserPermissions is a host snapshot, never decoded from worker input.
@@ -170,6 +213,9 @@ type ExecutionInfo struct {
 	ChannelID string        `json:"channelId,omitempty"`
 	Lease     string        `json:"-"`
 	Deadline  time.Time     `json:"deadline"`
+	Caller    *Caller       `json:"caller,omitempty"`
+	ReadOnly  bool          `json:"readOnly,omitempty"`
+	RequestID string        `json:"requestId,omitempty"`
 }
 
 // Execution is the unforgeable record behind one invocation, timer tick,
@@ -233,7 +279,42 @@ const (
 	OpChannelGet           = "channel.get"
 	OpExternalWSSend       = "external.ws.send"
 	OpExternalWSClose      = "external.ws.close"
+
+	// App Interop: the host resolves, authorizes and delegates; the runtime
+	// only forwards JSON and enforces depth and read-only rules.
+	OpAppsList          = "apps.list"
+	OpAppsResolve       = "apps.resolve"
+	OpAppsDescribe      = "apps.describe"
+	OpAppsCall          = "apps.call"
+	OpAppsStorageGet    = "apps.storage.get"
+	OpAppsStorageList   = "apps.storage.list"
+	OpAppsStorageSet    = "apps.storage.set"
+	OpAppsStorageDelete = "apps.storage.delete"
+	OpAppsBindingList   = "apps.binding.list"
+	OpAppsBindingSet    = "apps.binding.set"
+	OpAppsBindingDelete = "apps.binding.delete"
+	OpInteropPublish    = "interop.publish"
 )
+
+// IsInteropOp reports whether op reaches another app instance. Delegated
+// executions may not perform these (maximum delegation depth is one).
+func IsInteropOp(op string) bool { return strings.HasPrefix(op, "apps.") }
+
+// IsMutatingOp reports whether op can change data or cause a side effect
+// outside the runtime. Read-only delegated executions are refused these.
+func IsMutatingOp(op string) bool {
+	switch op {
+	case OpStorageSet, OpStorageDelete, OpEventsPublish, OpEventsPublishChannel, OpEventsPublishTo,
+		OpMessagesSend, OpNetFetch, OpExternalWSSend, OpExternalWSClose,
+		OpAppsCall, OpAppsStorageSet, OpAppsStorageDelete, OpAppsBindingSet, OpAppsBindingDelete, OpInteropPublish:
+		return true
+	}
+	return false
+}
+
+// InteropEventTopic is the internal handler key for an imported app event,
+// registered with sealchat.interop.on(appId, topic, handler).
+func InteropEventTopic(appID, topic string) string { return "interop:" + appID + ":" + topic }
 
 // Host implements the controlled Host API. Call runs on a host goroutine,
 // receives only copyable JSON and must honour ctx (the execution context).

@@ -27,6 +27,9 @@ type MemoryHost struct {
 	Frames       []MemoryFrame
 	Logs         []string
 	Calls        int
+	// Interop, when set, serves apps.* and interop.* operations (tests and
+	// the parity checker plug a fake resolver here).
+	Interop func(ctx context.Context, exec *Execution, op string, args json.RawMessage) (json.RawMessage, error)
 }
 
 type memoryDocument struct {
@@ -100,6 +103,9 @@ var memoryOpCapability = map[string]string{
 func (h *MemoryHost) Call(ctx context.Context, exec *Execution, op string, args json.RawMessage) (json.RawMessage, error) {
 	if !exec.Alive() {
 		return nil, NewError(CodeSessionExpired, "execution has ended")
+	}
+	if (IsInteropOp(op) || op == OpInteropPublish) && h.Interop != nil {
+		return h.Interop(ctx, exec, op, args)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
