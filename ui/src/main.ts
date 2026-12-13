@@ -114,6 +114,9 @@ router.beforeEach(async (to, from, next) => {
       }
     }
     chat.disableObserverMode();
+    if (to.name === 'home' && (!chat.currentWorldId || !await chat.ensureWorldReady())) {
+      return next({ name: 'world-lobby', replace: true });
+    }
     return next();
   }
 

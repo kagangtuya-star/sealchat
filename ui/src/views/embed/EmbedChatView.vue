@@ -1051,6 +1051,8 @@ const initialize = async () => {
     await chat.ensureWorldReady();
     if (initialWorldId.value) {
       chat.setCurrentWorld(initialWorldId.value);
+    } else if (!chat.currentWorldId && chat.joinedWorldIds.length) {
+      chat.setCurrentWorld(chat.joinedWorldIds[0]);
     }
     // 小剧场以 query 中的 worldId + channelId 为初始频道的权威来源：
     // 让初始化期间（含 WS 连接就绪时）的默认频道自动回退优先解析到该频道，避免先进入大厅/上次频道再跳转。

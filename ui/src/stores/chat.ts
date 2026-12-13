@@ -278,6 +278,7 @@ interface ChatState {
   botListCacheUpdatedAt: number;
   favoriteWorldIds: string[];
   archivedWorldIds: string[];
+  joinedWorldRequest: number;
   channelIcOocRoleConfig: Record<string, ChannelIcOocRoleConfig>;
   // 临时显示的归档频道（查看归档频道时使用，切换后清除）
   temporaryArchivedChannel: SChannel | null;
@@ -1062,6 +1063,7 @@ let wsLastForegroundRecoverAt = 0;
 let wsReconnectTimer: number | null = null;
 let wsConnectionEpoch = 0;
 let wsConnectInFlight = false;
+let worldInit: { userId: string; pending: Promise<unknown> } | null = null;
 let wsReconnectSuppressedEpoch = 0;
 let observerSessionInitInFlight: {
   epoch: number;
@@ -1289,7 +1291,8 @@ export const useChatStore = defineStore({
         return [];
       }
 	    })(),
-	    archivedWorldIds: [],
+    archivedWorldIds: [],
+    joinedWorldRequest: 0,
 	    channelIcOocRoleConfig: {},
     temporaryArchivedChannel: null,
     multiSelect: null,
@@ -1434,6 +1437,7 @@ export const useChatStore = defineStore({
         });
       }
       if (normalizedWorldId) {
+        this.joinedWorldRequest++;
         this.setCurrentWorld(normalizedWorldId);
         if (!this.joinedWorldIds.includes(normalizedWorldId)) {
           this.joinedWorldIds = [normalizedWorldId];
@@ -1463,6 +1467,7 @@ export const useChatStore = defineStore({
       this.observerChannelId = '';
       this.observerSlug = '';
       this.joinedWorldIds = [];
+      worldInit = null;
       this.setFilterState({ whisperOnly: false, fromTime: null, toTime: null });
       if (this.subject) {
         this.disconnect('observer-disable');
@@ -1856,11 +1861,12 @@ export const useChatStore = defineStore({
         return;
       }
 
-      await this.ensureWorldReady();
-      if (this.curChannel?.id) {
-        await this.channelSwitchTo(this.curChannel?.id);
+      if (await this.ensureWorldReady()) {
+        if (this.curChannel?.id) {
+          await this.channelSwitchTo(this.curChannel.id);
+        }
+        await this.channelList(this.currentWorldId, true);
       }
-      await this.channelList(this.currentWorldId, true);
       await this.ChannelPrivateList();
       await this.channelMembersCountRefresh();
 
@@ -2055,37 +2061,46 @@ export const useChatStore = defineStore({
         }
         return;
       }
-      if (this.joinedWorldIds.length) {
-        const current = this.currentWorldId ? String(this.currentWorldId).trim() : '';
-        if (current && this.joinedWorldIds.includes(current)) {
+      const userId = useUserStore().info.id;
+      if (!this.joinedWorldIds.length) {
+        if (!worldInit || worldInit.userId !== userId) {
+          const pending = this.refreshJoinedWorldState().finally(() => {
+            if (worldInit?.pending === pending) worldInit = null;
+          });
+          worldInit = { userId, pending };
+        }
+        try {
+          await worldInit.pending;
+        } catch (err) {
+          console.warn('initWorlds failed', err);
           return;
         }
-        const stored = readScopedLocalStorage('currentWorldId');
-        if (stored && this.joinedWorldIds.includes(stored)) {
-          this.currentWorldId = stored;
-        }
-        return;
       }
-      try {
-        await this.refreshJoinedWorldState();
-        const current = this.currentWorldId ? String(this.currentWorldId).trim() : '';
-        if (current && this.joinedWorldIds.includes(current)) {
-          this.currentWorldId = current;
-          return;
-        }
-        const stored = readScopedLocalStorage('currentWorldId');
-        if (stored && this.joinedWorldIds.includes(stored)) {
-          this.currentWorldId = stored;
-        } else if (this.joinedWorldIds.length) {
-          this.currentWorldId = this.joinedWorldIds[0];
-          writeScopedLocalStorage('currentWorldId', this.currentWorldId);
-        }
-      } catch (err) {
-        console.warn('initWorlds failed', err);
+      if (this.observerMode || useUserStore().info.id !== userId) return;
+      const current = this.currentWorldId;
+      if (current && (this.joinedWorldIds.includes(current) || this.archivedWorldIds.includes(current))) return;
+      const stored = readScopedLocalStorage('currentWorldId');
+      if (stored && this.joinedWorldIds.includes(stored)) {
+        this.currentWorldId = stored;
+      } else if (current) {
+        this.currentWorldId = '';
+        writeScopedLocalStorage('currentWorldId', '');
       }
     },
 
+    setJoinedWorldItems(items: ChatState['myWorldCache']['owned']) {
+      this.joinedWorldRequest++;
+      this.joinedWorldIds = items.map(item => item.world.id);
+      const userId = useUserStore().info.id;
+      this.myWorldCache = {
+        owned: items.filter(item => item.world.ownerId === userId),
+        joined: items.filter(item => item.world.ownerId !== userId),
+      };
+    },
+
     async refreshJoinedWorldState() {
+      const request = ++this.joinedWorldRequest;
+      const userId = useUserStore().info.id;
       const joinedAtStart = new Set(this.joinedWorldIds);
       const pageSize = 50;
       let page = 1;
@@ -2098,11 +2113,13 @@ export const useChatStore = defineStore({
           params: { joined: true, page, pageSize },
         });
         const data = resp.data;
+        if (request !== this.joinedWorldRequest || userId !== useUserStore().info.id) return;
         const items = Array.isArray(data?.items) ? data.items : [];
         const nextTotal = typeof data?.total === 'number' && data.total >= 0 ? data.total : items.length;
         const nextPageSize = typeof data?.pageSize === 'number' && data.pageSize > 0 ? data.pageSize : pageSize;
         total = nextTotal;
 
+        if (Array.isArray(data?.archivedWorldIds)) this.archivedWorldIds = data.archivedWorldIds;
         if (Array.isArray(data?.favoriteWorldIds)) {
           this.favoriteWorldIds = data.favoriteWorldIds;
           this.persistFavoriteWorlds();
@@ -2134,10 +2151,7 @@ export const useChatStore = defineStore({
           currentItems.push({ world: this.worldMap[worldId] });
         }
       }
-      this.joinedWorldIds = currentItems.map((item: any) => item.world.id);
-      const owned = currentItems.filter((item: any) => item?.world?.ownerId === useUserStore().info.id);
-      const joined = currentItems.filter((item: any) => item?.world?.ownerId !== useUserStore().info.id);
-      this.myWorldCache = { owned, joined };
+      this.setJoinedWorldItems(currentItems);
 
       return {
         items: currentItems,
@@ -2155,57 +2169,42 @@ export const useChatStore = defineStore({
         return !!this.currentWorldId;
       }
       await this.initWorlds();
-      if (!this.currentWorldId && this.joinedWorldIds.length) {
-        this.setCurrentWorld(this.joinedWorldIds[0]);
-      }
       return !!this.currentWorldId;
     },
 
-	    async worldList(params?: { page?: number; pageSize?: number; joined?: boolean; keyword?: string; archived?: boolean; includeArchived?: boolean }) {
-	      const resp = await api.get('/api/v1/worlds', { params });
-	      const data = resp.data;
-      if (Array.isArray(data?.items)) {
-        data.items.forEach((item: any) => {
-          if (item?.world?.id) {
-            this.worldMap[item.world.id] = item.world;
-          }
-        });
-      }
-	      if (Array.isArray(data?.favoriteWorldIds)) {
-	        this.favoriteWorldIds = data.favoriteWorldIds;
-	        this.persistFavoriteWorlds();
-	      }
-	      if (Array.isArray(data?.archivedWorldIds)) {
-	        this.archivedWorldIds = data.archivedWorldIds;
-	      }
-	      if (params?.archived) {
-	        this.archivedWorldCache = data;
-	      } else {
-	        this.worldListCache = data;
-	      }
-	      return data;
-	    },
+    async worldList(params: { page: number; pageSize: number; joined: boolean; keyword?: string; archived?: boolean; includeArchived?: boolean; visibility?: string }) {
+      const resp = await api.get('/api/v1/worlds', { params });
+      return resp.data;
+    },
 
-    async worldListExplore(params?: { page?: number; pageSize?: number; keyword?: string; visibility?: string; joined?: boolean }) {
-      const resp = await api.get('/api/v1/worlds', {
-        params: {
-          page: params?.page || 1,
-          pageSize: params?.pageSize || 50,
-          visibility: params?.visibility || 'public',
-          joined: params?.joined,
-          keyword: params?.keyword,
-        },
-      });
-      const data = resp.data;
-      if (Array.isArray(data?.items)) {
-        data.items.forEach((item: any) => {
-          if (item?.world?.id) {
-            this.worldMap[item.world.id] = item.world;
-          }
-        });
+    // Only commit a page after the lobby has accepted its request sequence.
+    applyWorldPage(data: NonNullable<ChatState['worldListCache']> & { favoriteWorldIds?: string[]; archivedWorldIds?: string[] }, mode: ChatState['worldLobbyMode'], keyword: string) {
+      for (const item of data.items) {
+        if (item?.world?.id) this.worldMap[item.world.id] = item.world;
       }
-      this.exploreWorldCache = data;
-      return data;
+      if (Array.isArray(data.favoriteWorldIds)) {
+        this.favoriteWorldIds = data.favoriteWorldIds;
+        this.persistFavoriteWorlds();
+      }
+      if (Array.isArray(data.archivedWorldIds)) this.archivedWorldIds = data.archivedWorldIds;
+      if (mode === 'archive') {
+        this.archivedWorldCache = data;
+      } else if (mode === 'explore') {
+        this.exploreWorldCache = data;
+      } else {
+        this.worldListCache = data;
+        if (!keyword && data.page === 1 && data.items.length === data.total) {
+          this.setJoinedWorldItems(data.items);
+        } else {
+          // A filtered or paginated result proves membership only for its own rows.
+          for (const { world } of data.items) {
+            if (!this.joinedWorldIds.includes(world.id)) this.joinedWorldIds.push(world.id);
+          }
+          if (!keyword && data.page === 1) {
+            void this.refreshJoinedWorldState().catch(() => console.warn('刷新已加入世界失败'));
+          }
+        }
+      }
     },
 
     async createWorld(payload: {
@@ -2235,7 +2234,7 @@ export const useChatStore = defineStore({
 
     persistFavoriteWorlds() {
       if (typeof window === 'undefined') return;
-      localStorage.setItem('favoriteWorldIds', JSON.stringify(this.favoriteWorldIds));
+      writeScopedLocalStorage('favoriteWorldIds', JSON.stringify(this.favoriteWorldIds));
     },
 
     async fetchFavoriteWorlds() {
@@ -2282,7 +2281,7 @@ export const useChatStore = defineStore({
         this.joinedWorldIds.push(worldId);
       }
       this.setCurrentWorld(worldId);
-      await this.channelList(worldId, true, { autoSwitch: options?.autoSwitch, connectionTimeoutMs: options?.connectionTimeoutMs });
+      await this.channelList(worldId, true, { autoSwitch: options?.autoSwitch, connectionTimeoutMs: options?.connectionTimeoutMs ?? 10000 });
     },
 
     async leaveWorld(worldId: string) {
@@ -2552,11 +2551,13 @@ export const useChatStore = defineStore({
         await this.initObserverSession();
         return;
       }
-      if (!this.joinedWorldIds.includes(worldId)) {
-        await this.joinWorld(worldId, { autoSwitch: false, connectionTimeoutMs: options?.connectionTimeoutMs });
+      const connectionTimeoutMs = options?.connectionTimeoutMs ?? 10000;
+      await this.ensureConnectionReady({ timeoutMs: connectionTimeoutMs });
+      if (!this.joinedWorldIds.includes(worldId) && !this.archivedWorldIds.includes(worldId)) {
+        await this.joinWorld(worldId, { autoSwitch: false, connectionTimeoutMs });
       } else {
         this.setCurrentWorld(worldId);
-        await this.channelList(worldId, options?.force ?? true, { autoSwitch: false, connectionTimeoutMs: options?.connectionTimeoutMs });
+        await this.channelList(worldId, options?.force ?? true, { autoSwitch: false, connectionTimeoutMs });
       }
       if (this.currentWorldId !== worldId) return;
       const currentChannelId = this.curChannel?.id ? String(this.curChannel.id).trim() : '';

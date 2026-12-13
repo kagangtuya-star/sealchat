@@ -498,6 +498,13 @@ onBeforeUnmount(() => {
           <n-button @click="handleDeepLink">重试进入世界</n-button>
         </n-alert>
         <n-spin v-if="deepLinkPending" show description="正在连接目标世界..." />
+        <n-alert
+          v-if="!deepLinkPending && !deepLinkError && !chat.isObserver && !chat.curChannel && chat.channelTreeReady[chat.currentWorldId] && !chat.channelTree.length"
+          type="warning"
+          title="当前世界没有可访问的频道"
+        >
+          <n-button size="small" @click="router.push({ name: 'world-lobby' })">返回世界大厅</n-button>
+        </n-alert>
         <div class="sc-discussion-host">
           <div class="sc-discussion-host__main">
             <div
