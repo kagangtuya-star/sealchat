@@ -67,6 +67,7 @@ import {
   writeWorkbenchViewState,
   type WorkbenchDraft,
   type WorkbenchLocalViewState,
+  type WorkbenchPanelToolbarPref,
 } from './viewState'
 import { publishWorkbenchRuntimeState, resetWorkbenchRuntimeState } from './runtimeState'
 
@@ -605,6 +606,19 @@ const toggleCollapse = (panel: WorkbenchPanel) => {
   if (collapsed.has(panel.id)) collapsed.delete(panel.id)
   else collapsed.add(panel.id)
   localView.value.collapsed = [...collapsed]
+}
+
+const updatePanelToolbarPref = (panel: WorkbenchPanel, pref: WorkbenchPanelToolbarPref) => {
+  const nextPrefs = { ...(localView.value.toolbarPrefs || {}) }
+  if (pref.orientation === 'vertical' || pref.position) {
+    nextPrefs[panel.id] = {
+      ...(pref.orientation === 'vertical' ? { orientation: 'vertical' } : {}),
+      ...(pref.position ? { position: pref.position } : {}),
+    }
+  } else {
+    delete nextPrefs[panel.id]
+  }
+  localView.value.toolbarPrefs = Object.keys(nextPrefs).length ? nextPrefs : undefined
 }
 
 // ---------------------------------------------------------------------------
@@ -1230,6 +1244,7 @@ onBeforeUnmount(() => {
                 :hidden-for-players="panelHiddenForPlayers(panel)"
                 :missing-channel="isChannelMissing(panel)"
                 :mounted="panelMounted(panel)"
+                :toolbar-pref="localView.toolbarPrefs?.[panel.id]"
                 @toggle-collapse="toggleCollapse(panel)"
                 @toggle-focus="toggleFocus(panel)"
                 @popout="transient => popoutPanel(panel, transient)"
@@ -1237,6 +1252,7 @@ onBeforeUnmount(() => {
                 @open-window="openPanelWindow(panel)"
                 @toggle-visibility="toggleVisibility(panel)"
                 @spotlight="spotlightToAll(panel)"
+                @update-toolbar-pref="pref => updatePanelToolbarPref(panel, pref)"
               />
             </div>
             <div v-if="deviceEmpty" class="wb-state wb-state--overlay">
