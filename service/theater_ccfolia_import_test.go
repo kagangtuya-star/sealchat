@@ -16,13 +16,22 @@ import (
 	"sealchat/utils"
 )
 
-type visualMediaTestRunner struct{ fail error }
+type visualMediaTestRunner struct {
+	probeJSON []byte
+	fail      error
+}
 
-func (r visualMediaTestRunner) Run(_ context.Context, _ string, args ...string) ([]byte, error) {
+func (r visualMediaTestRunner) Run(_ context.Context, path string, args ...string) ([]byte, error) {
+	if strings.Contains(path, "ffprobe") {
+		if r.fail != nil {
+			return nil, r.fail
+		}
+		return r.probeJSON, nil
+	}
 	if r.fail != nil {
 		return nil, r.fail
 	}
-	return nil, os.WriteFile(args[len(args)-1], []byte("test-webm"), 0o600)
+	return nil, os.WriteFile(args[len(args)-1], []byte("visual-media-output"), 0o600)
 }
 
 func ccfoliaEffectFixture(t *testing.T, shared bool) (string, string) {
