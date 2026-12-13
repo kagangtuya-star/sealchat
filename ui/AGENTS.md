@@ -350,17 +350,17 @@ For frontend changes, run:
 
 ```bash
 npm run type-check
-npm run build
+npm run build-only
 ```
 
-from `ui/`.
+from `ui/` (or `npm run build`, which runs `type-check` and `build-only` serially).
 
 If working from repository root:
 
 ```bash
 cd ui
 npm run type-check
-npm run build
+npm run build-only
 ```
 
 Run more focused validation first when available.

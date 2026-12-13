@@ -98,8 +98,10 @@ Frontend:
 ```bash
 cd ui
 npm run type-check
-npm run build
+npm run build-only
 ```
+
+(`npm run build` executes `type-check` and `build-only` serially; avoid running `npm run type-check` followed by `npm run build`.)
 
 Run narrower targeted tests first when useful.
 
