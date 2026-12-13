@@ -599,6 +599,8 @@ await sealchat.attachments.delete(latest.attachmentId, { ifRevision: latest.revi
 
 文件为非空 `File | Blob`，可指定 `filename`。存储格式为 PNG、JPEG、WebP、GIF、`text/plain`、`application/json`，上限 16 MiB，实例配置可能更低。正式 Host 的 `uploadImage` 复用 `compressImage()`（GIF 除外），`uploadFile` 和 `replace` 不重新压缩。写入超时 60 秒。`ifRevision` 是可选正整数；版本过期返回 `REVISION_CONFLICT`，请重新查询后处理冲突。替换应切换到返回的 `url`，不要自行拼接路径。
 
+正式 Host 和 CLI DevRuntime 的频道附件首版 URL 为 `/api/v1/attachment/:id`，替换后附加 `?v=版本号`。不带版本参数时读取最新内容；旧链接中的 `?v=1` 仍可用。`v` 只用于刷新缓存，不提供历史版本读取。CLI 也继续支持原有 `/__attachments/:id` 地址。
+
 Host 使用已登录会话代理 `POST /api/v1/channel-extension/attachments/:action`；不把凭据交给 iframe。作用域与共享存储一致。默认仅创建者可改删，操作他人资源还需 `attachments.manage` 和世界管理员身份。只读会话禁止写入。普通附件及旧版上传不会自动获得受管归属。附件内容 URL 仍为公开读取，不要存放秘密数据。权限不足返回 `CAPABILITY_DENIED` 或 `PERMISSION_DENIED`；无效文件返回 `INVALID_PARAMS`，超限返回 `PAYLOAD_TOO_LARGE`。
 
 替换和删除在数据库提交后同步清理旧存储对象。`cleanupPending: true` 表示操作已提交但物理清理待重试，不应重发写请求。正式服务器定期重试，本地可使用 `assets verify` 和 `assets gc`。

@@ -43,7 +43,9 @@ const normalizeFile = (file: File | Blob, filename?: string): File => {
 
 const withURL = (row: EmbedAttachment) => {
   const base = new URL(`${String(urlBase || '').replace(/\/+$/, '')}/`, window.location.href)
-  return { ...row, url: new URL(`api/v1/attachment/${encodeURIComponent(row.attachmentId)}?v=${row.revision}`, base).toString() }
+  const url = new URL(`api/v1/attachment/${encodeURIComponent(row.attachmentId)}`, base)
+  if (row.revision > 1) url.searchParams.set('v', String(row.revision))
+  return { ...row, url: url.toString() }
 }
 
 export const channelAttachmentRequest = async (
