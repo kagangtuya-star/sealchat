@@ -327,6 +327,7 @@ type ChannelIFormApp struct {
 	MissingCapabilities []string `json:"missingCapabilities,omitempty"`
 	BackendStatus       string   `json:"backendStatus"`
 	Generation          string   `json:"generation,omitempty"`
+	Interop             bool     `json:"interop,omitempty"`
 }
 
 type ChannelIFormBridgePolicy struct {

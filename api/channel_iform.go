@@ -1285,7 +1285,7 @@ func convertIFormViewToProtocol(item *service.ChannelIFormView) *protocol.Channe
 			Scope: app.Scope, WorldID: app.WorldID, OwnerChannelID: app.OwnerChannelID, PublicHash: app.PublicHash,
 			EntryURL: app.EntryURL, Enabled: app.Enabled, Available: app.Available, Readiness: app.Readiness,
 			Capabilities: append([]string{}, app.Capabilities...), MissingCapabilities: app.MissingCapabilities,
-			BackendStatus: app.BackendStatus, Generation: app.Generation,
+			BackendStatus: app.BackendStatus, Generation: app.Generation, Interop: app.Interop,
 		}
 	}
 	return protoItem

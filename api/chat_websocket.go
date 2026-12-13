@@ -1707,6 +1707,10 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int) {
 						// Responds asynchronously; never waits for JS here.
 						apiChannelAppBackendCall(ctx, msg)
 						solved = true
+					case "channel.extension.interop":
+						// Cross-app calls on an app session; asynchronous like backend.call.
+						apiChannelAppInterop(ctx, msg)
+						solved = true
 					case "iform.storage.get":
 						apiWrap(ctx, msg, apiIFormStorageGet)
 						solved = true

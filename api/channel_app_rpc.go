@@ -42,6 +42,12 @@ type channelAppSession struct {
 	completed   []string
 	streamLease string
 	nextFrame   time.Time
+	// interopSubs holds the authorized app event subscriptions of this
+	// session; they end with it.
+	interopSubs map[string]*service.ChannelAppInteropSubscription
+	// interopOnly sessions were opened for app interop only and cannot run
+	// this app's own backend.
+	interopOnly bool
 }
 
 type channelAppCall struct {
@@ -177,6 +183,8 @@ type channelAppSessionOpenRequest struct {
 	ChannelID  string `json:"channel_id"`
 	InstanceID string `json:"instanceId"`
 	Generation string `json:"generation"`
+	// Purpose "interop" opens a session for apps.* only (no backend.call).
+	Purpose string `json:"purpose"`
 }
 
 func apiChannelAppSessionOpen(ctx *ChatContext, data *channelAppSessionOpenRequest) (any, error) {
@@ -187,7 +195,16 @@ func apiChannelAppSessionOpen(ctx *ChatContext, data *channelAppSessionOpenReque
 		return nil, errors.New("PERMISSION_DENIED: read-only connection")
 	}
 	instanceID := strings.TrimSpace(data.InstanceID)
-	_, channelID, err := resolveChannelExtensionScope(ctx, embedScopeRequest{ChannelID: data.ChannelID, Scope: service.ChannelExtensionScope{Type: model.ChannelExtensionScopeApp, ID: instanceID}}, "backend.call")
+	capability := "backend.call"
+	interopOnly := false
+	switch strings.TrimSpace(data.Purpose) {
+	case "", "backend":
+	case "interop":
+		capability, interopOnly = service.ChannelAppInteropFrontendCapability, true
+	default:
+		return nil, errors.New("INVALID_PARAMS: purpose")
+	}
+	_, channelID, err := resolveChannelExtensionScope(ctx, embedScopeRequest{ChannelID: data.ChannelID, Scope: service.ChannelExtensionScope{Type: model.ChannelExtensionScopeApp, ID: instanceID}}, capability)
 	if err != nil {
 		return nil, err
 	}
@@ -201,7 +218,7 @@ func apiChannelAppSessionOpen(ctx *ChatContext, data *channelAppSessionOpenReque
 	session := &channelAppSession{
 		id: channelAppRandomID("cas_"), conn: ctx.Conn, info: ctx.ConnInfo, user: ctx.User, channelID: channelID,
 		instanceID: instanceID, generation: resolved.Generation, expiresAt: time.Now().Add(channelAppSessionTTL),
-		calls: map[string]*channelAppCall{}, results: map[string]*channelAppCallResult{},
+		calls: map[string]*channelAppCall{}, results: map[string]*channelAppCallResult{}, interopOnly: interopOnly,
 	}
 	channelAppSessions.Lock()
 	defer channelAppSessions.Unlock()
@@ -327,6 +344,11 @@ func apiChannelAppBackendCall(ctx *ChatContext, msg []byte) {
 		// No invocation was admitted. The host may open a fresh authorized
 		// session and retry once; runtime failures never carry this marker.
 		reply(nil, channelapp.NewError(channelapp.CodeSessionExpired, "app session is not active"), true)
+		return
+	}
+	if session.interopOnly {
+		channelAppSessions.Unlock()
+		reply(nil, channelapp.NewError(channelapp.CodeCapabilityDenied, "this session was opened for app interop only"), false)
 		return
 	}
 	if generation := strings.TrimSpace(request.Generation); generation != "" && generation != session.generation {
