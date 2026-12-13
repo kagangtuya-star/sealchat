@@ -181,6 +181,9 @@ func DBInit(cfg *utils.AppConfig) {
 	db.AutoMigrate(&AppNotificationInstanceModel{}, &AppNotificationDeviceModel{}, &AppNotificationPreferenceModel{})
 	db.AutoMigrate(&MemberModel{})
 	db.AutoMigrate(&AttachmentModel{})
+	if err := db.AutoMigrate(&ChannelAttachment{}, &ChannelAttachmentCleanup{}); err != nil {
+		panic(fmt.Sprintf("初始化频道附件数据表失败: %v", err))
+	}
 	if err := autoMigrateTheaterModels(db); err != nil {
 		panic(fmt.Sprintf("初始化 Theater 数据表失败: %v", err))
 	}

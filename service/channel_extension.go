@@ -14,7 +14,7 @@ import (
 
 type ChannelExtensionScope = model.ChannelExtensionScope
 
-var ChannelExtensionCapabilities = []string{"context.read", "user.read", "members.read", "world.admins.read", "characters.read", "characterCard.read", "characterCard.write", "permissions.read", "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send", "attachments.upload", "theater.dialogue.subscribe", "theater.character.read"}
+var ChannelExtensionCapabilities = []string{"context.read", "user.read", "members.read", "world.admins.read", "characters.read", "characterCard.read", "characterCard.write", "permissions.read", "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send", "attachments.upload", "attachments.read", "attachments.replace", "attachments.delete", "attachments.manage", "theater.dialogue.subscribe", "theater.character.read"}
 
 func HasChannelExtensionCapability(capabilities []string, expected string) bool {
 	for _, capability := range capabilities {
@@ -26,7 +26,7 @@ func HasChannelExtensionCapability(capabilities []string, expected string) bool 
 }
 
 func ChannelExtensionWriteCapability(capability string) bool {
-	return capability == "storage.write" || capability == "events.publish" || capability == "messages.send" || capability == "characterCard.write" || capability == "attachments.upload"
+	return capability == "storage.write" || capability == "events.publish" || capability == "messages.send" || capability == "characterCard.write" || capability == "attachments.upload" || capability == "attachments.replace" || capability == "attachments.delete" || capability == "attachments.manage"
 }
 
 func ChannelExtensionRequiresTextSendPermission(capability, scopeType string) bool {

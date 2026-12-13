@@ -643,6 +643,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1Auth.Get("/attachments-list", AttachmentList)
 
 	v1Auth.Post("/attachment-upload", AttachmentUploadTempFile)
+	v1Auth.Post("/channel-extension/attachments/:action", ChannelAttachmentAction)
 	v1Auth.Post("/cursor-assets", CursorAssetUploadHandler)
 	v1Auth.Post("/attachment-upload-quick", AttachmentUploadQuick)
 	v1Auth.Post("/attachment-import-from-url", AttachmentImportFromURL)

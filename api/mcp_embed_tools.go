@@ -137,7 +137,11 @@ var mcpEmbedCapabilities = []mcpEmbedCapability{
 	{ID: "events.subscribe", Description: "订阅同一频道、同一 iForm 的瞬时事件"},
 	{ID: "events.publish", Description: "发布瞬时事件；在 Theater 普通 iframe 对象中成功发布后，可按对象保存的 embedEventBindings 触发该对象动作", Mutating: true},
 	{ID: "messages.send", Description: "经正常消息链路向当前频道发送消息", Mutating: true},
-	{ID: "attachments.upload", Description: "上传图片附件", Mutating: true},
+	{ID: "attachments.upload", Description: "上传附件", Mutating: true},
+	{ID: "attachments.read", Description: "查询应用附件"},
+	{ID: "attachments.replace", Description: "替换附件", Mutating: true},
+	{ID: "attachments.delete", Description: "删除附件", Mutating: true},
+	{ID: "attachments.manage", Description: "以世界管理员身份管理他人附件", Mutating: true},
 	{ID: "theater.dialogue.subscribe", Description: "订阅小剧场透明对话（非默认能力）"},
 	{ID: "theater.character.read", Description: "读取小剧场角色快照", Context: "仅小剧场幕布中的直接 iForm 宣告"},
 }

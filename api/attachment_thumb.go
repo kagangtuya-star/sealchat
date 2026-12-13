@@ -56,7 +56,7 @@ func AttachmentThumb(c *fiber.Ctx) error {
 	}
 
 	// If original is small enough, just serve it directly
-	if att.Size < thumbnailSizeThreshold {
+	if att.IsChannelManaged() || att.Size < thumbnailSizeThreshold {
 		return AttachmentGet(c)
 	}
 
