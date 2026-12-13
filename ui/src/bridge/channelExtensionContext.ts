@@ -11,7 +11,23 @@ import type { ChatCharactersSnapshotPayload } from '@/views/theater/bridge/theat
 import { randomEmbedId } from './channelEmbedProtocol'
 
 import { CHANNEL_EXTENSION_CAPABILITIES, isChannelExtensionWriteCapability, requiresChannelTextSendPermission } from './channelExtensionCapabilities'
-const publicErrorCodes = new Set(['ORIGIN_DENIED', 'HANDSHAKE_FAILED', 'SESSION_EXPIRED', 'CONTEXT_CHANGED', 'CAPABILITY_DENIED', 'PERMISSION_DENIED', 'INVALID_PARAMS', 'NOT_FOUND', 'REVISION_CONFLICT', 'QUOTA_EXCEEDED', 'PAYLOAD_TOO_LARGE', 'RATE_LIMITED', 'WS_OFFLINE', 'TIMEOUT', 'INTERNAL_ERROR', 'NOT_SUPPORTED', 'USER_CONTEXT_REQUIRED', 'CHANNEL_CONTEXT_REQUIRED', 'RUNTIME_BUSY', 'CONFIG_REQUIRED', 'APP_ERROR'])
+const publicErrorCodes = new Set(['ORIGIN_DENIED', 'HANDSHAKE_FAILED', 'SESSION_EXPIRED', 'CONTEXT_CHANGED', 'CAPABILITY_DENIED', 'PERMISSION_DENIED', 'INVALID_PARAMS', 'NOT_FOUND', 'REVISION_CONFLICT', 'QUOTA_EXCEEDED', 'PAYLOAD_TOO_LARGE', 'RATE_LIMITED', 'WS_OFFLINE', 'TIMEOUT', 'INTERNAL_ERROR', 'NOT_SUPPORTED', 'USER_CONTEXT_REQUIRED', 'CHANNEL_CONTEXT_REQUIRED', 'RUNTIME_BUSY', 'CONFIG_REQUIRED', 'APP_ERROR',
+  'READ_ONLY', 'CALL_DEPTH_EXCEEDED', 'CALL_CYCLE_DETECTED', 'APP_NOT_FOUND', 'APP_AMBIGUOUS', 'APP_DISABLED', 'APP_NOT_READY', 'INSTANCE_NOT_FOUND',
+  'INSTANCE_MISMATCH', 'APP_BINDING_STALE', 'APP_DEPENDENCY_MISSING', 'APP_VERSION_INCOMPATIBLE', 'APP_METHOD_NOT_FOUND', 'APP_METHOD_NOT_EXPORTED',
+  'APP_STORAGE_DENIED', 'APP_EVENT_DENIED', 'IDEMPOTENCY_CONFLICT', 'RESULT_UNKNOWN'])
+// App Interop operations the host forwards to channel.extension.interop.
+const INTEROP_METHODS = new Set(['apps.list', 'apps.resolve', 'apps.describe', 'apps.call', 'apps.storage.get', 'apps.storage.list', 'apps.storage.set',
+  'apps.storage.delete', 'apps.binding.list', 'apps.binding.set', 'apps.binding.delete', 'interop.publish', 'interop.subscribe', 'interop.unsubscribe'])
+
+// Host UI that lets the user explicitly choose one instance of appId (and
+// optionally save it as a binding). It never runs without a user gesture in
+// the app: the SDK only reaches it through apps.pick().
+export type ChannelAppInteropPicker = (request: {
+  appId: string
+  save?: { alias: string; level?: 'personal' | 'instance' }
+  list: () => Promise<any[]>
+  bind: (alias: string, instanceId: string, level?: 'personal' | 'instance') => Promise<unknown>
+}) => Promise<{ appId: string; instanceId: string } | null>
 
 // 'app' is a managed Channel App instance; its id is the instance id.
 export type ChannelExtensionScope = { type: 'iform' | 'ui-customization' | 'app'; id: string }
@@ -68,6 +84,7 @@ export type ChannelExtensionDeps = {
   // Set only by a plain Theater iframe object; other embed hosts never report.
   theaterEventSink?: ChannelEmbedTheaterEventSink
   theaterContext?: ChannelEmbedTheaterContext
+  interopPicker?: ChannelAppInteropPicker
 }
 
 const safeString = (value: unknown, max = 512) => typeof value === 'string' ? value.slice(0, max) : ''
@@ -180,6 +197,8 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
   // Server app session for backend.call: bound to this connection, user,
   // channel, instance and generation; opened lazily, closed on stop.
   type BackendSession = { id: string; generation: string; maxPayloadBytes: number; timeoutMs: number; expiresAt: number }
+  // Active app interop subscriptions; replayed on every new server session.
+  const interopSubscriptions = new Map<string, Record<string, unknown>>()
   let backendSession: BackendSession | null = null
   let backendSessionOpening: Promise<BackendSession> | null = null
   let backendConnectionState = deps.chat.connectState
@@ -231,6 +250,10 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
     return true
   })
   const has = (capability: string) => effectiveCapabilities().includes(capability)
+  // App interop runs on a server app session: members on writable
+  // connections only. The server authorizes each operation against the
+  // world-approved imports and the user's own permissions.
+  const interopAllowed = () => deps.scope.type === 'app' && !!deps.form?.app?.interop && !!deps.chat.curMember && !deps.chat.observerMode && !deps.readOnly?.()
   const connectionState = () => ({
     state: deps.chat.connectState === 'connected'
       ? 'connected'
@@ -350,6 +373,12 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
       }
     }
     if (embed.op === 'event') { if (has('events.subscribe')) postEvent(`event:${embed.topic}`, embed.payload); return }
+    if (embed.op === 'interop') {
+      const payload = embed.payload || {}
+      const appId = safeString(payload.appId, 100), topic = safeString(payload.topic, 64)
+      if (appId && topic && interopAllowed()) postEvent(`interop:${appId}:${topic}`, payload)
+      return
+    }
     if (!has('storage.read')) return
     const seq = Number(embed.seq || 0)
     if (seq <= storageSeq) return
@@ -396,6 +425,7 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
       if (name === 'connected') {
         sessions.forEach(session => session.topics.forEach(topic => { void deps.chat.sendAPI('channel.extension.events.subscribe', { ...scopeParams(), topic }).catch(() => undefined) }))
       }
+      if (name === 'connected' && interopSubscriptions.size && interopAllowed()) void openBackendSession().catch(() => undefined)
       if (name === 'connected' && has('storage.read')) {
         sessions.forEach((session) => { void sendSnapshotToSession(session) })
       }
@@ -468,7 +498,11 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
     if (backendSessionOpening) return backendSessionOpening
     const connectionVersion = backendConnectionVersion
     const opening = (async () => {
-      const result = await deps.chat.sendAPI('channel.extension.session.open', { channel_id: deps.channelId, instanceId: deps.scope.id, generation: safeString(deps.form?.app?.generation, 128) })
+      // Apps without backend.call open an interop-only session (no own backend).
+      const result = await deps.chat.sendAPI('channel.extension.session.open', {
+        channel_id: deps.channelId, instanceId: deps.scope.id, generation: safeString(deps.form?.app?.generation, 128),
+        ...(has('backend.call') ? {} : { purpose: 'interop' }),
+      })
       const id = safeString(result?.data?.sessionId, 128)
       if (!id) throw new Error('INTERNAL_ERROR')
       if (closed || connectionVersion !== backendConnectionVersion) {
@@ -487,11 +521,34 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
         timeoutMs: timeoutMs <= 0x7fffffff ? timeoutMs : 0,
         expiresAt: positiveInteger(result?.data?.expiresAt, Number.POSITIVE_INFINITY),
       }
+      const opened = backendSession
+      interopSubscriptions.forEach((args) => {
+        void deps.chat.sendAPI('channel.extension.interop', { sessionId: opened.id, generation: opened.generation, op: 'interop.subscribe', args }).catch(() => undefined)
+      })
       return backendSession
     })()
     const pending = opening.finally(() => { if (backendSessionOpening === pending) backendSessionOpening = null })
     backendSessionOpening = pending
     return pending
+  }
+  // Forwards one apps.* / interop.* operation on the server app session.
+  // Session loss before admission is retried once, like backend.call.
+  const interopRequest = async (op: string, args: Record<string, any>) => {
+    if (jsonSize(args) > 256 * 1024) throw new Error('PAYLOAD_TOO_LARGE')
+    for (let attempt = 0; ; attempt++) {
+      const backend = await openBackendSession()
+      ensureSessionContext()
+      try {
+        const result = await deps.chat.sendAPI('channel.extension.interop', { sessionId: backend.id, generation: backend.generation, op, args }, { timeoutMs: backend.timeoutMs })
+        ensureSessionContext()
+        return result?.data ?? null
+      } catch (error) {
+        const code = errorCode(error)
+        if ((code === 'SESSION_EXPIRED' || code === 'CONTEXT_CHANGED') && backendSession === backend) backendSession = null
+        if (attempt === 0 && code === 'SESSION_EXPIRED' && (error as any)?.response?.retryable === true) continue
+        throw error
+      }
+    }
   }
   const dispatchRequest = async (request: ExtensionRequest, session: ExtensionSession) => {
     if (request.method === 'session.close') {
@@ -686,7 +743,46 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
           }
         }
       }
-      default: throw new Error('NOT_FOUND: method')
+      case 'apps.pick': {
+        if (!interopAllowed()) throw new Error('CAPABILITY_DENIED')
+        if (!deps.interopPicker) throw new Error('NOT_SUPPORTED: instance picker is not available here')
+        if (!hasOnlyKeys(params, ['appId', 'save'])) throw new Error('INVALID_PARAMS')
+        const appId = boundedString(params.appId, 100, true)
+        let save: { alias: string; level?: 'personal' | 'instance' } | undefined
+        if (params.save !== undefined) {
+          if (!isPlainObject(params.save) || !hasOnlyKeys(params.save, ['alias', 'level'])) throw new Error('INVALID_PARAMS')
+          const level = params.save.level
+          if (level !== undefined && level !== 'personal' && level !== 'instance') throw new Error('INVALID_PARAMS')
+          save = { alias: boundedString(params.save.alias, 64, true), level }
+        }
+        requireContext(request, false)
+        const picked = await deps.interopPicker({
+          appId, save,
+          list: async () => ((await interopRequest('apps.list', { appId })) as any[]) || [],
+          bind: (alias, instanceId, level) => interopRequest('apps.binding.set', { alias, target: { appId, instanceId }, level }),
+        })
+        ensureSessionContext()
+        if (!picked) return null
+        return interopRequest('apps.resolve', { target: { appId, instanceId: picked.instanceId } })
+      }
+      default:
+        if (INTEROP_METHODS.has(method)) {
+          if (!interopAllowed()) throw new Error('CAPABILITY_DENIED')
+          requireContext(request, method !== 'apps.list' && method !== 'apps.resolve' && method !== 'apps.describe' && method !== 'apps.binding.list' && method !== 'apps.storage.get' && method !== 'apps.storage.list')
+          const result = await interopRequest(method, params)
+          if (method === 'interop.subscribe' && result && typeof result === 'object') {
+            const sub = result as { appId?: string; instanceId?: string; topic?: string }
+            const channelId = isPlainObject(params.target) ? params.target.channelId : undefined
+            const target = { appId: sub.appId, instanceId: sub.instanceId, ...(channelId === undefined ? {} : { channelId }) }
+            interopSubscriptions.set(`${sub.instanceId}\0${sub.topic}`, { target, topic: sub.topic })
+          }
+          if (method === 'interop.unsubscribe') {
+            const target = isPlainObject(params.target) ? params.target : {}
+            interopSubscriptions.delete(`${target.instanceId}\0${params.topic}`)
+          }
+          return result
+        }
+        throw new Error('NOT_FOUND: method')
     }
   }
   const stop = () => {

@@ -25,6 +25,7 @@
       <div v-else class="iform-frame__empty">
         <n-empty :description="appUnavailableText" size="small" />
       </div>
+      <ChannelAppInstancePicker ref="instancePicker" :source-name="form.app.name" />
     </template>
     <div v-else-if="isSingleIframeEmbed" class="iform-frame__html" v-html="sanitizedIframeEmbed"></div>
     <iframe
@@ -55,6 +56,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import DOMPurify from 'dompurify';
 import type { ChannelIForm } from '@/types/iform';
+import ChannelAppInstancePicker from '@/features/channel-app/ChannelAppInstancePicker.vue';
 import { chatEvent, useChatStore } from '@/stores/chat';
 import { useUserStore } from '@/stores/user';
 import { useCharacterCardStore } from '@/stores/characterCard';
@@ -72,6 +74,7 @@ const user = useUserStore();
 const characterCard = useCharacterCardStore();
 const characterSnapshot = useChannelCharacterSnapshotStore();
 let embedHost: ReturnType<typeof createChannelEmbedHost> | null = null;
+const instancePicker = ref<InstanceType<typeof ChannelAppInstancePicker> | null>(null);
 let embedSetupEpoch = 0;
 
 const embedCode = computed(() => (props.form?.app ? '' : props.form?.embedCode?.trim() || ''));
@@ -198,6 +201,7 @@ const embedSrcDoc = computed(() => {
 
 const setupChannelEmbed = async () => {
   const epoch = ++embedSetupEpoch;
+  instancePicker.value?.cancel();
   embedHost?.stop();
   embedHost = null;
   if (!props.enableChannelEmbed || !props.form?.id || !props.form.bridgePolicy?.enabled || !props.channelId) return;
@@ -219,6 +223,7 @@ const setupChannelEmbed = async () => {
     theaterDialogueSource: createChannelEmbedTheaterDialogue(chatEvent, resolveAttachmentUrl),
     theaterEventSink: props.theaterEventSink,
     theaterContext: props.theaterContext,
+    interopPicker: (request) => instancePicker.value?.pick(request) ?? Promise.resolve(null),
   });
 };
 

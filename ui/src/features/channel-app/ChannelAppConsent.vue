@@ -9,13 +9,29 @@
       <div class="channel-app-consent__label">此应用请求以下权限</div>
       <n-checkbox-group v-model:value="selected">
         <div class="channel-app-consent__caps">
-          <n-checkbox v-for="cap in requested" :key="cap" :value="cap">
+          <n-checkbox v-for="cap in ownRequested" :key="cap" :value="cap">
             {{ channelAppCapabilityLabel(cap) }}
             <code class="channel-app-consent__code">{{ cap }}</code>
             <n-tag v-if="isNewCapability(cap)" size="tiny" type="warning" :bordered="false">新请求</n-tag>
           </n-checkbox>
         </div>
+        <template v-if="interopRequested.length">
+          <div class="channel-app-consent__label">跨应用互操作</div>
+          <p class="channel-app-consent__muted">
+            互操作只在本世界内生效，始终以当前操作用户的身份执行，并同时受双方应用的批准和该用户自身权限限制。
+          </p>
+          <div class="channel-app-consent__caps">
+            <n-checkbox v-for="cap in interopRequested" :key="cap" :value="cap">
+              {{ channelAppCapabilityLabel(cap) }}
+              <code class="channel-app-consent__code">{{ cap }}</code>
+              <n-tag v-if="isNewCapability(cap)" size="tiny" type="warning" :bordered="false">新请求</n-tag>
+            </n-checkbox>
+          </div>
+        </template>
       </n-checkbox-group>
+      <p v-if="removed.length" class="channel-app-consent__muted">
+        新版本不再请求以下已批准的权限，保存后将移除：{{ removed.map(channelAppCapabilityLabel).join('、') }}
+      </p>
       <p class="channel-app-consent__muted">未勾选的权限不会授予，相关功能不可用；之后可在世界应用库中修改。</p>
       <p v-if="app.networkOrigins?.length" class="channel-app-consent__muted">
         后台可访问的外部来源：{{ app.networkOrigins.join('、') }}
@@ -60,7 +76,9 @@
 import { computed, reactive, ref } from 'vue';
 import {
   channelAppCapabilityLabel,
+  channelAppRemovedCapabilities,
   channelAppRequestedCapabilities,
+  isChannelAppInteropCapability,
   type WorldChannelApp,
   type WorldChannelAppPatch,
 } from './channelAppApi';
@@ -80,6 +98,9 @@ const emit = defineEmits<{
 }>();
 
 const requested = computed(() => channelAppRequestedCapabilities(props.app));
+const ownRequested = computed(() => requested.value.filter((cap) => !isChannelAppInteropCapability(cap)));
+const interopRequested = computed(() => requested.value.filter(isChannelAppInteropCapability));
+const removed = computed(() => channelAppRemovedCapabilities(props.app));
 // Every requested permission is shown pre-checked so the reviewer decides
 // item by item; nothing is granted without this explicit submit.
 const selected = ref<(string | number)[]>(channelAppRequestedCapabilities(props.app));

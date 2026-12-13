@@ -27,6 +27,8 @@ export interface WorldChannelApp {
   policyRevision: number;
   requestedFrontendCapabilities: string[];
   requestedBackendCapabilities: string[];
+  /** import:/export: capabilities derived from manifest.interop; approved like any other. */
+  requestedInteropCapabilities?: string[];
   approvedCapabilities: string[];
   effectiveFrontendCapabilities: string[];
   missingCapabilities: string[];
@@ -47,7 +49,49 @@ export interface WorldChannelApp {
   externalTokenConfigured?: boolean;
   tokenRevision?: number;
   canManage: boolean;
+  interop?: ChannelAppInteropView;
 }
+
+export type ChannelAppInteropAccess = 'read' | 'write';
+export interface ChannelAppInteropStorageRule { prefix: string; access: 'read' | 'write' | 'readwrite'; description?: string }
+export interface ChannelAppInteropImport {
+  required?: boolean;
+  apiVersion?: string;
+  rpc?: string[];
+  storage?: ChannelAppInteropStorageRule[];
+  events?: string[];
+}
+/** Server-derived status of one imported app in this world. */
+export type ChannelAppInteropDependencyStatus =
+  'not_installed' | 'disabled' | 'not_ready' | 'version_incompatible' | 'unauthorized' | 'no_instance' | 'ready';
+export interface ChannelAppInteropDependency {
+  appId: string;
+  required: boolean;
+  apiVersion?: string;
+  availableApiVersion: string | null;
+  status: ChannelAppInteropDependencyStatus;
+  instanceCount: number;
+}
+export interface ChannelAppInteropView {
+  apiVersion?: string;
+  exports?: {
+    rpc?: Record<string, { access: ChannelAppInteropAccess; description?: string }>;
+    storage?: ChannelAppInteropStorageRule[];
+    events?: string[];
+  };
+  imports?: Record<string, ChannelAppInteropImport>;
+  dependencies: ChannelAppInteropDependency[];
+}
+
+export const CHANNEL_APP_INTEROP_DEPENDENCY_STATUS: Record<ChannelAppInteropDependencyStatus, { label: string; type: 'default' | 'success' | 'warning' | 'error' | 'info'; hint: string }> = {
+  not_installed: { label: '未安装', type: 'error', hint: '本世界没有导入该应用，相关功能不可用。' },
+  disabled: { label: '已停用', type: 'warning', hint: '依赖的应用已停用。' },
+  not_ready: { label: '不可用', type: 'error', hint: '依赖的应用代码来源不可用。' },
+  version_incompatible: { label: '版本不兼容', type: 'error', hint: '依赖应用导出的接口版本不满足要求。' },
+  unauthorized: { label: '未授权', type: 'warning', hint: '本应用或依赖应用的互操作权限未全部批准。' },
+  no_instance: { label: '无实例', type: 'warning', hint: '依赖应用还没有添加到任何频道或世界。' },
+  ready: { label: '可用', type: 'success', hint: '' },
+};
 
 /** Returned once by a token reset; the plaintext is never readable again. */
 export interface ChannelAppTokenReset {
@@ -147,9 +191,48 @@ export const channelAppConflictId = (error: unknown) => {
 };
 
 export const channelAppRequestedCapabilities = (app: WorldChannelApp) =>
-  [...new Set([...app.requestedFrontendCapabilities, ...app.requestedBackendCapabilities])];
+  [...new Set([...app.requestedFrontendCapabilities, ...app.requestedBackendCapabilities, ...(app.requestedInteropCapabilities || [])])];
 
-export const channelAppCapabilityLabel = (capability: string) => CHANNEL_APP_CAPABILITY_LABELS[capability] || capability;
+/** Approved capabilities the current package no longer requests (re-approval diff). */
+export const channelAppRemovedCapabilities = (app: WorldChannelApp) => {
+  const requested = new Set(channelAppRequestedCapabilities(app));
+  return app.approvedCapabilities.filter((cap) => !requested.has(cap));
+};
+
+const STORAGE_ACCESS_LABEL: Record<string, string> = { 'storage.read': '读取', 'storage.write': '写入' };
+
+// Interop capability strings, see service.channelAppInteropCapabilities:
+// import:<appId>/rpc/<method>, import:<appId>/storage.read|storage.write/<prefix>,
+// import:<appId>/events/<topic>, export:rpc.read|rpc.write/<method>,
+// export:storage.read|storage.write/<prefix>, export:events/<topic>.
+export const channelAppInteropCapabilityLabel = (capability: string) => {
+  if (capability.startsWith('import:')) {
+    const rest = capability.slice('import:'.length);
+    const slash = rest.indexOf('/');
+    if (slash <= 0) return '';
+    const appId = rest.slice(0, slash);
+    const [kind, ...tail] = rest.slice(slash + 1).split('/');
+    const name = tail.join('/');
+    if (kind === 'rpc') return `调用应用 ${appId} 的方法 ${name}`;
+    if (kind === 'events') return `接收应用 ${appId} 的事件 ${name}`;
+    if (STORAGE_ACCESS_LABEL[kind]) return `${STORAGE_ACCESS_LABEL[kind]}应用 ${appId} 的数据 ${name}*`;
+    return '';
+  }
+  if (capability.startsWith('export:')) {
+    const [kind, ...tail] = capability.slice('export:'.length).split('/');
+    const name = tail.join('/');
+    if (kind === 'rpc.read') return `允许其他应用调用只读方法 ${name}`;
+    if (kind === 'rpc.write') return `允许其他应用调用写入方法 ${name}`;
+    if (kind === 'events') return `允许其他应用订阅事件 ${name}`;
+    if (STORAGE_ACCESS_LABEL[kind]) return `允许其他应用${STORAGE_ACCESS_LABEL[kind]}数据 ${name}*`;
+  }
+  return '';
+};
+
+export const isChannelAppInteropCapability = (capability: string) => capability.startsWith('import:') || capability.startsWith('export:');
+
+export const channelAppCapabilityLabel = (capability: string) =>
+  CHANNEL_APP_CAPABILITY_LABELS[capability] || channelAppInteropCapabilityLabel(capability) || capability;
 
 export interface ChannelAppReadinessMeta {
   label: string;

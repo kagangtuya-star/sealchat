@@ -57,6 +57,8 @@ export interface ChannelIFormApp {
   missingCapabilities?: string[];
   backendStatus: 'none' | 'enabled' | 'config-required' | string;
   generation?: string;
+  /** The world approved at least one interop import; enables apps.* in the SDK. */
+  interop?: boolean;
 }
 
 export interface ChannelIFormTemplateOverrides {

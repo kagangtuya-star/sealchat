@@ -51,6 +51,35 @@
               <p v-if="app.missingCapabilities.length" class="world-channel-apps__warn">未批准：{{ app.missingCapabilities.join('、') }}</p>
             </div>
 
+            <div v-if="app.interop" class="world-channel-apps__section" data-sc-ui="app-interop">
+              <div class="world-channel-apps__label">跨应用互操作</div>
+              <p v-if="app.interop.apiVersion" class="world-channel-apps__meta">导出接口版本：v{{ app.interop.apiVersion }}</p>
+              <template v-if="app.interop.exports">
+                <p v-if="interopRPC(app).length" class="world-channel-apps__meta">
+                  导出方法：<template v-for="(item, index) in interopRPC(app)" :key="item.name"><template v-if="index">、</template><code>{{ item.name }}</code>（{{ item.access === 'write' ? '写' : '只读' }}）</template>
+                </p>
+                <p v-if="app.interop.exports.storage?.length" class="world-channel-apps__meta">
+                  导出数据：<template v-for="(rule, index) in app.interop.exports.storage" :key="rule.prefix"><template v-if="index">、</template><code>{{ rule.prefix }}*</code>（{{ storageAccessText(rule.access) }}）</template>
+                </p>
+                <p v-if="app.interop.exports.events?.length" class="world-channel-apps__meta">
+                  导出事件：<template v-for="(topic, index) in app.interop.exports.events" :key="topic"><template v-if="index">、</template><code>{{ topic }}</code></template>
+                </p>
+              </template>
+              <div v-for="dep in app.interop.dependencies" :key="dep.appId" class="world-channel-apps__instance">
+                <span><code>{{ dep.appId }}</code><template v-if="dep.apiVersion"> {{ dep.apiVersion }}</template></span>
+                <n-tag size="small" :bordered="false">{{ dep.required ? '必需' : '可选' }}</n-tag>
+                <n-tag size="small" :type="dependencyMeta(dep.status).type" :bordered="false" :title="dependencyMeta(dep.status).hint">
+                  {{ dependencyMeta(dep.status).label }}
+                </n-tag>
+                <span class="world-channel-apps__meta">
+                  <template v-if="dep.availableApiVersion">已安装 v{{ dep.availableApiVersion }} · </template>实例 {{ dep.instanceCount }}
+                </span>
+              </div>
+              <p v-if="app.interop.dependencies.some((dep) => dep.required && dep.status !== 'ready')" class="world-channel-apps__warn">
+                有必需依赖尚不可用，调用这些依赖的功能会失败。
+              </p>
+            </div>
+
             <div v-if="app.configSchema && Object.keys(app.configSchema).length" class="world-channel-apps__section">
               <div class="world-channel-apps__label">世界配置</div>
               <div v-for="(field, key) in app.configSchema" :key="key" class="world-channel-apps__config">
@@ -163,6 +192,7 @@ import type { ChannelIFormTemplateCatalogItem } from '@/types/iform';
 import { copyTextWithFallback } from '@/utils/clipboard';
 import ChannelAppConsent from './ChannelAppConsent.vue';
 import {
+  CHANNEL_APP_INTEROP_DEPENDENCY_STATUS,
   CHANNEL_APP_SCOPE_HINT,
   channelAppApi,
   channelAppCapabilityLabel,
@@ -172,6 +202,7 @@ import {
   channelAppReadinessMeta,
   channelAppRequestedCapabilities,
   type ChannelAppInstance,
+  type ChannelAppInteropDependencyStatus,
   type WorldChannelApp,
   type WorldChannelAppPatch,
 } from './channelAppApi';
@@ -199,6 +230,11 @@ let updateTarget: WorldChannelApp | null = null;
 let loadGeneration = 0;
 
 const capabilityLabel = channelAppCapabilityLabel;
+const dependencyMeta = (status: ChannelAppInteropDependencyStatus) => CHANNEL_APP_INTEROP_DEPENDENCY_STATUS[status] || CHANNEL_APP_INTEROP_DEPENDENCY_STATUS.not_ready;
+const interopRPC = (app: WorldChannelApp) => Object.entries(app.interop?.exports?.rpc || {})
+  .map(([name, item]) => ({ name, access: item.access }))
+  .sort((a, b) => a.name.localeCompare(b.name));
+const storageAccessText = (access: string) => (access === 'readwrite' ? '读写' : access === 'write' ? '写' : '只读');
 const requestedCaps = channelAppRequestedCapabilities;
 const readinessMeta = (app: WorldChannelApp) => channelAppReadinessMeta(app.readiness);
 const findChannelName = (nodes: any[], id: string): string => {
