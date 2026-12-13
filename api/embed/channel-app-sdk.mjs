@@ -221,6 +221,8 @@ var ChannelEmbedClient = class {
     __publicField(this, "assets", { url: (relative) => resolveAppAssetURL(relative, this.app) });
     // The host negotiates server budgets. No independent default timer can cut a
     // raised deployment budget short; other requests retain their 10 s default.
+    // Same-world App Interop (manifest interop.imports); see ChannelAppInteropClient.
+    __publicField(this, "apps", new ChannelAppInteropClient(this));
     __publicField(this, "backend", {
       call: (method, params, options) => {
         const timeout = options?.timeoutMs;
@@ -387,6 +389,115 @@ var ChannelEmbedClient = class {
     }, Math.max(0, this.nextFrame - Date.now()));
   }
 };
+var INTEROP_TARGET_KEYS = ["appId", "instanceId", "channelId", "scope", "binding"];
+var interopTarget = (value) => {
+  if (typeof value === "string") return { appId: value };
+  if (!value || typeof value !== "object") throw new SealChatEmbedError({ code: "INVALID_PARAMS", message: "target must be an appId or { appId, instanceId?, channelId?, scope?, binding? }" });
+  const out = {};
+  for (const key of INTEROP_TARGET_KEYS) if (typeof value[key] === "string" && value[key]) out[key] = value[key];
+  return out;
+};
+var defined = (value) => {
+  const out = {};
+  for (const [key, item] of Object.entries(value)) if (item !== void 0) out[key] = item;
+  return out;
+};
+var ChannelAppInteropClient = class {
+  constructor(client) {
+    this.client = client;
+    __publicField(this, "listeners", /* @__PURE__ */ new Map());
+  }
+  request(op, args, timeoutMs) {
+    return this.client.request(op, defined(args), timeoutMs ?? BACKEND_CALL_TIMEOUT_MS);
+  }
+  handle(info, channelId) {
+    if (!info || typeof info !== "object" || !info.instanceId) throw new SealChatEmbedError({ code: "INTERNAL_ERROR", message: "invalid resolve result" });
+    const target = Object.freeze({ appId: info.appId, instanceId: info.instanceId, channelId });
+    const storage = Object.freeze({
+      get: (key) => this.request("apps.storage.get", { target, key }),
+      list: (options) => this.request("apps.storage.list", { target, prefix: options?.prefix, cursor: options?.cursor, limit: options?.limit }),
+      set: (key, value, options) => this.request("apps.storage.set", { target, key, value, ifRevision: options?.ifRevision, requestId: options?.requestId }),
+      delete: (key, options) => this.request("apps.storage.delete", { target, key, ifRevision: options?.ifRevision, requestId: options?.requestId })
+    });
+    return Object.freeze({
+      ...info,
+      channelId: info.channelId ?? null,
+      apiVersion: info.apiVersion ?? null,
+      describe: () => this.describe(target),
+      call: (method, params, options) => this.call(target, method, params, options),
+      on: (topic, handler) => this.on(target, topic, handler),
+      storage
+    });
+  }
+  list(filter) {
+    return this.request("apps.list", { appId: typeof filter === "string" ? filter : filter?.appId });
+  }
+  async resolve(target) {
+    const ref = interopTarget(target);
+    return this.handle(await this.request("apps.resolve", { target: ref }), ref.channelId);
+  }
+  describe(target) {
+    return this.request("apps.describe", { target: interopTarget(target) });
+  }
+  call(target, method, params, options) {
+    const timeout = options?.timeoutMs;
+    return this.request(
+      "apps.call",
+      { target: interopTarget(target), method, params, requestId: options?.requestId },
+      typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0 ? timeout : BACKEND_CALL_TIMEOUT_MS
+    );
+  }
+  bind(alias, target, options) {
+    return this.request("apps.binding.set", { alias, target: interopTarget(target), level: options?.level });
+  }
+  async bound(alias) {
+    return this.handle(await this.request("apps.resolve", { target: { binding: alias } }));
+  }
+  unbind(alias, options) {
+    return this.request("apps.binding.delete", { alias, level: options?.level });
+  }
+  bindings() {
+    return this.request("apps.binding.list", {});
+  }
+  // Opens the host's instance picker. Only call this from a user gesture:
+  // the host shows accessible candidates and may save the choice as a
+  // binding (`save`). Rejects with NOT_SUPPORTED where the host has no UI.
+  async pick(appId, options) {
+    const result = await this.client.request("apps.pick", defined({ appId, save: options?.save }), 0);
+    return result ? this.handle(result) : null;
+  }
+  // Subscribes to an event the target exports. Resolves once the server
+  // accepted the subscription; the returned function unsubscribes.
+  async on(target, topic, handler) {
+    const sub = await this.request("interop.subscribe", { target: interopTarget(target), topic });
+    const key = JSON.stringify([sub.instanceId, sub.topic]);
+    this.listeners.set(key, (this.listeners.get(key) ?? 0) + 1);
+    let active = true;
+    const off = this.client.on(`interop:${sub.appId}:${sub.topic}`, (payload) => {
+      if (payload?.instanceId === sub.instanceId) handler(payload);
+    });
+    return () => {
+      if (!active) return;
+      active = false;
+      off();
+      const remaining = (this.listeners.get(key) ?? 1) - 1;
+      if (remaining) {
+        this.listeners.set(key, remaining);
+        return;
+      }
+      this.listeners.delete(key);
+      void this.request("interop.unsubscribe", { target: { appId: sub.appId, instanceId: sub.instanceId }, topic: sub.topic }).catch(() => void 0);
+    };
+  }
+  // Publishes an event this app exports (interop.exports.events).
+  publish(topic, payload) {
+    return this.request("interop.publish", { topic, payload });
+  }
+};
+var interopAmbiguousCandidates = (error) => {
+  const details = error?.details;
+  return error?.code === "APP_AMBIGUOUS" && Array.isArray(details?.candidates) ? details.candidates : [];
+};
 var SealChatEmbed = {
   connect(options) {
     if (typeof window === "undefined" || window.parent === window) return Promise.reject(new SealChatEmbedError({ code: "HANDSHAKE_FAILED", message: "Embed must run inside iframe" }));
@@ -433,9 +544,12 @@ export {
   CHANNEL_EMBED_REQUEST,
   CHANNEL_EMBED_RESPONSE,
   CHANNEL_EMBED_VERSION,
+  ChannelAppInteropClient,
   ChannelEmbedClient,
   SealChatEmbed,
   SealChatEmbedError,
+  interopAmbiguousCandidates,
+  interopTarget,
   isEmbedHandshakeRequest,
   isEmbedRequest,
   randomEmbedId,

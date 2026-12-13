@@ -27,6 +27,16 @@ import type {
   EmbedTheaterDialogueMessageRemoved,
   EmbedAttachment,
   EmbedWorldAdmin,
+  ChannelAppInteropAppView,
+  ChannelAppInteropBinding,
+  ChannelAppInteropCandidate,
+  ChannelAppInteropDescription,
+  ChannelAppInteropEvent,
+  ChannelAppInteropHandleInfo,
+  ChannelAppInteropStorageItem,
+  ChannelAppInteropStorageList,
+  ChannelAppInteropTarget,
+  ChannelAppInteropTargetRef,
 } from './types'
 import { BACKEND_CALL_TIMEOUT_MS, type ChannelAppState } from './backend'
 
@@ -375,12 +385,135 @@ export class ChannelEmbedClient {
   readonly assets = { url: (relative: string) => resolveAppAssetURL(relative, this.app) }
   // The host negotiates server budgets. No independent default timer can cut a
   // raised deployment budget short; other requests retain their 10 s default.
+  // Same-world App Interop (manifest interop.imports); see ChannelAppInteropClient.
+  readonly apps: ChannelAppInteropClient = new ChannelAppInteropClient(this)
   readonly backend = {
     call: <T = unknown>(method: string, params?: unknown, options?: { timeoutMs?: number }) => {
       const timeout = options?.timeoutMs
       return this.request<T>('backend.call', { method, params }, typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0 ? timeout : BACKEND_CALL_TIMEOUT_MS)
     },
   }
+}
+
+// ---- App Interop ----
+
+const INTEROP_TARGET_KEYS = ['appId', 'instanceId', 'channelId', 'scope', 'binding'] as const
+export const interopTarget = (value: ChannelAppInteropTarget): ChannelAppInteropTargetRef => {
+  if (typeof value === 'string') return { appId: value }
+  if (!value || typeof value !== 'object') throw new SealChatEmbedError({ code: 'INVALID_PARAMS', message: 'target must be an appId or { appId, instanceId?, channelId?, scope?, binding? }' })
+  const out: Record<string, string> = {}
+  for (const key of INTEROP_TARGET_KEYS) if (typeof value[key] === 'string' && value[key]) out[key] = value[key] as string
+  return out
+}
+const defined = (value: Record<string, unknown>) => {
+  const out: Record<string, unknown> = {}
+  for (const [key, item] of Object.entries(value)) if (item !== undefined) out[key] = item
+  return out
+}
+
+export interface ChannelAppInteropClientHandle extends Readonly<ChannelAppInteropHandleInfo> {
+  describe(): Promise<ChannelAppInteropDescription>
+  call<T = unknown>(method: string, params?: unknown, options?: { requestId?: string; timeoutMs?: number }): Promise<T>
+  on<T = unknown>(topic: string, handler: (event: ChannelAppInteropEvent<T>) => void): Promise<() => void>
+  readonly storage: {
+    get<T = unknown>(key: string): Promise<ChannelAppInteropStorageItem<T> | null>
+    list<T = unknown>(options?: { prefix?: string; cursor?: string; limit?: number }): Promise<ChannelAppInteropStorageList<T>>
+    set<T = unknown>(key: string, value: T, options: { ifRevision: number; requestId?: string }): Promise<ChannelAppInteropStorageItem<T>>
+    delete(key: string, options: { ifRevision: number; requestId?: string }): Promise<{ key: string; deleted: boolean; revision?: number; seq?: number }>
+  }
+}
+
+// Frontend interop client. All calls run as the current user through the
+// host's app session; the host never picks an instance silently: an
+// ambiguous appId rejects with APP_AMBIGUOUS and details.candidates. Use
+// pick() to let the user choose explicitly.
+export class ChannelAppInteropClient {
+  private readonly listeners = new Map<string, number>()
+  constructor(private readonly client: ChannelEmbedClient) {}
+  private request<T>(op: string, args: Record<string, unknown>, timeoutMs?: number) {
+    return this.client.request<T>(op, defined(args), timeoutMs ?? BACKEND_CALL_TIMEOUT_MS)
+  }
+  private handle(info: ChannelAppInteropHandleInfo, channelId?: string): ChannelAppInteropClientHandle {
+    if (!info || typeof info !== 'object' || !info.instanceId) throw new SealChatEmbedError({ code: 'INTERNAL_ERROR', message: 'invalid resolve result' })
+    const target = Object.freeze({ appId: info.appId, instanceId: info.instanceId, channelId })
+    const storage = Object.freeze({
+      get: <T = unknown>(key: string) => this.request<ChannelAppInteropStorageItem<T> | null>('apps.storage.get', { target, key }),
+      list: <T = unknown>(options?: { prefix?: string; cursor?: string; limit?: number }) => this.request<ChannelAppInteropStorageList<T>>('apps.storage.list', { target, prefix: options?.prefix, cursor: options?.cursor, limit: options?.limit }),
+      set: <T = unknown>(key: string, value: T, options: { ifRevision: number; requestId?: string }) => this.request<ChannelAppInteropStorageItem<T>>('apps.storage.set', { target, key, value, ifRevision: options?.ifRevision, requestId: options?.requestId }),
+      delete: (key: string, options: { ifRevision: number; requestId?: string }) => this.request<{ key: string; deleted: boolean; revision?: number; seq?: number }>('apps.storage.delete', { target, key, ifRevision: options?.ifRevision, requestId: options?.requestId }),
+    })
+    return Object.freeze({
+      ...info,
+      channelId: info.channelId ?? null,
+      apiVersion: info.apiVersion ?? null,
+      describe: () => this.describe(target),
+      call: <T = unknown>(method: string, params?: unknown, options?: { requestId?: string; timeoutMs?: number }) => this.call<T>(target, method, params, options),
+      on: <T = unknown>(topic: string, handler: (event: ChannelAppInteropEvent<T>) => void) => this.on<T>(target, topic, handler),
+      storage,
+    })
+  }
+  list(filter?: string | { appId?: string }) {
+    return this.request<ChannelAppInteropAppView[]>('apps.list', { appId: typeof filter === 'string' ? filter : filter?.appId })
+  }
+  async resolve(target: ChannelAppInteropTarget) {
+    const ref = interopTarget(target)
+    return this.handle(await this.request<ChannelAppInteropHandleInfo>('apps.resolve', { target: ref }), ref.channelId)
+  }
+  describe(target: ChannelAppInteropTarget) {
+    return this.request<ChannelAppInteropDescription>('apps.describe', { target: interopTarget(target) })
+  }
+  call<T = unknown>(target: ChannelAppInteropTarget, method: string, params?: unknown, options?: { requestId?: string; timeoutMs?: number }) {
+    const timeout = options?.timeoutMs
+    return this.request<T>('apps.call', { target: interopTarget(target), method, params, requestId: options?.requestId },
+      typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0 ? timeout : BACKEND_CALL_TIMEOUT_MS)
+  }
+  bind(alias: string, target: ChannelAppInteropTarget, options?: { level?: 'personal' | 'instance' }) {
+    return this.request<ChannelAppInteropBinding>('apps.binding.set', { alias, target: interopTarget(target), level: options?.level })
+  }
+  async bound(alias: string) {
+    return this.handle(await this.request<ChannelAppInteropHandleInfo>('apps.resolve', { target: { binding: alias } }))
+  }
+  unbind(alias: string, options?: { level?: 'personal' | 'instance' }) {
+    return this.request<{ deleted: boolean }>('apps.binding.delete', { alias, level: options?.level })
+  }
+  bindings() { return this.request<ChannelAppInteropBinding[]>('apps.binding.list', {}) }
+  // Opens the host's instance picker. Only call this from a user gesture:
+  // the host shows accessible candidates and may save the choice as a
+  // binding (`save`). Rejects with NOT_SUPPORTED where the host has no UI.
+  async pick(appId: string, options?: { save?: { alias: string; level?: 'personal' | 'instance' } }) {
+    const result = await this.client.request<ChannelAppInteropHandleInfo | null>('apps.pick', defined({ appId, save: options?.save }), 0)
+    return result ? this.handle(result) : null
+  }
+  // Subscribes to an event the target exports. Resolves once the server
+  // accepted the subscription; the returned function unsubscribes.
+  async on<T = unknown>(target: ChannelAppInteropTarget, topic: string, handler: (event: ChannelAppInteropEvent<T>) => void) {
+    const sub = await this.request<{ appId: string; instanceId: string; topic: string }>('interop.subscribe', { target: interopTarget(target), topic })
+    const key = JSON.stringify([sub.instanceId, sub.topic])
+    this.listeners.set(key, (this.listeners.get(key) ?? 0) + 1)
+    let active = true
+    const off = this.client.on(`interop:${sub.appId}:${sub.topic}`, (payload: ChannelAppInteropEvent<T>) => {
+      if (payload?.instanceId === sub.instanceId) handler(payload)
+    })
+    return () => {
+      if (!active) return
+      active = false
+      off()
+      const remaining = (this.listeners.get(key) ?? 1) - 1
+      if (remaining) {
+        this.listeners.set(key, remaining)
+        return
+      }
+      this.listeners.delete(key)
+      void this.request('interop.unsubscribe', { target: { appId: sub.appId, instanceId: sub.instanceId }, topic: sub.topic }).catch(() => undefined)
+    }
+  }
+  // Publishes an event this app exports (interop.exports.events).
+  publish(topic: string, payload?: unknown) { return this.request<{ eventId: string }>('interop.publish', { topic, payload }) }
+}
+
+export const interopAmbiguousCandidates = (error: unknown): ChannelAppInteropCandidate[] => {
+  const details = (error as SealChatEmbedError | undefined)?.details as { candidates?: ChannelAppInteropCandidate[] } | undefined
+  return (error as SealChatEmbedError | undefined)?.code === 'APP_AMBIGUOUS' && Array.isArray(details?.candidates) ? details!.candidates! : []
 }
 
 export const SealChatEmbed = {

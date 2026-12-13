@@ -140,4 +140,96 @@ export interface ChannelAppManifestV1 {
   configSchema?: Record<string, ChannelAppConfigField>
   network?: { origins?: string[] }
   builtins?: { three?: string }
+  interop?: ChannelAppInteropManifest
+}
+
+// ---- App Interop (same-world app-to-app calls) ----
+
+export type ChannelAppInteropAccess = 'read' | 'write'
+export type ChannelAppInteropStorageAccess = 'read' | 'readwrite'
+export interface ChannelAppInteropRPCExport {
+  access: ChannelAppInteropAccess
+  description?: string
+  // Self-contained JSON Schema (draft 2020-12, no $ref/$defs, ≤ 8 KiB).
+  inputSchema?: Record<string, unknown>
+  outputSchema?: Record<string, unknown>
+}
+export interface ChannelAppInteropStorageRule { prefix: string; access: ChannelAppInteropStorageAccess; description?: string }
+export interface ChannelAppInteropImport {
+  required?: boolean
+  // X.Y.Z, ^X.Y.Z or ~X.Y.Z against the target's interop.apiVersion.
+  apiVersion?: string
+  rpc?: string[]
+  storage?: ChannelAppInteropStorageRule[]
+  events?: string[]
+}
+export interface ChannelAppInteropManifest {
+  apiVersion?: string
+  exports?: { rpc?: Record<string, ChannelAppInteropRPCExport>; storage?: ChannelAppInteropStorageRule[]; events?: string[] }
+  imports?: Record<string, ChannelAppInteropImport>
+}
+
+// A target is an appId or an object. worldId always comes from the trusted
+// context and cannot be chosen by the app.
+export interface ChannelAppInteropTargetRef {
+  appId?: string
+  instanceId?: string
+  // Execution channel for a world-level target (validated by the server).
+  channelId?: string
+  scope?: 'world' | 'channel'
+  binding?: string
+}
+export type ChannelAppInteropTarget = string | ChannelAppInteropTargetRef
+export interface ChannelAppInteropCandidate {
+  appId: string
+  instanceId: string
+  name: string
+  scope: 'world' | 'channel'
+  channelId: string | null
+}
+export interface ChannelAppInteropHandleInfo extends ChannelAppInteropCandidate {
+  apiVersion: string | null
+  version?: string
+  resolvedBy: 'instance' | 'binding:personal' | 'binding:instance' | 'unique' | string
+}
+export type ChannelAppInteropStatus = 'ready' | 'not_installed' | 'disabled' | 'unauthorized' | 'version_incompatible'
+  | 'not_ready' | 'no_instance' | 'ambiguous' | 'binding_stale'
+export interface ChannelAppInteropAppView {
+  appId: string
+  name?: string
+  version?: string
+  apiVersion: string | null
+  required?: boolean
+  requiredApiVersion?: string
+  status: ChannelAppInteropStatus
+  instances: ChannelAppInteropCandidate[]
+  bindings?: string[]
+}
+export interface ChannelAppInteropDescription extends ChannelAppInteropHandleInfo {
+  exports: {
+    rpc: Array<{ name: string; access: ChannelAppInteropAccess; description?: string; inputSchema?: unknown; outputSchema?: unknown; approved: boolean; allowed: boolean }>
+    storage: Array<{ prefix: string; access: ChannelAppInteropStorageAccess; description?: string; approved: boolean; canRead: boolean; canWrite: boolean }>
+    events: Array<{ topic: string; approved: boolean; allowed: boolean }>
+  }
+  caller: { type: 'app' | 'mcp'; canWrite: boolean }
+}
+export interface ChannelAppInteropBinding {
+  alias: string
+  level: 'personal' | 'instance'
+  sourceInstanceId: string
+  targetAppId: string
+  targetInstanceId: string
+  status: 'ok' | 'stale' | 'inaccessible'
+  target?: ChannelAppInteropCandidate
+  updatedAt: number
+}
+export interface ChannelAppInteropStorageItem<T = unknown> { key: string; value: T; revision: number; seq?: number; updatedBy?: string }
+export interface ChannelAppInteropStorageList<T = unknown> { items: ChannelAppInteropStorageItem<T>[]; cursor: string; seq: number }
+export interface ChannelAppInteropEvent<T = unknown> { eventId: string; appId: string; instanceId: string; topic: string; payload: T; at: number }
+// Who is calling a delegated execution (ctx.caller in the target backend).
+export interface ChannelAppInteropCaller {
+  type: 'app' | 'mcp'
+  appId: string | null
+  instanceId: string | null
+  channelId: string | null
 }

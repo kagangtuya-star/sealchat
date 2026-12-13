@@ -2,7 +2,11 @@
 // a plain script run by SealChat's Goja executor (and the Dev Runtime's Node
 // adapter); it registers handlers on the global `sealchat` object during
 // module initialization. These types describe that global for authors.
-import type { EmbedWorldRole } from './types'
+import type {
+  ChannelAppInteropAppView, ChannelAppInteropBinding, ChannelAppInteropCaller, ChannelAppInteropDescription,
+  ChannelAppInteropEvent, ChannelAppInteropHandleInfo, ChannelAppInteropStorageItem, ChannelAppInteropStorageList,
+  ChannelAppInteropTarget, EmbedWorldRole,
+} from './types'
 
 export type ChannelAppBackendStatus = 'none' | 'enabled' | 'config-required'
 export const BACKEND_STATUS_NONE = 'none' as const
@@ -24,8 +28,15 @@ export interface ChannelAppUserPermissions {
 // authorizes with its own execution record.
 export interface ChannelAppBackendContext {
   readonly executionId: string
-  readonly kind: 'foreground' | 'background' | 'external'
+  // delegated: called by another app (or MCP) as the real user of that call.
+  readonly kind: 'foreground' | 'background' | 'external' | 'delegated'
   readonly source: string
+  // Present only for delegated executions.
+  readonly caller?: ChannelAppInteropCaller
+  // A delegated call to an access=read export: every mutating host op fails
+  // with READ_ONLY.
+  readonly readOnly?: boolean
+  readonly requestId?: string
   readonly channelId: string | null
   // Only foreground executions (backend.call from a real session) have a user.
   // Permission fields are present only with backend permissions.read.
@@ -101,6 +112,38 @@ export interface SealChatBackendApi {
     rest(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, handler: ChannelAppBackendHandler): void
     ws(path: string, handlers: { onOpen?: ChannelAppBackendHandler; onMessage: ChannelAppBackendHandler; onClose?: ChannelAppBackendHandler }): void
   }
+  // App Interop. Only foreground executions with a user can call other apps;
+  // delegated executions cannot call further (CALL_DEPTH_EXCEEDED).
+  apps: ChannelAppInteropApps
+  interop: {
+    // Background handler for an event exported by appId; runs without a user.
+    on(appId: string, topic: string, handler: (ctx: ChannelAppBackendContext, event: ChannelAppInteropEvent) => unknown): void
+    // Publishes an event this app exports (interop.exports.events).
+    publish(topic: string, payload?: unknown): Promise<{ eventId: string }>
+  }
   onStart(handler: (ctx: ChannelAppBackendContext) => unknown): void
   currentContext(): ChannelAppBackendContext | null
+}
+
+export interface ChannelAppInteropCallOptions { requestId?: string }
+export interface ChannelAppInteropHandle extends Readonly<ChannelAppInteropHandleInfo> {
+  describe(): Promise<ChannelAppInteropDescription>
+  call<T = unknown>(method: string, params?: unknown, options?: ChannelAppInteropCallOptions): Promise<T>
+  readonly storage: {
+    get<T = unknown>(key: string): Promise<ChannelAppInteropStorageItem<T> | null>
+    list<T = unknown>(options?: { prefix?: string; cursor?: string; limit?: number }): Promise<ChannelAppInteropStorageList<T>>
+    // ifRevision is required: 0 creates only when the key is absent.
+    set<T = unknown>(key: string, value: T, options: { ifRevision: number; requestId?: string }): Promise<ChannelAppInteropStorageItem<T>>
+    delete(key: string, options: { ifRevision: number; requestId?: string }): Promise<{ key: string; deleted: boolean; revision?: number; seq?: number }>
+  }
+}
+export interface ChannelAppInteropApps {
+  list(filter?: string | { appId?: string }): Promise<ChannelAppInteropAppView[]>
+  resolve(target: ChannelAppInteropTarget): Promise<ChannelAppInteropHandle>
+  describe(target: ChannelAppInteropTarget): Promise<ChannelAppInteropDescription>
+  call<T = unknown>(target: ChannelAppInteropTarget, method: string, params?: unknown, options?: ChannelAppInteropCallOptions): Promise<T>
+  bind(alias: string, target: ChannelAppInteropTarget, options?: { level?: 'personal' | 'instance' }): Promise<ChannelAppInteropBinding>
+  bound(alias: string): Promise<ChannelAppInteropHandle>
+  unbind(alias: string, options?: { level?: 'personal' | 'instance' }): Promise<{ deleted: boolean }>
+  bindings(): Promise<ChannelAppInteropBinding[]>
 }
