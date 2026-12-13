@@ -2,12 +2,13 @@ const HALF_TO_FULL = Object.freeze<Record<string, string>>({ ',': '，', '.': '�
 const SAFE_NORMALIZATION = Object.freeze<Record<string, string>>({ '⁇': '？？', '‼': '！！', '⁈': '？！', '⁉': '！？' })
 const ASCII_PAUSE = new Set(Array.from(',.;:?!'))
 const FULLWIDTH_PAUSE = new Set(Array.from('，。、；：？！'))
+const FULLWIDTH_SPACE_TRIM_AFTER = new Set(Array.from('，。、；：'))
 const LEFT_MARK = new Set(Array.from('“‘「『（［｛〔【〖《〈'))
 const RIGHT_MARK = new Set(Array.from('”’」』）］｝〕】〗》〉'))
 const NON_WESTERN = new Set(Array.from('，。、；：？！⁈⁇‼⁉“”‘’（）〔〕［］｛｝《》〈〉「」『』【】〖〗—⸺…'))
 
 // Single scanner for machine syntax and chat visuals. Keep aligned with Go.
-const PROTECTED_RE = /```[\s\S]*?(?:```|$)|`[^`\r\n]*`|!?\[[^\]\r\n]*\]\([^\s\r\n]+\)|https?:\/\/[A-Z0-9:\/?#\[\]@!$&'()*+,;=%._~\-]+|\bwww\.[A-Z0-9:\/?#\[\]@!$&'()*+,;=%._~\-]+|\b[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}\b|\b[A-Z0-9._%+\-]+@[A-Z0-9.\-]+:\/[^\s，。！？；]+|\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?::[0-9]+)?\b|\b(?:[0-9A-F]{1,4}:){2,7}[0-9A-F]{1,4}\b|\b(?:[0-9A-F]{1,4}:){1,6}:[0-9A-F]{1,4}\b|\b[A-Z]:\\[^\s，。！？；]+|(?:^|[\s（(])(?:\.{1,2}\/|\/)[A-Z0-9._~%+\-]+(?:\/[A-Z0-9._~%+\-]+)+|\b[A-Z0-9._~%+\-]+(?:\/[A-Z0-9._~%+\-]+)+\b|\bv?[0-9]+(?:\.[0-9]+)+(?:[-+][A-Z0-9.-]+)?\b|\b[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}\b|\b[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?\b|\b[0-9]+:[0-9]+\b|\b[0-9]+x[0-9]+\b|\b[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?\b|\b[0-9]+\.[0-9]+\b|\b[A-Z_][A-Z0-9_]*(?:::[A-Z_][A-Z0-9_]*)+\b|\b[A-Z_][A-Z0-9_]*(?:\.[A-Z_][A-Z0-9_]*)+\b|\b[A-Z]+(?:'[A-Z]+)+\b|\b[A-Z]+'\b|(?:^|\s)'[0-9]{2}s\b|\brock\s+'n'\s+roll\b|\.{3,}|-{2,}|_{3,}|(?:(?:[:;=8xX][-^']?[)(\/DPp])|(?:[:;][-^']?\()|XD)|\([^()\r\n]*(?:・|；|∀|ω|□|°|´|｀|╯|┻|━)[^()\r\n]*\)(?:[^\r\n]*┻━┻)?|[～〜~]{2,}|[●○]{2,}|\\["'?!:.,;]|<\/?[A-Z][^>\r\n]*>|\[\/?[A-Z][^\]\r\n]*\]|\[\[(?:IMG|IMAGE|ATTACHMENT|EMOJI|图片):[^\]\r\n]+\]\]/giu
+const PROTECTED_RE = /```[\s\S]*?(?:```|$)|`[^`\r\n]*`|!?\[[^\]\r\n]*\]\([^\s\r\n]+\)|https?:\/\/[A-Z0-9:\/?#\[\]@!$&'()*+,;=%._~\-]+|\bwww\.[A-Z0-9:\/?#\[\]@!$&'()*+,;=%._~\-]+|\b[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}\b|\b[A-Z0-9._%+\-]+@[A-Z0-9.\-]+:\/[^\s，。！？；]+|\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?::[0-9]+)?\b|\b(?:[0-9A-F]{1,4}:){2,7}[0-9A-F]{1,4}\b|\b(?:[0-9A-F]{1,4}:){1,6}:[0-9A-F]{1,4}\b|\b[A-Z]:\\[^\s，。！？；]+|(?:^|[\s（(])(?:\.{1,2}\/|\/)[A-Z0-9._~%+\-]+(?:\/[A-Z0-9._~%+\-]+)+|\b[A-Z0-9._~%+\-]+(?:\/[A-Z0-9._~%+\-]+)+\b|\bv?[0-9]+(?:\.[0-9]+)+(?:[-+][A-Z0-9.-]+)?\b|\b[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}\b|\b[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?\b|\b[0-9]+:[0-9]+\b|\b[0-9]+x[0-9]+\b|\b[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?\b|\b[0-9]+\.[0-9]+\b|\b[A-Z_][A-Z0-9_]*(?:::[A-Z_][A-Z0-9_]*)+\b|\b[A-Z_][A-Z0-9_]*(?:\.[A-Z_][A-Z0-9_]*)+\b|\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e)\.|\b[A-Z]+(?:'[A-Z]+)+\b|\b[A-Z]+'\b|(?:^|\s)'[0-9]{2}s\b|\brock\s+'n'\s+roll\b|\.{3,}|-{2,}|_{3,}|(?:(?:[:;=8xX][-^']?[)(\/DPp])|(?:[:;][-^']?\()|XD)|\([^()\r\n]*(?:・|；|∀|ω|□|°|´|｀|╯|┻|━)[^()\r\n]*\)(?:[^\r\n]*┻━┻)?|[～〜~]{2,}|[●○]{2,}|\\["'?!:.,;]|<\/?[A-Z][^>\r\n]*>|\[\/?[A-Z][^\]\r\n]*\]|\[\[(?:IMG|IMAGE|ATTACHMENT|EMOJI|图片):[^\]\r\n]+\]\]/giu
 
 const isHan = (char: string) => !!char && /\p{Script=Han}/u.test(char)
 const isWestern = (char: string) => !!char && /[\p{Script=Latin}\p{Script=Greek}\p{N}_]/u.test(char)
@@ -73,8 +74,8 @@ const isApostrophe = (chars: string[], index: number) => {
 }
 const neutralDirection = (chars: string[], index: number) => {
   const previous = chars[index - 1] || ''; const next = chars[index + 1] || ''
-  if (!previous || LEFT_MARK.has(previous) || '([{：:，,；;！？!?\n\r'.includes(previous)) return 1
   if (!next || RIGHT_MARK.has(next) || ')]，,。.;；:：！？!?\n\r'.includes(next)) return -1
+  if (!previous || LEFT_MARK.has(previous) || '([{：:，,；;\n\r'.includes(previous)) return 1
   return 0
 }
 const normalizeQuotes = (text: string) => {
@@ -109,7 +110,8 @@ const normalizeSpaces = (text: string) => {
     if (chars[index] !== ' ') { output.push(chars[index]); continue }
     let end = index; while (chars[end + 1] === ' ') end++
     const previous = output.at(-1) || ''; const next = chars[end + 1] || ''
-    if (FULLWIDTH_PAUSE.has(next) || RIGHT_MARK.has(next) || LEFT_MARK.has(previous) || FULLWIDTH_PAUSE.has(previous)) { index = end; continue }
+    if (!next || next === '\r' || next === '\n') { output.push(...chars.slice(index, end + 1)); index = end; continue }
+    if (FULLWIDTH_PAUSE.has(next) || RIGHT_MARK.has(next) || LEFT_MARK.has(previous) || FULLWIDTH_SPACE_TRIM_AFTER.has(previous)) { index = end; continue }
     output.push(...chars.slice(index, end + 1)); index = end
   }
   return output.join('')

@@ -9,12 +9,13 @@ import (
 )
 
 // Single scanner for machine syntax and chat visuals. Keep aligned with frontend.
-var protectedPattern = regexp.MustCompile("(?is:```.*?(?:```|\\z))|(?-s:`[^`\\r\\n]*`)|(?i:!?\\[[^\\]\\r\\n]*\\]\\([^\\s\\r\\n]+\\))|(?i:https?://[A-Z0-9:/?#\\[\\]@!$&'()*+,;=%._~\\-]+)|(?i:\\bwww\\.[A-Z0-9:/?#\\[\\]@!$&'()*+,;=%._~\\-]+)|(?i:\\b[A-Z0-9._%+\\-]+@[A-Z0-9.\\-]+\\.[A-Z]{2,}\\b)|(?i:\\b[A-Z0-9._%+\\-]+@[A-Z0-9.\\-]+:/[^\\s，。！？；]+)|(?i:\\b(?:[0-9]{1,3}\\.){3}[0-9]{1,3}(?::[0-9]+)?\\b)|(?i:\\b(?:[0-9A-F]{1,4}:){2,7}[0-9A-F]{1,4}\\b|\\b(?:[0-9A-F]{1,4}:){1,6}:[0-9A-F]{1,4}\\b)|(?i:\\b[A-Z]:\\\\[^\\s，。！？；]+)|(?i:(?:^|[\\s（(])(?:\\.{1,2}/|/)[A-Z0-9._~%+\\-]+(?:/[A-Z0-9._~%+\\-]+)+)|(?i:\\b[A-Z0-9._~%+\\-]+(?:/[A-Z0-9._~%+\\-]+)+\\b)|(?i:\\bv?[0-9]+(?:\\.[0-9]+)+(?:[-+][A-Z0-9.-]+)?\\b)|\\b[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}\\b|\\b[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?\\b|\\b[0-9]+:[0-9]+\\b|(?i:\\b[0-9]+x[0-9]+\\b)|\\b[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]+)?\\b|\\b[0-9]+\\.[0-9]+\\b|(?i:\\b[A-Z_][A-Z0-9_]*(?:::[A-Z_][A-Z0-9_]*)+\\b)|(?i:\\b[A-Z_][A-Z0-9_]*(?:\\.[A-Z_][A-Z0-9_]*)+\\b)|(?i:\\b[A-Z]+(?:'[A-Z]+)+\\b|\\b[A-Z]+'\\b|(?:^|\\s)'[0-9]{2}s\\b|\\brock\\s+'n'\\s+roll\\b)|\\.{3,}|-{2,}|_{3,}|(?:(?:[:;=8xX][-^']?[)(/DPp])|(?:[:;][-^']?\\()|XD)|\\([^()\\r\\n]*(?:・|；|∀|ω|□|°|´|｀|╯|┻|━)[^()\\r\\n]*\\)(?:[^\\r\\n]*┻━┻)?|[～〜~]{2,}|[●○]{2,}|\\\\[\"'?!:.,;]|(?i:<\\/?[A-Z][^>\\r\\n]*>)|(?i:\\[/?[A-Z][^\\]\\r\\n]*\\])|(?i:\\[\\[(?:IMG|IMAGE|ATTACHMENT|EMOJI|图片):[^\\]\\r\\n]+\\]\\])")
+var protectedPattern = regexp.MustCompile("(?is:```.*?(?:```|\\z))|(?-s:`[^`\\r\\n]*`)|(?i:!?\\[[^\\]\\r\\n]*\\]\\([^\\s\\r\\n]+\\))|(?i:https?://[A-Z0-9:/?#\\[\\]@!$&'()*+,;=%._~\\-]+)|(?i:\\bwww\\.[A-Z0-9:/?#\\[\\]@!$&'()*+,;=%._~\\-]+)|(?i:\\b[A-Z0-9._%+\\-]+@[A-Z0-9.\\-]+\\.[A-Z]{2,}\\b)|(?i:\\b[A-Z0-9._%+\\-]+@[A-Z0-9.\\-]+:/[^\\s，。！？；]+)|(?i:\\b(?:[0-9]{1,3}\\.){3}[0-9]{1,3}(?::[0-9]+)?\\b)|(?i:\\b(?:[0-9A-F]{1,4}:){2,7}[0-9A-F]{1,4}\\b|\\b(?:[0-9A-F]{1,4}:){1,6}:[0-9A-F]{1,4}\\b)|(?i:\\b[A-Z]:\\\\[^\\s，。！？；]+)|(?i:(?:^|[\\s（(])(?:\\.{1,2}/|/)[A-Z0-9._~%+\\-]+(?:/[A-Z0-9._~%+\\-]+)+)|(?i:\\b[A-Z0-9._~%+\\-]+(?:/[A-Z0-9._~%+\\-]+)+\\b)|(?i:\\bv?[0-9]+(?:\\.[0-9]+)+(?:[-+][A-Z0-9.-]+)?\\b)|\\b[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}\\b|\\b[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?\\b|\\b[0-9]+:[0-9]+\\b|(?i:\\b[0-9]+x[0-9]+\\b)|\\b[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]+)?\\b|\\b[0-9]+\\.[0-9]+\\b|(?i:\\b[A-Z_][A-Z0-9_]*(?:::[A-Z_][A-Z0-9_]*)+\\b)|(?i:\\b[A-Z_][A-Z0-9_]*(?:\\.[A-Z_][A-Z0-9_]*)+\\b)|(?i:\\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\\.g|i\\.e)\\.)|(?i:\\b[A-Z]+(?:'[A-Z]+)+\\b|\\b[A-Z]+'\\b|(?:^|\\s)'[0-9]{2}s\\b|\\brock\\s+'n'\\s+roll\\b)|\\.{3,}|-{2,}|_{3,}|(?:(?:[:;=8xX][-^']?[)(/DPp])|(?:[:;][-^']?\\()|XD)|\\([^()\\r\\n]*(?:・|；|∀|ω|□|°|´|｀|╯|┻|━)[^()\\r\\n]*\\)(?:[^\\r\\n]*┻━┻)?|[～〜~]{2,}|[●○]{2,}|\\\\[\"'?!:.,;]|(?i:<\\/?[A-Z][^>\\r\\n]*>)|(?i:\\[/?[A-Z][^\\]\\r\\n]*\\])|(?i:\\[\\[(?:IMG|IMAGE|ATTACHMENT|EMOJI|图片):[^\\]\\r\\n]+\\]\\])")
 
 var halfToFull = map[rune]rune{',': '，', '.': '。', ';': '；', ':': '：', '?': '？', '!': '！'}
 var safePunctuationNormalization = map[rune]string{'⁇': "？？", '‼': "！！", '⁈': "？！", '⁉': "！？"}
 var asciiPause = runeSet(",.;:?!")
 var fullwidthPause = runeSet("，。、；：？！")
+var fullwidthSpaceTrimAfter = runeSet("，。、；：")
 var leftFullwidthMark = runeSet("“‘「『（［｛〔【〖《〈")
 var rightFullwidthMark = runeSet("”’」』）］｝〕】〗》〉")
 var nonWesternPunctuation = runeSet("，。、；：？！⁈⁇‼⁉“”‘’（）〔〕［］｛｝《》〈〉「」『』【】〖〗—⸺…")
@@ -163,11 +164,11 @@ func neutralDirection(chars []rune, index int) int {
 	if index+1 < len(chars) {
 		next = chars[index+1]
 	}
-	if previous == 0 || contains(leftFullwidthMark, previous) || strings.ContainsRune("([{：:，,；;！？!?\n\r", previous) {
-		return 1
-	}
 	if next == 0 || contains(rightFullwidthMark, next) || strings.ContainsRune(")]，,。.;；:：！？!?\n\r", next) {
 		return -1
+	}
+	if previous == 0 || contains(leftFullwidthMark, previous) || strings.ContainsRune("([{：:，,；;\n\r", previous) {
+		return 1
 	}
 	return 0
 }
@@ -275,7 +276,12 @@ func normalizeSpaces(text string) string {
 		if end+1 < len(chars) {
 			next = chars[end+1]
 		}
-		if contains(fullwidthPause, next) || contains(rightFullwidthMark, next) || contains(leftFullwidthMark, previous) || contains(fullwidthPause, previous) {
+		if next == 0 || next == '\r' || next == '\n' {
+			out = append(out, chars[index:end+1]...)
+			index = end
+			continue
+		}
+		if contains(fullwidthPause, next) || contains(rightFullwidthMark, next) || contains(leftFullwidthMark, previous) || contains(fullwidthSpaceTrimAfter, previous) {
 			index = end
 			continue
 		}
