@@ -1,9 +1,17 @@
 ---
 name: sealchat-theater-room
+version: "1.0.0"
+display_name: "SealChat 小剧场房间设计"
+display_name_en: "SealChat Theater Room Designer"
+description_zh: "根据 TRPG 模组设计 SealChat 小剧场房间，制作开场动画、舞台背景、GM 同步特效等 iForm 组件和透明对话框 PNG。"
+description_en: "Create SealChat theater rooms for TRPG scenarios with single-file iForm components for opening scenes, stage backgrounds, and GM-synced effects, plus transparent PNG dialogue frames."
+tags: [sealchat]
 description: 为 TRPG 模组设计并实现 SealChat 小剧场（幕布 / 跑团房间）的网页组件与配套美术：开场揭幕、主舞台背景、资料夹（规则表/HO/谜团）、氛围粒子、GM 同步叙事特效，以及与房间风格统一的对话框底图（透明 PNG）。用户提到"幕布 / 房间设计 / 小剧场 / ccfolia 风格 / 给某模组做房间 / 跑团背景 / iForm 网页组件 / 开场动画 / 多幕切场 / 对话框图片 / 对话框皮肤"，或给出模组文本要求做美术房间时使用。每个房间都从模组内容出发创造原创的平面设计风格，预设原型与模板主题只是参照基线。产出可直接粘贴进 SealChat iForm「嵌入代码」的单文件 HTML、可上传的对话框 PNG 与使用文档。
 ---
 
 # SealChat 小剧场房间设计
+
+以 `SKILL.md` 所在目录为根目录，配套文件直接存放在一级子文件夹中。
 
 把一个 TRPG 模组翻译成一套只属于它的"幕布"：从模组的世界、机制和象征里长出一种平面设计语言，配合入场、持续、叙事三类动效，全部以单文件 HTML 组件形式挂到 SealChat 小剧场；再用同一种视觉语言画一张对话框底图，让立绘对话也在同一个世界里。
 
@@ -45,7 +53,7 @@ description: 为 TRPG 模组设计并实现 SealChat 小剧场（幕布 / 跑团
 
 ## 完整实例
 
-`examples/paradise/`（指向仓库 `rooms/paradise/`）：忍神模组《乐园》的整套房间——多段分镜序幕、日/夜同构主舞台、时牢核心（倒转大钟、红线断裂、谜团翻牌、玻璃碎裂、八岐、双结局常驻卡、「正」字计数）、资料夹、氛围层、黑板对话框底图（`07-dialogue-box.html` → `dialogue-box.png`）、本地预览台与使用文档。做新房间时打开它的 `index.html` 与 `README.md` 参考工程做法（分镜、同步、预览台、文档结构），不要复制它的黑板 / 和风视觉。
+`examples/`：忍神模组《乐园》的整套房间——多段分镜序幕、日/夜同构主舞台、时牢核心（倒转大钟、红线断裂、谜团翻牌、玻璃碎裂、八岐、双结局常驻卡、「正」字计数）、资料夹、氛围层、黑板对话框底图（`07-dialogue-box.html` → `dialogue-box.png`）、本地预览台与使用文档。做新房间时打开它的 `index.html` 与 `README.md` 参考工程做法（分镜、同步、预览台、文档结构），不要复制它的黑板 / 和风视觉。
 
 ## 脚本
 

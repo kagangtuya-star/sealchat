@@ -491,9 +491,9 @@ Event 不持久化，刷新后不重放。topic 最长 64 字符，payload 最�
 
 订阅隔离键为频道 + scopeType + scopeId + topic。gateway 继续使用 `channel-iform-embed` / `channelIFormEmbed`，新增可选 `scopeType`、`scopeId`；iForm 仍携带 `formId`，缺省 scope 的旧事件按 iForm 解释。storage 事件继续只广播元数据；授权取值、去重、seq 缺口重同步和重连订阅由共享 Context 负责。Context dispose 会移除监听和所有本地 session 资源。
 
-世界脚本的能力默认空数组，须在包的 `channelCapabilities` 中显式声明，并经过绑定 JS 与能力指纹的浏览器信任确认。effective capabilities 同时受实际 provider 与用户真实权限限制，observer/read-only 无写能力。详见 [UI 自定义包开发指南](ui-customization-package/ui-customization-package-development-guide.md)。
+世界脚本的能力默认空数组，须在包的 `channelCapabilities` 中显式声明，并经过绑定 JS 与能力指纹的浏览器信任确认。effective capabilities 同时受实际 provider 与用户真实权限限制，observer/read-only 无写能力。详见 [UI 自定义包开发指南](ui-customization-package-development-guide.md)。
 
-仓库提供 `sealchat-ui-package-channel-api-lab-win97.json` 作为人工测试包。它使用 Windows 97 风格面板显示 effective capabilities，并提供只读批量检测以及 Storage、Events、消息、人物卡和图片上传测试。源码和使用说明位于 [UI 自定义包开发指南](ui-customization-package/ui-customization-package-development-guide.md#22-channel-api-lab--windows-97-测试包)。
+仓库提供 `sealchat-ui-package-channel-api-lab-win97.json` 作为人工测试包。它使用 Windows 97 风格面板显示 effective capabilities，并提供只读批量检测以及 Storage、Events、消息、人物卡和图片上传测试。源码和使用说明位于 [UI 自定义包开发指南](ui-customization-package-development-guide.md#22-channel-api-lab--windows-97-测试包)。
 
 topic 规则：`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$`。服务端对每个用户的 publish 限流为每秒 60 次；只读/observer、无发言权限或 BridgePolicy 未授予 `events.publish` 时 publish 被拒绝。
 
@@ -524,7 +524,7 @@ topic 规则：`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$`。服务端对每个用户�
 </script>
 ```
 
-在小剧场中把该 iForm 放成普通 iframe 对象，在“组件编辑 → 嵌入事件动作”添加动作，并在“嵌入事件绑定”中把 `door.open` 绑定到这些动作。AI 通过 MCP 完成同样流程见 [Theater MCP 第二期](theater-mcp.md#第二期频道嵌入-mcp-与嵌入事件联动)。
+在小剧场中把该 iForm 放成普通 iframe 对象，在“组件编辑 → 嵌入事件动作”添加动作，并在“嵌入事件绑定”中把 `door.open` 绑定到这些动作。AI 通过 MCP 完成同样流程见 [Theater MCP 第二期](../../../theater-mcp.md#第二期频道嵌入-mcp-与嵌入事件联动)。
 
 ### 发送频道消息
 

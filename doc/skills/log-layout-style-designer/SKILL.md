@@ -1,5 +1,11 @@
 ---
 name: log-layout-style-designer
+version: "1.0.0"
+display_name: "SealChat LOG 排版样式设计"
+display_name_en: "SealChat Log Layout Designer"
+description_zh: "为 SealChat 跑团记录设计原创排版样式，制作 HTML 预览并导出可导入的 JSON 和 ZIP 样式包。"
+description_en: "Design original layouts for SealChat TRPG logs, preview them in HTML, and export importable JSON and ZIP style packages."
+tags: [sealchat]
 description: >-
   End-to-end creative workflow for designing, prototyping, implementing, and packaging
   original SealChat LOG layout style packages (JSON and importable ZIP). Use this skill
@@ -8,6 +14,8 @@ description: >-
 ---
 
 # SealChat LOG 样式主题设计与开发技能
+
+以 `SKILL.md` 所在目录为根目录，配套文件直接存放在一级子文件夹中。
 
 本技能指导 Agent 为 SealChat 的 LOG 排版器设计并交付原创、美观且严格通过服务端校验的样式主题包（支持独立第三方 JSON / ZIP 包或内置样式包）。
 

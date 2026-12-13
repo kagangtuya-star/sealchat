@@ -63,7 +63,7 @@
 - 模式：默认设计台（参考线、示例文字、设置建议）· `?mode=export` 只画底图 · `?mode=stage` 铺满视口并按 SealChat 排版叠示例文字
 - 预览：`?theme=&frame=&seal=&w=&h=`
 
-## 进阶实例（rooms/paradise/）
+## 进阶实例（examples/）
 
 | 文件 | 可借鉴的技巧 |
 | --- | --- |

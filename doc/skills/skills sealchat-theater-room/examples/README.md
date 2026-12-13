@@ -3,7 +3,7 @@
 > 忍神（シノビガミ）· 现代篇 · 特殊型 ／ 原作 河岛陶一朗 · 译 透
 > 风格概念：**「孔版会志《乐园》，第 N 刷」**——整个房间是同好会为文化祭赶印的一本 Risograph（孔版）会志封面。它每一巡都被重新印刷一遍，奥付上每一刷的发行日都是九月三十日。
 
-本版按 `skills/sealchat-theater-room` 的「风格立项」流程重新设计，与 `rooms/paradise/`（黑板教室版）是同一模组的两套独立房间，可以任选其一。
+本目录收录《乐园》孔版会志版的完整示例。以下命令均在本目录运行。
 
 ## 1. 风格立项
 
@@ -115,8 +115,8 @@
 两张底图用两套外观模板，随场景切换。改了对话框宽高时用设计源按新比例重新导出：
 
 ```bash
-python3 ../../skills/sealchat-theater-room/scripts/export_png.py 07-dialogue-box.html dialogue-box.png
-python3 ../../skills/sealchat-theater-room/scripts/export_png.py 07-dialogue-box.html dialogue-box-night.png --query "variant=night"
+python3 ../scripts/export_png.py 07-dialogue-box.html dialogue-box.png
+python3 ../scripts/export_png.py 07-dialogue-box.html dialogue-box-night.png --query "variant=night"
 ```
 
 ## 4. 跑团流程 × GM 操作
@@ -157,7 +157,7 @@ python3 ../../skills/sealchat-theater-room/scripts/export_png.py 07-dialogue-box
 ## 7. 本地预览
 
 ```bash
-python3 -m http.server 8790   # 在仓库根目录运行
+python3 -m http.server 8790   # 在本示例目录运行
 ```
 
-访问 `http://127.0.0.1:8790/rooms/paradise-riso/`：左侧是模拟舞台，可以切换三个场景、开关图层、叠示例场景图与对话框；右侧是 GM 浮窗操作面板，可以勾选"以玩家视角查看"。
+访问 `http://127.0.0.1:8790/`：左侧是模拟舞台，可以切换三个场景、开关图层、叠示例场景图与对话框；右侧是 GM 浮窗操作面板，可以勾选"以玩家视角查看"。
