@@ -148,6 +148,9 @@ func ChannelAppInstanceDeleteTx(tx *gorm.DB, instanceID string) error {
 	if err := tx.Unscoped().Where("id = ? AND world_app_id <> ?", instanceID, "").Delete(&ChannelIFormModel{}).Error; err != nil {
 		return err
 	}
+	if err := channelAppInteropBindingCleanupTx(tx, instanceID); err != nil {
+		return err
+	}
 	return ChannelExtensionStorageCleanupTx(tx, "", ChannelExtensionScope{Type: ChannelExtensionScopeApp, ID: instanceID})
 }
 
