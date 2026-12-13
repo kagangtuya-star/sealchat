@@ -483,6 +483,7 @@ var (
 	worldLeaveForHandler            = service.WorldLeave
 	worldRemoveMemberForHandler     = service.WorldRemoveMember
 	worldUpdateMemberRoleForHandler = service.WorldUpdateMemberRole
+	worldTransferOwnerForHandler    = service.WorldTransferOwner
 )
 
 func WorldLeaveHandler(c *fiber.Ctx) error {
@@ -686,6 +687,55 @@ func WorldMemberRoleHandler(c *fiber.Ctx) error {
 	invalidateWorldNoticeVisibilityForUser(targetUserID, worldID)
 	broadcastChannelTreeInvalidatedByWorldID(user, worldID, "world-member-role")
 	return c.JSON(fiber.Map{"message": "已更新"})
+}
+
+func WorldTransferOwnerHandler(c *fiber.Ctx) error {
+	user := getCurUser(c)
+	if user == nil {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"message": "未登录"})
+	}
+	worldID := strings.TrimSpace(c.Params("worldId"))
+	var body struct {
+		TargetUserID string `json:"targetUserId"`
+	}
+	if err := c.BodyParser(&body); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": "参数错误"})
+	}
+	targetUserID := strings.TrimSpace(body.TargetUserID)
+	if targetUserID == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": "请选择新的世界拥有者"})
+	}
+	world, err := worldTransferOwnerForHandler(worldID, user.ID, targetUserID)
+	if err != nil {
+		switch {
+		case errors.Is(err, service.ErrWorldNotFound):
+			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"message": "世界不存在"})
+		case errors.Is(err, service.ErrWorldPermission):
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"message": "仅世界拥有者可转移所有权"})
+		case errors.Is(err, service.ErrWorldOwnerTransferSelf):
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": err.Error()})
+		case errors.Is(err, service.ErrWorldOwnerTransferTarget):
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": err.Error()})
+		case errors.Is(err, service.ErrWorldMemberInvalid):
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": "目标成员不存在或未加入该世界"})
+		case errors.Is(err, service.ErrWorldOwnerTransferConflict):
+			return c.Status(fiber.StatusConflict).JSON(fiber.Map{"message": err.Error()})
+		default:
+			return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"message": "转移所有权失败"})
+		}
+	}
+	invalidateWorldNoticeVisibilityForUser(user.ID, worldID)
+	invalidateWorldNoticeVisibilityForUser(targetUserID, worldID)
+	if world != nil && world.ID != "" {
+		broadcastWorldUpdated(world)
+	}
+	broadcastChannelTreeInvalidatedByWorldID(user, worldID, "world-owner-transfer")
+	return c.JSON(fiber.Map{
+		"message":         "已转移世界所有权",
+		"world":           world,
+		"previousOwnerId": user.ID,
+		"newOwnerId":      targetUserID,
+	})
 }
 
 func WorldFavoriteListHandler(c *fiber.Ctx) error {

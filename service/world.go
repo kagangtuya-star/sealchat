@@ -30,6 +30,9 @@ var (
 	ErrWorldMemberInvalid         = errors.New("world member invalid")
 	ErrWorldArchiveForbidden      = errors.New("无权归档该世界")
 	ErrWorldOwnerImmutable        = errors.New("world owner immutable")
+	ErrWorldOwnerTransferSelf     = errors.New("不能将世界所有权转移给自己")
+	ErrWorldOwnerTransferTarget   = errors.New("目标用户不可作为世界拥有者")
+	ErrWorldOwnerTransferConflict = errors.New("世界所有权状态已变更，请刷新后重试")
 	ErrWorldDescriptionTooLong    = errors.New("世界简介不能超过100字（中文按1字、英文按0.5字计算）")
 	ErrWorldSystemDefaultProtect  = errors.New("系统默认世界不可删除")
 	ErrWorldObserverSlugInvalid   = errors.New("world observer slug invalid")
@@ -1184,6 +1187,8 @@ type WorldMemberDetail struct {
 	Username string    `json:"username"`
 	Nickname string    `json:"nickname"`
 	Avatar   string    `json:"avatar"`
+	IsBot    bool      `json:"isBot"`
+	Disabled bool      `json:"disabled"`
 }
 
 // WorldAdminSummary is the minimal identity returned to trusted Embed callers.
@@ -1251,7 +1256,7 @@ func ListWorldMembersDetail(worldID string, page, pageSize int, keyword string) 
 	}
 	db := model.GetDB()
 	query := db.Table("world_members AS wm").
-		Select("wm.id, wm.world_id, wm.user_id, wm.role, wm.joined_at, u.username, u.nickname, u.avatar").
+		Select("wm.id, wm.world_id, wm.user_id, wm.role, wm.joined_at, u.username, u.nickname, u.avatar, u.is_bot, u.disabled, u.deleted_at").
 		Joins("LEFT JOIN users u ON u.id = wm.user_id").
 		Where("wm.world_id = ?", worldID)
 	keyword = strings.TrimSpace(keyword)
@@ -1265,14 +1270,17 @@ func ListWorldMembersDetail(worldID string, page, pageSize int, keyword string) 
 	}
 	offset := (page - 1) * pageSize
 	var rows []struct {
-		ID       string
-		WorldID  string
-		UserID   string
-		Role     string
-		JoinedAt time.Time
-		Username string
-		Nickname string
-		Avatar   string
+		ID        string
+		WorldID   string
+		UserID    string
+		Role      string
+		JoinedAt  time.Time
+		Username  string
+		Nickname  string
+		Avatar    string
+		IsBot     *bool
+		Disabled  *bool
+		DeletedAt *time.Time
 	}
 	if err := query.Order("wm.joined_at asc").
 		Offset(offset).
@@ -1282,6 +1290,8 @@ func ListWorldMembersDetail(worldID string, page, pageSize int, keyword string) 
 	}
 	result := make([]*WorldMemberDetail, 0, len(rows))
 	for _, row := range rows {
+		isBot := row.IsBot != nil && *row.IsBot
+		disabled := (row.Disabled != nil && *row.Disabled) || row.DeletedAt != nil
 		result = append(result, &WorldMemberDetail{
 			ID:       row.ID,
 			WorldID:  row.WorldID,
@@ -1291,6 +1301,8 @@ func ListWorldMembersDetail(worldID string, page, pageSize int, keyword string) 
 			Username: row.Username,
 			Nickname: row.Nickname,
 			Avatar:   row.Avatar,
+			IsBot:    isBot,
+			Disabled: disabled,
 		})
 	}
 	return result, total, nil
@@ -1400,6 +1412,144 @@ func WorldUpdateMemberRole(worldID, actorID, targetUserID, role string) error {
 	}
 	finishWorldChannelIdentitySync(worldID, targetUserID)
 	return nil
+}
+
+// WorldTransferOwner 原子转移世界所有权：更新 worlds.owner_id，将新拥有者在 world_members 中的角色置为 owner，
+// 旧拥有者（及任何历史残留 owner 行）降为 admin，并确保同一世界内始终仅存在一个 owner。
+func WorldTransferOwner(worldID, actorID, targetUserID string) (*model.WorldModel, error) {
+	worldID = strings.TrimSpace(worldID)
+	actorID = strings.TrimSpace(actorID)
+	targetUserID = strings.TrimSpace(targetUserID)
+	if worldID == "" {
+		return nil, ErrWorldNotFound
+	}
+	if actorID == "" {
+		return nil, ErrWorldPermission
+	}
+	if targetUserID == "" {
+		return nil, ErrWorldMemberInvalid
+	}
+	if targetUserID == actorID {
+		return nil, ErrWorldOwnerTransferSelf
+	}
+
+	var updatedWorld model.WorldModel
+	err := model.GetDB().Transaction(func(tx *gorm.DB) error {
+		var world model.WorldModel
+		if err := tx.Where("id = ? AND status = ?", worldID, "active").Limit(1).Find(&world).Error; err != nil {
+			return err
+		}
+		if world.ID == "" {
+			return ErrWorldNotFound
+		}
+
+		var actorMember model.WorldMemberModel
+		if err := tx.Where("world_id = ? AND user_id = ?", worldID, actorID).Limit(1).Find(&actorMember).Error; err != nil {
+			return err
+		}
+		currentOwnerID := strings.TrimSpace(world.OwnerID)
+		isOwnerByWorld := currentOwnerID != "" && currentOwnerID == actorID
+		isOwnerByMember := actorMember.ID != "" && actorMember.Role == model.WorldRoleOwner
+		if (!isOwnerByWorld && !isOwnerByMember) || (currentOwnerID != "" && currentOwnerID != actorID) {
+			return ErrWorldPermission
+		}
+
+		var targetUser model.UserModel
+		if err := tx.Where("id = ?", targetUserID).Limit(1).Find(&targetUser).Error; err != nil {
+			return err
+		}
+		if targetUser.ID == "" || targetUser.DeletedAt != nil || targetUser.Disabled || targetUser.IsBot {
+			return ErrWorldOwnerTransferTarget
+		}
+
+		var targetMember model.WorldMemberModel
+		if err := tx.Where("world_id = ? AND user_id = ?", worldID, targetUserID).Limit(1).Find(&targetMember).Error; err != nil {
+			return err
+		}
+		if targetMember.ID == "" {
+			return ErrWorldMemberInvalid
+		}
+
+		now := time.Now()
+		// 通过带旧 owner_id 条件的原子更新串行化并发转移请求。
+		worldQuery := tx.Model(&model.WorldModel{}).Where("id = ? AND status = ?", worldID, "active")
+		if currentOwnerID != "" {
+			worldQuery = worldQuery.Where("owner_id = ?", currentOwnerID)
+		} else {
+			worldQuery = worldQuery.Where("owner_id = '' OR owner_id IS NULL")
+		}
+		worldRes := worldQuery.Updates(map[string]any{
+			"owner_id":   targetUserID,
+			"updated_at": now,
+		})
+		if worldRes.Error != nil {
+			return worldRes.Error
+		}
+		if worldRes.RowsAffected == 0 {
+			return ErrWorldOwnerTransferConflict
+		}
+
+		// 先将全部旧 owner 行及旧主降为 admin，再提升新主，避免出现双 owner 中间态。
+		if err := tx.Model(&model.WorldMemberModel{}).
+			Where("world_id = ? AND (role = ? OR user_id = ?) AND user_id <> ?", worldID, model.WorldRoleOwner, actorID, targetUserID).
+			Updates(map[string]any{
+				"role":       model.WorldRoleAdmin,
+				"updated_at": now,
+			}).Error; err != nil {
+			return err
+		}
+
+		promoteRes := tx.Model(&model.WorldMemberModel{}).
+			Where("world_id = ? AND user_id = ?", worldID, targetUserID).
+			Updates(map[string]any{
+				"role":       model.WorldRoleOwner,
+				"updated_at": now,
+			})
+		if promoteRes.Error != nil {
+			return promoteRes.Error
+		}
+		if promoteRes.RowsAffected == 0 {
+			var verified model.WorldMemberModel
+			if err := tx.Where("world_id = ? AND user_id = ? AND role = ?", worldID, targetUserID, model.WorldRoleOwner).
+				First(&verified).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrWorldMemberInvalid
+				}
+				return err
+			}
+		}
+
+		var ownerCount int64
+		if err := tx.Model(&model.WorldMemberModel{}).
+			Where("world_id = ? AND role = ?", worldID, model.WorldRoleOwner).
+			Count(&ownerCount).Error; err != nil {
+			return err
+		}
+		if ownerCount != 1 {
+			return ErrWorldOwnerTransferConflict
+		}
+
+		if err := ensureWorldChannelMembershipsTx(tx, worldID, targetUserID); err != nil {
+			return err
+		}
+		if err := syncWorldChannelRolesTx(tx, worldID, targetUserID, model.WorldRoleOwner); err != nil {
+			return err
+		}
+		if actorMember.ID != "" && actorMember.Role != model.WorldRoleOwner && actorMember.Role != model.WorldRoleAdmin {
+			if err := syncWorldChannelRolesTx(tx, worldID, actorID, model.WorldRoleAdmin); err != nil {
+				return err
+			}
+		}
+
+		if err := tx.Where("id = ?", worldID).First(&updatedWorld).Error; err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &updatedWorld, nil
 }
 
 func listWorldUserIDsByRoles(worldID string, roles ...string) ([]string, error) {

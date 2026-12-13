@@ -2480,6 +2480,15 @@ export const useChatStore = defineStore({
       return resp.data;
     },
 
+    async worldTransferOwner(worldId: string, targetUserId: string) {
+      const resp = await api.post(`/api/v1/worlds/${worldId}/transfer-owner`, { targetUserId });
+      if (resp.data?.world?.id) {
+        this.worldMap[worldId] = resp.data.world;
+      }
+      delete this.worldDetailMap[worldId];
+      return resp.data;
+    },
+
     async consumeWorldInvite(slug: string) {
       const resp = await api.post(`/api/v1/worlds/invites/${slug}/consume`, {});
       const worldId = resp.data?.world?.id;

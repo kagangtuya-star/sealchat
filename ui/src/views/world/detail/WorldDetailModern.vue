@@ -2,10 +2,11 @@
 import { computed, ref, shallowRef, watch, type Component } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useDialog, useMessage } from 'naive-ui';
-import { Bell, Book, Code, DoorExit, Eye, History, LayoutGrid, Robot, Settings, Share, ShieldCheck, Users } from '@vicons/tabler';
+import { ArrowsLeftRight, Bell, Book, Code, DoorExit, Eye, History, LayoutGrid, Robot, Settings, Share, ShieldCheck, Users } from '@vicons/tabler';
 import { useChatStore } from '@/stores/chat';
 import WorldManager from '../WorldManager.vue';
 import WorldMemberManager from '../WorldMemberManager.vue';
+import WorldTransferOwnerModal from '../WorldTransferOwnerModal.vue';
 import EmailNotificationManager from '@/views/split/components/EmailNotificationManager.vue';
 import { getInviteStatusInfo, pickLatestInviteByRole } from '../worldInviteStatus';
 import WorldDetailHero from './WorldDetailHero.vue';
@@ -36,6 +37,7 @@ const joining = ref(false);
 const activeSection = ref<SectionKey>('overview');
 const worldManagerVisible = ref(false);
 const memberManagerVisible = ref(false);
+const transferOwnerVisible = ref(false);
 const inviteMap = ref<Record<string, any>>({});
 const accessDrawerKind = ref<AccessDrawerKind | null>(null);
 // 世界统计弹窗及其展示代码只在首次点击时加载。
@@ -66,6 +68,7 @@ const roleLabel = computed(() => {
   }
 });
 const canManageWorld = computed(() => memberRole.value === 'owner' || memberRole.value === 'admin');
+const isWorldOwner = computed(() => isMember.value && memberRole.value === 'owner');
 const canLeaveWorld = computed(() => isMember.value && memberRole.value !== 'owner');
 const isSpectator = computed(() => memberRole.value === 'spectator');
 const memberCount = computed(() => Number(detail.value?.memberCount) || 0);
@@ -154,6 +157,7 @@ watch(() => props.worldId, () => {
   activeSection.value = 'overview';
   worldManagerVisible.value = false;
   memberManagerVisible.value = false;
+  transferOwnerVisible.value = false;
   worldStatsVisible.value = false;
   void loadDetail();
 }, { immediate: true });
@@ -189,6 +193,12 @@ const openWorldStats = async () => {
 watch(canManageWorld, (canManage) => {
   if (!canManage) {
     worldStatsVisible.value = false;
+  }
+});
+
+watch(isWorldOwner, (owner) => {
+  if (!owner) {
+    transferOwnerVisible.value = false;
   }
 });
 
@@ -260,6 +270,10 @@ const goWorldLobby = () => {
 const handleWorldDeleted = () => {
   deletedWorldId = props.worldId;
   goWorldLobby();
+};
+
+const handleOwnershipTransferred = () => {
+  void loadDetail();
 };
 
 const enterWorld = async () => {
@@ -598,6 +612,18 @@ const handleLeaveWorld = () => {
                 退出世界
               </n-button>
             </div>
+            <div v-if="isWorldOwner" class="world-console-row world-console-row--danger">
+              <n-icon class="world-console-row__icon" size="20"><ArrowsLeftRight /></n-icon>
+              <div class="world-console-row__text">
+                <div class="world-console-row__title">转移世界所有权</div>
+                <div class="world-console-row__desc">
+                  将世界拥有者身份移交给其他成员。转移后您将降级为管理员，之后可退出世界。
+                </div>
+              </div>
+              <n-button size="small" type="warning" secondary @click="transferOwnerVisible = true">
+                转移所有权
+              </n-button>
+            </div>
           </div>
         </section>
       </template>
@@ -622,6 +648,13 @@ const handleLeaveWorld = () => {
       @deleted="handleWorldDeleted"
     />
     <WorldMemberManager v-if="canManageWorld" :world-id="worldId" v-model:visible="memberManagerVisible" />
+    <WorldTransferOwnerModal
+      v-if="isWorldOwner"
+      :world-id="worldId"
+      :world-name="world?.name"
+      v-model:visible="transferOwnerVisible"
+      @transferred="handleOwnershipTransferred"
+    />
     <component
       :is="worldStatsComponent"
       v-if="canManageWorld && worldStatsComponent"
