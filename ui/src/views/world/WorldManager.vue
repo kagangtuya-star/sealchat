@@ -25,6 +25,7 @@ const utils = useUtilsStore();
 const message = useMessage();
 const dialog = useDialog();
 const form = ref<any>({});
+const isSystemDefault = computed(() => chat.worldMap[props.worldId]?.isSystemDefault);
 const loading = ref(false);
 const botOptionsLoading = ref(false);
 const botList = ref<any[]>([]);
@@ -306,7 +307,9 @@ const getDescriptionCountLabel = (value?: string) => {
     </div>
     <template #footer>
       <div class="sc-manage-actions">
+        <span v-if="isSystemDefault" class="sc-manage-actions__start">系统默认世界不可删除</span>
         <n-button
+          v-else-if="isSystemDefault === false"
           class="sc-manage-actions__start"
           type="error"
           quaternary

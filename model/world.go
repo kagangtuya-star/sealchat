@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"sealchat/protocol"
 	"sealchat/utils"
@@ -68,6 +69,7 @@ type WorldModel struct {
 	Dice3DConfigJSON                      string     `json:"-" gorm:"column:dice_3d_config_json;type:text"`
 	ActionRibbonLayoutJSON                string     `json:"-" gorm:"type:text"`                         // “更多跑团功能”世界布局（引用平台方案 + 差异覆写）
 	IsSystemDefault                       bool       `json:"isSystemDefault" gorm:"default:false;index"` // 系统默认世界标识，仅允许一个
+	DefaultCreationKey                    *bool      `json:"-" gorm:"uniqueIndex"`                       // 仅系统新建默认世界时置 true，普通世界保持 NULL
 	OwnerID                               string     `json:"ownerId" gorm:"size:100;index"`
 	DefaultChannelID                      string     `json:"defaultChannelId" gorm:"size:100"`
 	InviteSlug                            string     `json:"inviteSlug" gorm:"size:64;uniqueIndex"`
@@ -269,6 +271,66 @@ func (m *WorldInviteModel) BeforeCreate(tx *gorm.DB) error {
 	return nil
 }
 
+// GetOrCreateDefaultWorld 迁移与运行时共用创建路径，不能按名称或时间推断普通世界的用途。
+func GetOrCreateDefaultWorld() (*WorldModel, error) {
+	db := GetDB()
+	find := func() (*WorldModel, error) {
+		var world WorldModel
+		err := db.Where("is_system_default = ? AND status = ?", true, "active").
+			Order("created_at ASC, id ASC").Limit(1).Find(&world).Error
+		return &world, err
+	}
+	world, err := find()
+	if err != nil || world.ID != "" {
+		return world, err
+	}
+	key := true
+	candidate := WorldModel{
+		Name: "公共世界", Description: "系统自动创建的默认世界",
+		Visibility: WorldVisibilityPublic, StrictWhisperPrivacy: true,
+		IsSystemDefault: true, DefaultCreationKey: &key, Status: "active",
+	}
+	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&candidate).Error; err != nil {
+		return nil, err
+	}
+	world, err = find()
+	if err == nil && world.ID == "" {
+		return nil, errors.New("active default world unavailable")
+	}
+	return world, err
+}
+
+// RepairWorldDefaultChannel 只复用同世界的有效频道，不恢复归档内容或改变频道权限。
+func RepairWorldDefaultChannel(db *gorm.DB, world *WorldModel) (bool, error) {
+	eligible := func() *gorm.DB {
+		// 早期频道可能没有记录 perm_type，只在选择入口时兼容，不改变其授权。
+		return db.Model(&ChannelModel{}).Where("world_id = ? AND status = ? AND is_private = ? AND COALESCE(discussion_parent_id, '') = ''",
+			world.ID, ChannelStatusActive, false).Where("COALESCE(parent_id, '') = '' AND COALESCE(perm_type, '') IN ?", []string{"public", ""})
+	}
+	if world.DefaultChannelID != "" {
+		var count int64
+		if err := eligible().Where("id = ?", world.DefaultChannelID).Count(&count).Error; err != nil || count > 0 {
+			return count > 0, err
+		}
+	}
+	var channel ChannelModel
+	if err := eligible().Order("created_at ASC, id ASC").Limit(1).Find(&channel).Error; err != nil {
+		return false, err
+	}
+	if world.DefaultChannelID != channel.ID {
+		result := db.Model(&WorldModel{}).Where("id = ? AND COALESCE(default_channel_id, '') = ?", world.ID, world.DefaultChannelID).
+			Update("default_channel_id", channel.ID)
+		if result.Error != nil {
+			return false, result.Error
+		}
+		if result.RowsAffected == 0 {
+			return false, errors.New("default channel changed concurrently")
+		}
+		world.DefaultChannelID = channel.ID
+	}
+	return channel.ID != "", nil
+}
+
 // BackfillWorldData 在迁移时保证存在至少一个默认世界，并把无归属的频道归档到默认世界。
 func BackfillWorldData() error {
 	db := GetDB()
@@ -285,49 +347,9 @@ func BackfillWorldData() error {
 		return err
 	}
 
-	var world WorldModel
-	// 优先查找已标记的系统默认世界（按创建时间排序确保确定性）
-	if err := db.Where("is_system_default = ? AND status = ?", true, "active").
-		Order("created_at asc").Limit(1).Find(&world).Error; err != nil {
+	world, err := GetOrCreateDefaultWorld()
+	if err != nil {
 		return err
-	}
-
-	if world.ID == "" {
-		// 如果没有系统默认世界，检查是否有旧的默认世界需要迁移
-		var oldDefault WorldModel
-		if err := db.Where("status = ?", "active").
-			Order("created_at asc").Limit(1).Find(&oldDefault).Error; err != nil {
-			return err
-		}
-
-		if oldDefault.ID != "" {
-			// 将最早的世界标记为系统默认世界（迁移兼容）
-			// 使用 map 确保即使值为 false 也能正确更新
-			result := db.Model(&WorldModel{}).Where("id = ?", oldDefault.ID).
-				Updates(map[string]interface{}{"is_system_default": true})
-			if result.Error != nil {
-				return result.Error
-			}
-			world = oldDefault
-			world.IsSystemDefault = true
-		} else {
-			// 没有任何世界，创建新的系统默认世界
-			world = WorldModel{
-				Name:                   "默认世界",
-				Description:            "系统初始化自动创建的默认世界",
-				Visibility:             "public",
-				StrictWhisperPrivacy:   true,
-				ChannelDefaultDiceMode: WorldChannelDefaultDiceModeBuiltin,
-				IsSystemDefault:        true,
-				Status:                 "active",
-			}
-			if err := db.Create(&world).Error; err != nil {
-				return err
-			}
-		}
-	}
-	if world.ID == "" {
-		return nil
 	}
 
 	// 回填缺少 world_id 的频道
@@ -352,19 +374,8 @@ func BackfillWorldData() error {
 		return err
 	}
 
-	// 如果默认世界没有默认频道记录，尝试写入一个已有频道
-	if strings.TrimSpace(world.DefaultChannelID) == "" {
-		var ch ChannelModel
-		if err := db.Where("world_id = ?", world.ID).Order("created_at asc").Limit(1).Find(&ch).Error; err != nil {
-			return err
-		}
-		if ch.ID != "" {
-			if err := db.Model(&WorldModel{}).
-				Where("id = ?", world.ID).
-				Update("default_channel_id", ch.ID).Error; err != nil {
-				return err
-			}
-		}
+	if _, err := RepairWorldDefaultChannel(db, world); err != nil {
+		return err
 	}
 	return nil
 }

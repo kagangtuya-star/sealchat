@@ -449,31 +449,7 @@ func ResolveWorldObserverLink(slug string) (*model.WorldModel, string, error) {
 }
 
 func GetOrCreateDefaultWorld() (*model.WorldModel, error) {
-	db := model.GetDB()
-	var world model.WorldModel
-	// 优先查找显式标记的系统默认世界（按创建时间排序确保确定性）
-	if err := db.Where("is_system_default = ? AND status = ?", true, "active").
-		Order("created_at asc").
-		Limit(1).
-		Find(&world).Error; err != nil {
-		return nil, err
-	}
-	if world.ID != "" {
-		return &world, nil
-	}
-	// 如果不存在系统默认世界，创建一个新的
-	w := &model.WorldModel{
-		Name:                 "公共世界",
-		Description:          "系统自动创建的默认世界",
-		Visibility:           model.WorldVisibilityPublic,
-		StrictWhisperPrivacy: true,
-		IsSystemDefault:      true,
-		Status:               "active",
-	}
-	if err := db.Create(w).Error; err != nil {
-		return nil, err
-	}
-	return w, nil
+	return model.GetOrCreateDefaultWorld()
 }
 
 func BootstrapDefaultWorldForOwner(ownerID string) (*model.WorldModel, error) {
@@ -484,6 +460,9 @@ func BootstrapDefaultWorldForOwner(ownerID string) (*model.WorldModel, error) {
 	world, err := GetOrCreateDefaultWorld()
 	if err != nil {
 		return nil, err
+	}
+	if world.Visibility != model.WorldVisibilityPublic || (world.OwnerID != "" && world.OwnerID != ownerID) {
+		return nil, ErrWorldPermission
 	}
 	if err := bootstrapWorldWithOwner(world, ownerID); err != nil {
 		return nil, err
@@ -515,12 +494,15 @@ func bootstrapWorldWithOwner(world *model.WorldModel, ownerID string) error {
 	}
 	if len(updates) > 0 {
 		updates["updated_at"] = time.Now()
-		if err := db.Model(&model.WorldModel{}).Where("id = ?", world.ID).Updates(updates).Error; err != nil {
+		if err := db.Model(&model.WorldModel{}).Where("id = ? AND (COALESCE(owner_id, '') = '' OR owner_id = ?)", world.ID, ownerID).Updates(updates).Error; err != nil {
 			return err
 		}
 		if err := db.Where("id = ?", world.ID).Limit(1).Find(world).Error; err != nil {
 			return err
 		}
+	}
+	if world.OwnerID != ownerID {
+		return ErrWorldPermission
 	}
 	if err := ensureWorldOwnerRole(world.ID, ownerID); err != nil {
 		return err
@@ -544,21 +526,26 @@ func ensureWorldOwnerRole(worldID, ownerID string) error {
 	return nil
 }
 
+func RepairDefaultWorldChannel() error {
+	world, err := GetOrCreateDefaultWorld()
+	if err != nil {
+		return err
+	}
+	// 空库由首个用户注册时初始化；不能为历史私有世界自动创建公开频道。
+	if world.Visibility != model.WorldVisibilityPublic || world.OwnerID == "" || !IsWorldOwner(world.ID, world.OwnerID) {
+		_, err := model.RepairWorldDefaultChannel(model.GetDB(), world)
+		return err
+	}
+	return ensureWorldDefaultChannel(world, world.OwnerID)
+}
+
 func ensureWorldDefaultChannel(world *model.WorldModel, ownerID string) error {
 	if world == nil || strings.TrimSpace(world.ID) == "" {
 		return errors.New("invalid world")
 	}
-	if strings.TrimSpace(world.DefaultChannelID) != "" {
-		return nil
-	}
 	db := model.GetDB()
-	var existing model.ChannelModel
-	if err := db.Where("world_id = ? AND status = ?", world.ID, "active").Order("created_at asc").Limit(1).Find(&existing).Error; err == nil && existing.ID != "" {
-		if err := db.Model(&model.WorldModel{}).Where("id = ?", world.ID).Update("default_channel_id", existing.ID).Error; err != nil {
-			return err
-		}
-		world.DefaultChannelID = existing.ID
-		return nil
+	if found, err := model.RepairWorldDefaultChannel(db, world); err != nil || found {
+		return err
 	}
 	name := strings.TrimSpace(world.Name)
 	if name == "" {
@@ -566,8 +553,15 @@ func ensureWorldDefaultChannel(world *model.WorldModel, ownerID string) error {
 	}
 	channelName := fmt.Sprintf("%s大厅", name)
 	channel := ChannelNew(utils.NewID(), "public", channelName, world.ID, ownerID, "")
-	if channel == nil {
+	if channel == nil || channel.ID == "" {
 		return errors.New("failed to create default channel")
+	}
+	var count int64
+	if err := db.Model(&model.ChannelModel{}).Where("id = ? AND world_id = ? AND status = ?", channel.ID, world.ID, model.ChannelStatusActive).Count(&count).Error; err != nil {
+		return err
+	}
+	if count == 0 {
+		return errors.New("default channel was not persisted")
 	}
 	world.DefaultChannelID = channel.ID
 	return db.Model(&model.WorldModel{}).Where("id = ?", world.ID).Update("default_channel_id", channel.ID).Error
@@ -980,6 +974,20 @@ func WorldDelete(worldID, actorID string) error {
 }
 
 func WorldJoin(worldID, userID, role string) (*model.WorldMemberModel, error) {
+	return worldJoin(worldID, userID, role, false)
+}
+
+// JoinDefaultWorld 注册时只允许自动加入仍然公开的系统默认世界。
+func JoinDefaultWorld(userID string) error {
+	world, err := GetOrCreateDefaultWorld()
+	if err != nil || world.Visibility != model.WorldVisibilityPublic {
+		return err
+	}
+	_, err = worldJoin(world.ID, userID, model.WorldRoleMember, true)
+	return err
+}
+
+func worldJoin(worldID, userID, role string, autoJoin bool) (*model.WorldMemberModel, error) {
 	role = normalizeWorldRole(role)
 	db := model.GetDB()
 	var world model.WorldModel
@@ -1005,6 +1013,14 @@ func WorldJoin(worldID, userID, role string) (*model.WorldMemberModel, error) {
 	}
 	prepareWorldSpectatorRoles(worldID, role)
 	if err := db.Transaction(func(tx *gorm.DB) error {
+		if autoJoin {
+			var current model.WorldModel
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("id = ? AND status = ? AND is_system_default = ? AND visibility = ?", worldID, "active", true, model.WorldVisibilityPublic).
+				Take(&current).Error; err != nil {
+				return err
+			}
+		}
 		if err := tx.Create(member).Error; err != nil {
 			return err
 		}

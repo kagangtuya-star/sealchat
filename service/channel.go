@@ -11,6 +11,7 @@ import (
 
 	"github.com/samber/lo"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"sealchat/model"
 	"sealchat/pm"
@@ -711,6 +712,10 @@ func ChannelArchive(channelIDs []string, userID string, includeChildren bool) er
 	}
 
 	err := model.GetDB().Transaction(func(tx *gorm.DB) error {
+		var world model.WorldModel
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", worldID).Take(&world).Error; err != nil {
+			return err
+		}
 		var foreignCount int64
 		if err := tx.Model(&model.ChannelModel{}).Where("id IN ? AND (world_id <> ? OR world_id IS NULL)", targetIDs, worldID).Count(&foreignCount).Error; err != nil {
 			return err
@@ -722,6 +727,13 @@ func ChannelArchive(channelIDs []string, userID string, includeChildren bool) er
 			Where("id IN ? AND world_id = ? AND status = ?", targetIDs, worldID, model.ChannelStatusActive).
 			Update("status", model.ChannelStatusArchived).Error; err != nil {
 			return err
+		}
+		if world.IsSystemDefault {
+			if found, err := model.RepairWorldDefaultChannel(tx, &world); err != nil {
+				return err
+			} else if !found {
+				return errors.New("系统默认世界需保留至少一个可用的公开频道")
+			}
 		}
 		return setTheaterRoomsStatus(tx, targetIDs, "archived")
 	})

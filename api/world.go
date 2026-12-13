@@ -445,6 +445,8 @@ func WorldDeleteHandler(c *fiber.Ctx) error {
 	worldID := c.Params("worldId")
 	if err := service.WorldDelete(worldID, user.ID); err != nil {
 		switch {
+		case errors.Is(err, service.ErrWorldSystemDefaultProtect):
+			return c.Status(http.StatusForbidden).JSON(fiber.Map{"message": "系统默认世界不可删除"})
 		case errors.Is(err, service.ErrWorldPermission):
 			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"message": "无权删除世界"})
 		case errors.Is(err, service.ErrWorldNotFound):

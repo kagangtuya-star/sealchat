@@ -248,6 +248,9 @@ func main() {
 	}
 
 	pm.Init()
+	if err := model.RunSchemaMigration(model.GetDB(), "default_world_channel_repair_v1", service.RepairDefaultWorldChannel); err != nil {
+		log.Printf("修复系统默认世界频道失败: %v", err)
+	}
 
 	storageManager, err := service.InitStorageManager(config.Storage)
 	if err != nil {

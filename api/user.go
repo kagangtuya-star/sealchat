@@ -179,8 +179,8 @@ func UserSignup(c *fiber.Ctx) error {
 		}
 	} else {
 		_, _ = service.UserRoleLink([]string{"sys-user"}, []string{user.ID})
-		if world, err := service.GetOrCreateDefaultWorld(); err == nil {
-			_, _ = service.WorldJoin(world.ID, user.ID, model.WorldRoleMember)
+		if err := service.JoinDefaultWorld(user.ID); err != nil {
+			log.Printf("加入默认世界失败: %v", err)
 		}
 	}
 
