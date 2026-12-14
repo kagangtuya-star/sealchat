@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -209,6 +210,16 @@ func TestChannelAppRemoteMirrorFallbackAndSSRF(t *testing.T) {
 	if res.UsedMirror || mirrorHits.Load() != 2 || directHits.Load() != 1 {
 		t.Fatalf("expected direct fallback: usedMirror=%v mirror=%d direct=%d", res.UsedMirror, mirrorHits.Load(), directHits.Load())
 	}
+	channelAppRemoteTestTransport = channelAppTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "github.com" {
+			return nil, context.DeadlineExceeded
+		}
+		return &http.Response{StatusCode: http.StatusBadGateway, Body: http.NoBody}, nil
+	})
+	_, err = fetchRemoteSmallPayload(t.Context(), target+"?token=private", true, "", "")
+	if err == nil || !strings.Contains(err.Error(), "镜像返回 HTTP 502") || !strings.Contains(err.Error(), "源站请求失败：请求超时") || strings.Contains(err.Error(), "private") {
+		t.Fatalf("unexpected mirror and origin error: %v", err)
+	}
 }
 
 type channelAppTestRoundTripFunc func(*http.Request) (*http.Response, error)
@@ -351,6 +362,9 @@ func TestChannelAppRemoteLifecycleWorldAndPlatform(t *testing.T) {
 	if _, err := ImportWorldChannelApp(t.Context(), "O", "W", source); !errors.Is(err, ErrChannelAppInvalid) {
 		t.Fatalf("expected changed preview rejection, got %v", err)
 	}
+	if cachedRemotePreview(remotePreviewKey{manifestURL, useMirror}, source.Expected) != nil {
+		t.Fatal("changed release must invalidate the old preview")
+	}
 	currentVersion.Store("1.0.1") // The ZIP still contains 1.0.0.
 	if _, err := ImportWorldChannelApp(t.Context(), "O", "W", ChannelAppImportSource{RemoteURL: manifestURL}); !errors.Is(err, ErrChannelAppInvalid) {
 		t.Fatalf("expected ZIP version mismatch, got %v", err)
@@ -449,7 +463,25 @@ func TestChannelAppRemoteLifecycleWorldAndPlatform(t *testing.T) {
 	if err != nil || tplPreview.ID != "remote-board" {
 		t.Fatalf("platform preview failed: %+v, err=%v", tplPreview, err)
 	}
+	wrong := *source.Expected
+	wrong.SHA256 = strings.Repeat("0", 64)
+	if cachedRemotePreview(remotePreviewKey{manifestURL, useMirror}, &wrong) != nil {
+		t.Fatal("must not reuse preview with a different digest")
+	}
+	transport := channelAppRemoteTestTransport
+	var attempts atomic.Int32
+	channelAppRemoteTestTransport = channelAppTestRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() == manifestURL {
+			attempts.Add(1)
+			return nil, context.DeadlineExceeded
+		}
+		return transport.RoundTrip(req)
+	})
 	tpl, tplPkg, err := CreateChannelIFormTemplateFromURL(t.Context(), "O", source)
+	channelAppRemoteTestTransport = transport
+	if attempts.Load() != 2 {
+		t.Fatalf("expected one manifest retry, got %d attempts", attempts.Load())
+	}
 	if err != nil || tplPkg.Version != "1.0.0" || tpl.ManifestURL != manifestURL {
 		t.Fatalf("create platform template from URL failed: tpl=%+v pkg=%+v err=%v", tpl, tplPkg, err)
 	}

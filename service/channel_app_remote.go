@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -30,7 +31,7 @@ const (
 	ChannelAppRegistryIndexKind       = "sealchat-app-registry"
 
 	channelAppRemoteManifestMaxBytes = EmbedPackageManifestMaxBytes // 256 KiB
-	channelAppRemoteManifestTimeout  = 15 * time.Second
+	channelAppRemoteManifestTimeout  = 25 * time.Second
 	channelAppRemoteZipTimeout       = 3 * time.Minute
 	channelAppRemoteRedirectMax      = 5
 )
@@ -350,7 +351,70 @@ type remoteFetchResult struct {
 	LastModified string
 	NotModified  bool
 	UsedMirror   bool
+	FromPreview  bool
 }
+
+type remotePreviewKey struct {
+	url    string
+	mirror bool
+}
+
+type remotePreviewEntry struct {
+	release ChannelAppExpectedRelease
+	payload remoteFetchResult
+	expires time.Time
+}
+
+var remotePreviews = struct {
+	sync.Mutex
+	entries map[remotePreviewKey]remotePreviewEntry
+}{entries: make(map[remotePreviewKey]remotePreviewEntry)}
+
+func rememberRemotePreview(key remotePreviewKey, manifest *ChannelAppReleaseManifest, fetched *remoteFetchResult) {
+	remotePreviews.Lock()
+	defer remotePreviews.Unlock()
+	delete(remotePreviews.entries, key)
+	if manifest.SHA256 == "" {
+		return
+	}
+	// Bound retained manifest bodies to 32 x 256 KiB.
+	if len(remotePreviews.entries) >= 32 {
+		var oldest remotePreviewKey
+		for k, entry := range remotePreviews.entries {
+			if oldest.url == "" || entry.expires.Before(remotePreviews.entries[oldest].expires) {
+				oldest = k
+			}
+		}
+		delete(remotePreviews.entries, oldest)
+	}
+	remotePreviews.entries[key] = remotePreviewEntry{
+		release: ChannelAppExpectedRelease{ID: manifest.ID, Version: manifest.Version, SHA256: manifest.SHA256},
+		payload: remoteFetchResult{Body: bytes.Clone(fetched.Body), UsedMirror: fetched.UsedMirror, FromPreview: true},
+		expires: time.Now().Add(2 * time.Minute),
+	}
+}
+
+func cachedRemotePreview(key remotePreviewKey, expected *ChannelAppExpectedRelease) *remoteFetchResult {
+	remotePreviews.Lock()
+	defer remotePreviews.Unlock()
+	entry, ok := remotePreviews.entries[key]
+	if !ok || expected == nil || entry.release != *expected || !time.Now().Before(entry.expires) {
+		return nil
+	}
+	entry.payload.Body = bytes.Clone(entry.payload.Body)
+	return &entry.payload
+}
+
+type remoteMirrorFailure struct {
+	mirror string
+	direct error
+}
+
+func (e *remoteMirrorFailure) Error() string {
+	return e.mirror + "；" + formatRemoteFetchError("源站请求失败", e.direct).Error()
+}
+
+func (e *remoteMirrorFailure) Unwrap() error { return e.direct }
 
 func doRemoteRequestWithMirror(ctx context.Context, rawURL string, useMirror bool, timeout time.Duration, etag, lastModified string) (*http.Response, bool, error) {
 	client := newChannelAppRemoteClient(timeout)
@@ -372,11 +436,17 @@ func doRemoteRequestWithMirror(ctx context.Context, rawURL string, useMirror boo
 		return client.Do(req)
 	}
 
+	var mirrorFailure string
 	if useMirror {
 		if mirrorURL, ok := buildChannelAppMirrorURL(channelAppDownloadProxy(), rawURL); ok {
 			resp, err := doOne(mirrorURL, true)
 			if err == nil && (resp.StatusCode == http.StatusNotModified || (resp.StatusCode >= 200 && resp.StatusCode < 300)) {
 				return resp, true, nil
+			}
+			if err != nil {
+				mirrorFailure = formatRemoteFetchError("镜像请求失败", err).Error()
+			} else {
+				mirrorFailure = fmt.Sprintf("镜像返回 HTTP %d", resp.StatusCode)
 			}
 			if resp != nil && resp.Body != nil {
 				_ = resp.Body.Close()
@@ -387,16 +457,39 @@ func doRemoteRequestWithMirror(ctx context.Context, rawURL string, useMirror boo
 
 	resp, err := doOne(rawURL, true)
 	if err != nil {
+		if mirrorFailure != "" {
+			return nil, false, &remoteMirrorFailure{mirrorFailure, err}
+		}
 		return nil, false, err
+	}
+	if mirrorFailure != "" && resp.StatusCode >= 400 {
+		resp.Body.Close()
+		return nil, false, fmt.Errorf("%s；源站返回 HTTP %d", mirrorFailure, resp.StatusCode)
 	}
 	return resp, false, nil
 }
 
 func fetchRemoteSmallPayload(ctx context.Context, rawURL string, useMirror bool, etag, lastModified string) (*remoteFetchResult, error) {
+	return fetchRemoteManifest(ctx, rawURL, useMirror, etag, lastModified, nil)
+}
+
+func fetchRemoteManifest(ctx context.Context, rawURL string, useMirror bool, etag, lastModified string, expected *ChannelAppExpectedRelease) (*remoteFetchResult, error) {
 	if _, err := validateChannelAppRemoteURL(rawURL); err != nil {
 		return nil, err
 	}
 	resp, usedMirror, err := doRemoteRequestWithMirror(ctx, rawURL, useMirror, channelAppRemoteManifestTimeout, etag, lastModified)
+	if expected != nil && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		// A failed mirror followed by a direct request already made two attempts.
+		var both *remoteMirrorFailure
+		if !errors.As(err, &both) {
+			resp, usedMirror, err = doRemoteRequestWithMirror(ctx, rawURL, useMirror, channelAppRemoteManifestTimeout, etag, lastModified)
+		}
+		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			if cached := cachedRemotePreview(remotePreviewKey{rawURL, useMirror}, expected); cached != nil {
+				return cached, nil
+			}
+		}
+	}
 	if err != nil {
 		return nil, formatRemoteFetchError("拉取远程应用清单失败", err)
 	}
@@ -506,6 +599,10 @@ func downloadRemoteZipToTempFile(ctx context.Context, rawURL string, useMirror b
 func formatRemoteFetchError(prefix string, err error) error {
 	if err == nil {
 		return nil
+	}
+	var both *remoteMirrorFailure
+	if errors.As(err, &both) {
+		return channelAppInvalid("%s：%s", prefix, both.Error())
 	}
 	var invalid *ChannelAppInvalidError
 	if errors.As(err, &invalid) {
@@ -813,6 +910,7 @@ func PreviewRemoteChannelApp(ctx context.Context, rawURL string, useMirror *bool
 		return nil, err
 	}
 	compatible, compatReason := CheckSealChatCompatibility(manifest.Compatibility, utils.BuildVersion)
+	rememberRemotePreview(remotePreviewKey{normalized, mirrorEnabled}, manifest, fetched)
 	preview.ResolvedKind = "manifest"
 	preview.ManifestURL = manifest.ManifestURL
 	preview.DownloadURL = manifest.DownloadURL
@@ -872,9 +970,10 @@ func DownloadRemoteChannelAppPackage(ctx context.Context, actorID string, source
 	expectedSHA := ""
 	manifestURL := ""
 	usedMirror := false
+	fromPreview := false
 
 	if !isZipHint {
-		fetched, err := fetchRemoteSmallPayload(ctx, normalized, mirrorEnabled, "", "")
+		fetched, err := fetchRemoteManifest(ctx, normalized, mirrorEnabled, "", "", source.Expected)
 		if err != nil {
 			if fromRepo {
 				return nil, ChannelAppResolvedRemoteSource{}, channelAppInvalid("未能在该 GitHub 仓库的最新 Release 中找到 %s（%s）", ChannelAppDefaultReleaseAssetName, err.Error())
@@ -882,6 +981,7 @@ func DownloadRemoteChannelAppPackage(ctx context.Context, actorID string, source
 			return nil, ChannelAppResolvedRemoteSource{}, err
 		}
 		usedMirror = fetched.UsedMirror
+		fromPreview = fetched.FromPreview
 		if !strings.Contains(fetched.ContentType, "application/zip") {
 			parsed, err := ParseChannelAppReleaseManifest(fetched.Body, normalized)
 			if err != nil {
@@ -905,6 +1005,12 @@ func DownloadRemoteChannelAppPackage(ctx context.Context, actorID string, source
 	}
 
 	if exp := source.Expected; exp != nil && (manifest == nil || exp.ID != manifest.ID || exp.Version != manifest.Version || exp.SHA256 != manifest.SHA256) {
+		remotePreviews.Lock()
+		key := remotePreviewKey{normalized, mirrorEnabled}
+		if remotePreviews.entries[key].release == *exp {
+			delete(remotePreviews.entries, key)
+		}
+		remotePreviews.Unlock()
 		return nil, ChannelAppResolvedRemoteSource{}, channelAppInvalid("发布内容已变化，请重新预览后安装")
 	}
 	tmpZip, actualSHA, zipMirror, err := downloadRemoteZipToTempFile(ctx, downloadURL, mirrorEnabled, expectedSize, expectedSHA)
@@ -956,7 +1062,7 @@ func DownloadRemoteChannelAppPackage(ctx context.Context, actorID string, source
 	}
 
 	// A pinned release is not a response from the latest-version URL.
-	if manifest != nil && manifestURL == normalized {
+	if manifest != nil && manifestURL == normalized && !fromPreview {
 		_ = upsertChannelAppUpdateStateFromManifest(manifestURL, manifest, manifestRaw, etag, lastMod, "")
 	}
 
