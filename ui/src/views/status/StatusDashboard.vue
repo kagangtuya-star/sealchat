@@ -54,14 +54,7 @@ interface StatusSummary {
 
 interface WorldStatisticsSummary {
   worldCount: number;
-  memberCount: number;
   channelCount: number;
-  messageCount: number;
-  messageCountIc: number;
-  messageCountOoc: number;
-  messageChars: number;
-  messageCharsIc: number;
-  messageCharsOoc: number;
 }
 
 type StatusCard = {
@@ -164,23 +157,23 @@ const summaryGroups = computed<StatusCardGroup[]>(() => {
   const contentCards: StatusCard[] = [
     {
       label: '消息总数',
-      value: formatStatusNumber(worldData?.messageCount ?? data.messageCount),
-      hint: '正常世界公共频道中的未删除历史消息（含归档频道）',
+      value: formatStatusNumber(data.messageCount),
+      hint: '全站未删除消息（含私聊、已删除频道和已归档世界）',
       variant: 'metric',
       breakdowns: [
-        { label: '内', value: formatStatusNumber(worldData?.messageCountIc ?? data.messageCountIc) },
-        { label: '外', value: formatStatusNumber(worldData?.messageCountOoc ?? data.messageCountOoc) },
+        { label: '内', value: formatStatusNumber(data.messageCountIc) },
+        { label: '外', value: formatStatusNumber(data.messageCountOoc) },
       ],
     },
     {
       label: '消息总字数',
-      value: formatStatusNumber(worldData?.messageChars ?? data.messageCharCount),
-      hint: '正常世界公共频道中的未删除消息字符数（含归档频道）',
+      value: formatStatusNumber(data.messageCharCount),
+      hint: '全站未删除消息字符数（含私聊、已删除频道和已归档世界）',
       variant: 'metric',
       compactValue: true,
       breakdowns: [
-        { label: '内', value: formatStatusNumber(worldData?.messageCharsIc ?? data.messageCharCountIc) },
-        { label: '外', value: formatStatusNumber(worldData?.messageCharsOoc ?? data.messageCharCountOoc) },
+        { label: '内', value: formatStatusNumber(data.messageCharCountIc) },
+        { label: '外', value: formatStatusNumber(data.messageCharCountOoc) },
       ],
     },
     {
