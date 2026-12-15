@@ -19,6 +19,22 @@
   // ui/channel-sdk/src/backend.ts
   var BACKEND_CALL_TIMEOUT_MS = 0;
 
+  // ui/channel-sdk/src/hostEvents.ts
+  var hostTopics = {
+    notes: ["created", "updated", "deleted", "pushed"],
+    clues: ["created", "updated", "deleted", "published", "revealed", "unpublished"],
+    notifications: ["received"],
+    system: ["resync"]
+  };
+  function hostDomain(pattern) {
+    if (typeof pattern === "string") {
+      for (const domain of Object.keys(hostTopics)) {
+        if (pattern === `${domain}.*` || hostTopics[domain].some((action) => pattern === `${domain}.${action}`)) return domain;
+      }
+    }
+    throw new Error("INVALID_PARAMS");
+  }
+
   // ui/channel-sdk/src/frontend.ts
   var SealChatEmbedError = class extends Error {
     constructor(error) {
@@ -96,6 +112,45 @@
         list: (options) => this.request("storage.list", options || {}),
         snapshot: () => this.request("storage.snapshot"),
         onChanged: (handler) => this.on("storage.changed", handler)
+      });
+      __publicField(this, "hostEvents", {
+        on: (pattern, filter, handler) => {
+          const domain = hostDomain(pattern);
+          const fn = typeof filter === "function" ? filter : handler;
+          if (!fn) throw new SealChatEmbedError({ code: "INVALID_PARAMS", message: "Missing event handler" });
+          const topic = `host:${domain}`;
+          const off = this.on(topic, (event) => {
+            if ((pattern === event.type || pattern === `${domain}.*`) && (typeof filter === "function" || filter.resourceId === event.resourceId)) fn(event);
+          });
+          const ready = this.request("hostEvents.subscribe", { pattern });
+          void ready.catch(() => off());
+          return Object.assign(() => {
+            off();
+            if (!this.handlers.get(topic)?.size) void this.request("hostEvents.unsubscribe", { pattern }).catch(() => void 0);
+          }, { ready });
+        }
+      });
+      __publicField(this, "notes", {
+        list: () => this.request("notes.list"),
+        get: (params) => this.request("notes.get", params),
+        create: (params) => this.request("notes.create", params),
+        update: (params) => this.request("notes.update", params),
+        delete: (params) => this.request("notes.delete", params),
+        push: (params) => this.request("notes.push", params)
+      });
+      __publicField(this, "clues", {
+        list: () => this.request("clues.list"),
+        get: (params) => this.request("clues.get", params),
+        create: (params) => this.request("clues.create", params),
+        update: (params) => this.request("clues.update", params),
+        delete: (params) => this.request("clues.delete", params),
+        publish: (params) => this.request("clues.publish", params),
+        reveal: (params) => this.request("clues.reveal", params),
+        unpublish: (params) => this.request("clues.unpublish", params)
+      });
+      __publicField(this, "notifications", {
+        show: (params) => this.request("notifications.show", params),
+        push: (params) => this.request("notifications.push", params)
       });
       __publicField(this, "events", {
         publish: (topic, payload) => this.request("events.publish", { topic, payload }),

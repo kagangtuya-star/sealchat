@@ -15,7 +15,9 @@
     "context.read", "user.read", "members.read", "world.admins.read", "characters.read", "characterCard.read", "characterCard.write",
     "permissions.read", "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send", "attachments.upload",
     "attachments.read", "attachments.replace", "attachments.delete", "attachments.manage",
-    "theater.dialogue.subscribe", "theater.character.read", "backend.call"
+    "theater.dialogue.subscribe", "theater.character.read",
+    "notes.read", "notes.write", "notes.push", "clues.read", "clues.write", "clues.publish",
+    "notifications.read", "notifications.show", "notifications.push", "backend.call"
   ],
   "backendCapabilities": [
     "realtime", "state", "permissions.read", "members.read", "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send",

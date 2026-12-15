@@ -39,6 +39,9 @@ import type {
   ChannelAppInteropTargetRef,
 } from './types'
 import { BACKEND_CALL_TIMEOUT_MS, type ChannelAppState } from './backend'
+import { hostDomain, type HostPattern, type HostEvent, type HostNote, type NoteInput, type HostClue,
+  type HostClueSummary, type ClueInput, type PresentationInput, type HostNotification, type NotificationTarget } from './hostEvents'
+export type * from './hostEvents'
 
 export class SealChatEmbedError extends Error {
   code: EmbedErrorCode | string
@@ -252,6 +255,45 @@ export class ChannelEmbedClient {
     list: (options?: { prefix?: string; cursor?: string }) => this.request('storage.list', options || {}),
     snapshot: () => this.request('storage.snapshot'),
     onChanged: (handler: EventHandler) => this.on('storage.changed', handler),
+  }
+  readonly hostEvents = {
+    on: (pattern: HostPattern, filter: { resourceId: string } | ((event: HostEvent) => void), handler?: (event: HostEvent) => void) => {
+      const domain = hostDomain(pattern)
+      const fn = typeof filter === 'function' ? filter : handler
+      if (!fn) throw new SealChatEmbedError({ code: 'INVALID_PARAMS', message: 'Missing event handler' })
+      const topic = `host:${domain}`
+      const off = this.on(topic, (event: HostEvent) => {
+        if ((pattern === event.type || pattern === `${domain}.*`) && (typeof filter === 'function' || filter.resourceId === event.resourceId)) fn(event)
+      })
+      const ready = this.request('hostEvents.subscribe', { pattern })
+      void ready.catch(() => off())
+      return Object.assign(() => {
+        off()
+        if (!this.handlers.get(topic)?.size) void this.request('hostEvents.unsubscribe', { pattern }).catch(() => undefined)
+      }, { ready })
+    },
+  }
+  readonly notes = {
+    list: () => this.request<HostNote[]>('notes.list'),
+    get: (params: { noteId: string }) => this.request<HostNote>('notes.get', params),
+    create: (params: NoteInput & { visibility?: 'owner' | 'all' }) => this.request<HostNote>('notes.create', params),
+    update: (params: NoteInput & { noteId: string }) => this.request<HostNote>('notes.update', params),
+    delete: (params: { noteId: string }) => this.request<void>('notes.delete', params),
+    push: (params: { noteId: string; targetUserIds: string[] }) => this.request<void>('notes.push', params),
+  }
+  readonly clues = {
+    list: () => this.request<HostClueSummary[]>('clues.list'),
+    get: (params: { clueId: string }) => this.request<HostClue>('clues.get', params),
+    create: (params: ClueInput & { title: string }) => this.request<HostClue>('clues.create', params),
+    update: (params: ClueInput & { clueId: string; expectedRevision: number }) => this.request<HostClue>('clues.update', params),
+    delete: (params: { clueId: string; expectedRevision: number }) => this.request<void>('clues.delete', params),
+    publish: (params: PresentationInput) => this.request<HostClue>('clues.publish', params),
+    reveal: (params: PresentationInput & { targetUserIds: string[] }) => this.request<HostClue>('clues.reveal', params),
+    unpublish: (params: PresentationInput) => this.request<HostClue>('clues.unpublish', params),
+  }
+  readonly notifications = {
+    show: (params: HostNotification) => this.request<void>('notifications.show', params),
+    push: (params: HostNotification & { target: NotificationTarget }) => this.request<void>('notifications.push', params),
   }
   readonly events = {
     publish: (topic: string, payload: unknown) => this.request('events.publish', { topic, payload }),

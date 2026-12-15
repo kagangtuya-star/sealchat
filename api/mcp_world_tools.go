@@ -162,7 +162,11 @@ func mcpClueTools() []mcpToolSpec {
 			if err != nil {
 				return nil, err
 			}
-			broadcastWorldClueChanged(in.WorldID, in.ResourceID, "upsert", v.Clue.Revision)
+			hint := ""
+			if in.Action != "publish" {
+				hint = "revealed"
+			}
+			broadcastWorldClueChange(in.WorldID, in.ResourceID, "upsert", v.Clue.Revision, hint)
 			broadcastWorldCluePublished(in.WorldID, in.ResourceID, v.Clue.PublishSeq, v.RecipientIDs)
 			return mcpClueWriteDetail(a, v.Clue), nil
 		}),

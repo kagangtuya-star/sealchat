@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sealchat.dev/schemas/channel-app-release-manifest-v1.schema.json",
+  "title": "SealChat Channel App Release Manifest v1",
+  "description": "External release manifest (default asset name: sealchat-app.json) hosted alongside a SealChat Channel App ZIP archive for URL install, automatic update checks, and future marketplace indexing.",
+  "type": "object",
+  "required": ["schemaVersion", "kind", "id", "name", "version", "downloadUrl"],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "kind": {
+      "const": "sealchat-channel-app-release"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,100}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "summary": {
+      "type": "string",
+      "maxLength": 300
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 4000
+    },
+    "manifestUrl": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https://"
+    },
+    "downloadUrl": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https://"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "size": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 33554432
+    },
+    "packageHash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "releaseUrl": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https://"
+    },
+    "changelog": {
+      "type": "string",
+      "maxLength": 65536
+    },
+    "publishedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "prerelease": {
+      "type": "boolean"
+    },
+    "compatibility": {
+      "type": "object",
+      "properties": {
+        "manifestSchemaVersion": { "type": "integer", "const": 1 },
+        "minSealChatVersion": { "type": "string", "maxLength": 64 },
+        "maxSealChatVersion": { "type": "string", "maxLength": 64 }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "properties": {
+        "hasBackend": { "type": "boolean" },
+        "defaultScope": { "type": "string", "enum": ["channel", "world", ""] },
+        "frontendCapabilities": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "backendCapabilities": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "interop": {
+          "type": "object",
+          "properties": {
+            "apiVersion": { "type": "string" },
+            "dependencies": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["appId"],
+                "properties": {
+                  "appId": { "type": "string" },
+                  "required": { "type": "boolean" },
+                  "apiVersion": { "type": "string" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "marketplace": {
+      "type": "object",
+      "properties": {
+        "authors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+              "url": { "type": "string", "format": "uri" },
+              "email": { "type": "string" }
+            }
+          }
+        },
+        "homepage": { "type": "string", "format": "uri" },
+        "repository": { "type": "string", "format": "uri" },
+        "bugs": { "type": "string", "format": "uri" },
+        "license": { "type": "string", "maxLength": 64 },
+        "icon": { "type": "string", "format": "uri" },
+        "screenshots": {
+          "type": "array",
+          "items": { "type": "string", "format": "uri" }
+        },
+        "category": { "type": "string", "maxLength": 64 },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 40 }
+        }
+      }
+    }
+  }
+}

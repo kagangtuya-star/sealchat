@@ -474,6 +474,46 @@ Embed API v1 没有在本契约中定义用 `null` 表示“仅当 key 不存在
 
 当前限制：key 最长 128 字符，单个 JSON 值最大 64 KiB；具体 namespace 配额和限流由服务端决定。
 
+### 宿主事件、便签、线索箱与在线通知
+
+适用于 iForm 和 Channel App 前端。通过已保存的 BridgePolicy 或 manifest 及世界审批显式授权；旧授权不自动扩展。宿主使用当前登录用户、当前频道及所属世界，不能传入操作者、频道或世界覆盖。只对有效成员开放，旁观连接不可用。所有写入仍需通过业务权限检查。
+
+| 方法 | 所需能力 | 行为 |
+|---|---|---|
+| `notes.list()`、`notes.get({noteId})` | `notes.read` | 当前频道可见便签数组、详情 |
+| `notes.create({title,content,visibility})`、`notes.update({noteId,...patch})`、`notes.delete({noteId})` | `notes.read` + `notes.write` | 创建文本便签；可修改 `title/content/color/isPinned`，尊重编辑锁；删除限创建者或频道管理员 |
+| `notes.push({noteId,targetUserIds})` | `notes.read` + `notes.push` | 向频道成员推送；扩展可见范围限创建者或频道管理员 |
+| `clues.list()`、`clues.get({clueId})` | `clues.read` | 当前世界可见线索摘要数组、详情 |
+| `clues.create({title,content})`、`clues.update({clueId,expectedRevision,...patch})`、`clues.delete({clueId,expectedRevision})` | `clues.read` + `clues.write` | 创建和删除限世界管理员；修改要求编辑权限。可传 `title/content/contentFormat/kind/imageAttachmentId/imageUrl/embedUrl` |
+| `clues.publish({clueId,expectedPublishSeq})`、`clues.reveal({clueId,expectedPublishSeq,targetUserIds})`、`clues.unpublish({clueId,expectedPublishSeq})` | `clues.read` + `clues.publish` | 世界管理员向有权成员展示、向指定世界成员授权并展示、撤回发布 |
+| `notifications.show({title,content})` | `notifications.show` | 只在当前客户端提示 |
+| `notifications.push({title,content,target})` | `notifications.push` | 需要频道发言权限；世界广播还需世界管理员权限 |
+
+新便签 `visibility` 默认 `owner`，可选 `all`。新线索为草稿，默认不授予其他人访问权，首次定向展示请用 `reveal`。创建、更新、线索发布操作返回资源详情；版本冲突返回 `REVISION_CONFLICT`，请重新读取并核对后再操作。便签推送和线索揭示会改变可见性，不等价于临时通知。
+
+通知 `target` 可为 `{type:'users',userIds:[...]}`（当前频道成员）、`{type:'channel'}` 或 `{type:'world'}`。仅发往当前世界的在线连接，不要求接收端打开应用。不记聊天、不增加未读、不走浏览器通知、不离线补发。原生弹窗遵守世界内提醒开关。标题、正文为非空纯文本，最多 64、120 个字符，每用户每种通知操作每秒最多 3 次。
+
+`client.hostEvents.on(pattern, [filter], handler)` 返回取消函数；`await off.ready` 等待订阅建立或处理授权失败。支持精确名称、域通配符和可选 `{resourceId}` 过滤。没有宿主事件发布接口，`events.publish` 不能伪造这些事件。
+
+```ts
+const off = client.hostEvents.on('clues.*', async event => {
+  if (event.type === 'clues.deleted') return removeFromView(event.resourceId)
+  refreshClue(await client.clues.get({ clueId: event.resourceId! }))
+})
+await off.ready
+const resync = client.hostEvents.on('system.resync', async () => refreshList(await client.clues.list()))
+// 页面卸载时调用 off() 和 resync()
+```
+
+| 事件域 | 事件后缀 | 权限 |
+|---|---|---|
+| `notes.*` | `created`、`updated`、`deleted`、`pushed` | `notes.read` |
+| `clues.*` | `created`、`updated`、`deleted`、`published`、`revealed`、`unpublished` | `clues.read` |
+| `notifications.received` | 收到的应用通知，`data` 为 `{title,content,source}` | `notifications.read`，可读取其他应用发送给当前用户的通知 |
+| `system.resync` | 重连后重新拉取资源 | 无 |
+
+事件含 `id/type/timestamp/scope/data` 及可选 `resourceId/revision`。便签 revision 为更新时间（毫秒），线索为正文版本。资源事件是当前可见状态的失效提示，不是操作日志；短时间连续操作可能合并。失去可见性时只对已知资源发送 `deleted`。断线不回放，重新连接后按 `system.resync` 刷新。底层 `channel.extension.host` 使用当前连接及 `{channel_id,scope,method,params}`，与原有应用自定义事件隔离。
+
 ### 瞬时事件
 
 | API | Capability | 说明 |

@@ -4,6 +4,7 @@ import { X as CloseIcon } from '@vicons/tabler'
 import { NIcon } from 'naive-ui'
 
 export interface WorldMessageToastPayload {
+  notificationId?: string
   worldId: string
   channelId: string
   messageId: string
@@ -61,10 +62,11 @@ const normalizePayload = (payload: WorldMessageToastPayload): WorldMessageToastP
   const worldId = String(payload?.worldId || '').trim()
   const channelId = String(payload?.channelId || '').trim()
   const messageId = String(payload?.messageId || '').trim()
-  if (!worldId || !channelId || !messageId) return null
+  if (!worldId || !channelId || (!messageId && !payload.notificationId)) return null
   const createdAt = Number(payload?.createdAt)
   return {
     worldId,
+    notificationId: payload.notificationId,
     channelId,
     messageId,
     channelName: normalizeText(payload?.channelName, '未知频道', 64),
@@ -114,7 +116,7 @@ const syncItemTimer = (item: ToastItem) => {
 const enqueue = (payload: WorldMessageToastPayload) => {
   const normalized = normalizePayload(payload)
   if (!normalized) return
-  const key = `${normalized.worldId}:${normalized.channelId}:${normalized.messageId}`
+  const key = normalized.notificationId ? `app:${normalized.notificationId}` : `${normalized.worldId}:${normalized.channelId}:${normalized.messageId}`
   if (items.value.some((item) => item.key === key)) return
 
   const item: ToastItem = {
@@ -205,6 +207,7 @@ const handleToastClick = (item: ToastItem, event: MouseEvent) => {
     return
   }
   dismiss(item.key)
+  if (item.notificationId) return
   emit('select', {
     worldId: item.worldId,
     channelId: item.channelId,

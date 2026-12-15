@@ -9,6 +9,8 @@ import { attachmentCapability, validateAttachmentParams } from '@channel-sdk/att
 import type { createChannelEmbedTheaterDialogue } from './channelEmbedTheaterDialogue'
 import type { ChatCharactersSnapshotPayload } from '@/views/theater/bridge/theater-bridge-protocol'
 import { randomEmbedId } from './channelEmbedProtocol'
+import { hostMethods } from '@channel-sdk/hostEvents'
+import { createHostSubscriptions } from './channelHostEvents'
 
 import { CHANNEL_EXTENSION_CAPABILITIES, isChannelExtensionWriteCapability, requiresChannelTextSendPermission } from './channelExtensionCapabilities'
 const publicErrorCodes = new Set(['ORIGIN_DENIED', 'HANDSHAKE_FAILED', 'SESSION_EXPIRED', 'CONTEXT_CHANGED', 'CAPABILITY_DENIED', 'PERMISSION_DENIED', 'INVALID_PARAMS', 'NOT_FOUND', 'REVISION_CONFLICT', 'QUOTA_EXCEEDED', 'PAYLOAD_TOO_LARGE', 'RATE_LIMITED', 'WS_OFFLINE', 'TIMEOUT', 'INTERNAL_ERROR', 'NOT_SUPPORTED', 'USER_CONTEXT_REQUIRED', 'CHANNEL_CONTEXT_REQUIRED', 'RUNTIME_BUSY', 'CONFIG_REQUIRED', 'APP_ERROR',
@@ -33,7 +35,7 @@ export type ChannelAppInteropPicker = (request: {
 export type ChannelExtensionScope = { type: 'iform' | 'ui-customization' | 'app'; id: string }
 export type ChannelExtensionEvent = { topic: string; payload: unknown; seq?: number; contextVersion: number; at: number }
 type ExtensionRequest = { sessionId: string; method: string; params?: unknown; contextVersion: number }
-type ExtensionSession = { emit: (event: ChannelExtensionEvent) => void; disposeDialogue?: () => void; theaterCharacterIdentityId?: string; topics: Set<string> }
+type ExtensionSession = { emit: (event: ChannelExtensionEvent) => void; disposeDialogue?: () => void; theaterCharacterIdentityId?: string; topics: Set<string>; host?: ReturnType<typeof createHostSubscriptions> }
 
 export interface ChannelEmbedTheaterCharacterSource {
   getSnapshot(): ChatCharactersSnapshotPayload
@@ -242,6 +244,7 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
     // the server opens app sessions for members on writable connections.
     if (capability === 'backend.call') return deps.scope.type === 'app' && !!deps.form?.app && deps.form.app.backendStatus !== 'none' && !!deps.chat.curMember && !deps.chat.observerMode && !deps.readOnly?.()
     if (!CHANNEL_EXTENSION_CAPABILITIES.includes(capability)) return false
+    if (/^(notes|clues|notifications)\./.test(capability) && (!deps.chat.curMember || deps.chat.observerMode)) return false
     if (capability === 'theater.dialogue.subscribe' && !deps.theaterDialogueSource) return false
     if (capability === 'theater.character.read' && !deps.theaterCharacterSource) return false
     if (capability === 'members.read' && (!deps.chat.curMember || deps.chat.observerMode)) return false
@@ -346,6 +349,7 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
     } catch { /* next gateway event or reconnect retries */ }
   }
   const closeActiveSessions = () => {
+    sessions.forEach(session => session.host?.dispose())
     sessions.forEach((session, id) => { session.disposeDialogue?.(); session.disposeDialogue = undefined; session.topics.clear(); postEventToSession(id, session, 'session.closed', null) })
     sessions.clear()
   }
@@ -550,8 +554,15 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
       }
     }
   }
+  const hostRequest = async (method: string, params: object) => {
+    ensureSessionContext()
+    const response = await deps.chat.sendAPI('channel.extension.host', { ...scopeParams(), method, params })
+    ensureSessionContext()
+    return response?.data
+  }
   const dispatchRequest = async (request: ExtensionRequest, session: ExtensionSession) => {
     if (request.method === 'session.close') {
+      session.host?.dispose()
       session.disposeDialogue?.()
       session.disposeDialogue = undefined
       sessions.delete(request.sessionId)
@@ -560,8 +571,33 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
     ensureSessionContext()
     if (request.method !== 'realtime.send') await refreshWritePermission()
     ensureSessionContext()
+    if (sessions.get(request.sessionId) !== session) throw new Error('SESSION_EXPIRED')
     const params = requestParams(request)
     const method = request.method
+    if (method === 'hostEvents.unsubscribe') return session.host?.unsubscribe(params.pattern)
+    if (method === 'hostEvents.subscribe') {
+      requireContext(request, true)
+      session.host ??= createHostSubscriptions({
+        worldId: deps.worldId, channelId: deps.channelId, allowed: has, request: hostRequest,
+        listen(name, fn) {
+          chatEvent.on(name as any, fn)
+          return () => chatEvent.off(name as any, fn)
+        },
+        emit: (topic, payload) => postEventToSession(request.sessionId, session, topic, payload),
+      })
+      return session.host.subscribe(params.pattern)
+    }
+    const hostCapability = hostMethods.get(method)
+    if (hostCapability) {
+      requireContext(request, true)
+      if (!has(hostCapability)) throw new Error('CAPABILITY_DENIED')
+      const result = await hostRequest(method, params)
+      if (sessions.get(request.sessionId) !== session) throw new Error('SESSION_EXPIRED')
+      if (!has(hostCapability)) throw new Error('CAPABILITY_DENIED')
+      if (method !== 'notifications.show') return result
+      if (result) chatEvent.emit('host-notification' as any, result)
+      return null
+    }
     if (method.startsWith('storage.') && !has(method === 'storage.get' || method === 'storage.list' || method === 'storage.snapshot' ? 'storage.read' : 'storage.write')) throw new Error('CAPABILITY_DENIED')
     if (method === 'events.publish' && !has('events.publish')) throw new Error('CAPABILITY_DENIED')
     if (method === 'events.subscribe' && !has('events.subscribe')) throw new Error('CAPABILITY_DENIED')
@@ -816,7 +852,7 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
           if (method !== 'session.close') ensureSessionContext()
           return result
         },
-        dispose: () => { session.disposeDialogue?.(); session.disposeDialogue = undefined; sessions.delete(id); session.topics.clear() },
+        dispose: () => { session.host?.dispose(); session.disposeDialogue?.(); session.disposeDialogue = undefined; sessions.delete(id); session.topics.clear() },
       }
     },
   }

@@ -13,6 +13,8 @@ export const CHANNEL_EXTENSION_CAPABILITIES = [
   'permissions.read', 'storage.read', 'storage.write', 'events.subscribe', 'events.publish', 'messages.send', 'attachments.upload',
   'attachments.read', 'attachments.replace', 'attachments.delete', 'attachments.manage',
   'theater.dialogue.subscribe', 'theater.character.read',
+  'notes.read', 'notes.write', 'notes.push', 'clues.read', 'clues.write', 'clues.publish',
+  'notifications.read', 'notifications.show', 'notifications.push',
 ] as const
 export const CHANNEL_APP_FRONTEND_CAPABILITIES = [...CHANNEL_EXTENSION_CAPABILITIES, 'backend.call'] as const
 export const CHANNEL_APP_BACKEND_CAPABILITIES = [

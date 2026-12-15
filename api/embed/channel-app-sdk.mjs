@@ -29,6 +29,22 @@ var randomEmbedId = (prefix) => {
 // ui/channel-sdk/src/backend.ts
 var BACKEND_CALL_TIMEOUT_MS = 0;
 
+// ui/channel-sdk/src/hostEvents.ts
+var hostTopics = {
+  notes: ["created", "updated", "deleted", "pushed"],
+  clues: ["created", "updated", "deleted", "published", "revealed", "unpublished"],
+  notifications: ["received"],
+  system: ["resync"]
+};
+function hostDomain(pattern) {
+  if (typeof pattern === "string") {
+    for (const domain of Object.keys(hostTopics)) {
+      if (pattern === `${domain}.*` || hostTopics[domain].some((action) => pattern === `${domain}.${action}`)) return domain;
+    }
+  }
+  throw new Error("INVALID_PARAMS");
+}
+
 // ui/channel-sdk/src/frontend.ts
 var SealChatEmbedError = class extends Error {
   constructor(error) {
@@ -106,6 +122,45 @@ var ChannelEmbedClient = class {
       list: (options) => this.request("storage.list", options || {}),
       snapshot: () => this.request("storage.snapshot"),
       onChanged: (handler) => this.on("storage.changed", handler)
+    });
+    __publicField(this, "hostEvents", {
+      on: (pattern, filter, handler) => {
+        const domain = hostDomain(pattern);
+        const fn = typeof filter === "function" ? filter : handler;
+        if (!fn) throw new SealChatEmbedError({ code: "INVALID_PARAMS", message: "Missing event handler" });
+        const topic = `host:${domain}`;
+        const off = this.on(topic, (event) => {
+          if ((pattern === event.type || pattern === `${domain}.*`) && (typeof filter === "function" || filter.resourceId === event.resourceId)) fn(event);
+        });
+        const ready = this.request("hostEvents.subscribe", { pattern });
+        void ready.catch(() => off());
+        return Object.assign(() => {
+          off();
+          if (!this.handlers.get(topic)?.size) void this.request("hostEvents.unsubscribe", { pattern }).catch(() => void 0);
+        }, { ready });
+      }
+    });
+    __publicField(this, "notes", {
+      list: () => this.request("notes.list"),
+      get: (params) => this.request("notes.get", params),
+      create: (params) => this.request("notes.create", params),
+      update: (params) => this.request("notes.update", params),
+      delete: (params) => this.request("notes.delete", params),
+      push: (params) => this.request("notes.push", params)
+    });
+    __publicField(this, "clues", {
+      list: () => this.request("clues.list"),
+      get: (params) => this.request("clues.get", params),
+      create: (params) => this.request("clues.create", params),
+      update: (params) => this.request("clues.update", params),
+      delete: (params) => this.request("clues.delete", params),
+      publish: (params) => this.request("clues.publish", params),
+      reveal: (params) => this.request("clues.reveal", params),
+      unpublish: (params) => this.request("clues.unpublish", params)
+    });
+    __publicField(this, "notifications", {
+      show: (params) => this.request("notifications.show", params),
+      push: (params) => this.request("notifications.push", params)
     });
     __publicField(this, "events", {
       publish: (topic, payload) => this.request("events.publish", { topic, payload }),
@@ -537,7 +592,95 @@ var SealChatEmbed = {
     });
   }
 };
+
+// ui/channel-sdk/src/releaseManifest.ts
+var CHANNEL_APP_RELEASE_MANIFEST_KIND = "sealchat-channel-app-release";
+var CHANNEL_APP_DEFAULT_RELEASE_ASSET_NAME = "sealchat-app.json";
+var CHANNEL_APP_REGISTRY_INDEX_KIND = "sealchat-app-registry";
+var ID_PATTERN = /^[A-Za-z0-9._-]{1,100}$/;
+var SHA256_PATTERN = /^[0-9a-f]{64}$/;
+var MAX_ZIP_BYTES = 32 << 20;
+var ReleaseManifestError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "ReleaseManifestError";
+  }
+};
+function fail(message) {
+  throw new ReleaseManifestError(message);
+}
+function assertHttpsUrl(raw, field) {
+  if (typeof raw !== "string" || !raw.trim()) {
+    fail(`${field} must be a non-empty HTTPS URL`);
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length > 1024) {
+    fail(`${field} exceeds 1024 characters`);
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    fail(`${field} is not a valid URL: ${trimmed}`);
+  }
+  if (parsed.protocol !== "https:" || !parsed.hostname || parsed.username || parsed.password) {
+    fail(`${field} must use HTTPS without credentials: ${trimmed}`);
+  }
+  return trimmed;
+}
+function validateReleaseManifest(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    fail("release manifest must be a JSON object");
+  }
+  const m = input;
+  if (m.schemaVersion !== 1) {
+    fail(`unsupported release manifest schemaVersion: ${m.schemaVersion}`);
+  }
+  if (m.kind !== CHANNEL_APP_RELEASE_MANIFEST_KIND) {
+    fail(`release manifest kind must be "${CHANNEL_APP_RELEASE_MANIFEST_KIND}"`);
+  }
+  if (typeof m.id !== "string" || !ID_PATTERN.test(m.id.trim())) {
+    fail("release manifest id must be 1-100 ASCII [A-Za-z0-9._-] characters");
+  }
+  const name = typeof m.name === "string" ? m.name.trim() : "";
+  if (!name || [...name].length > 100) {
+    fail("release manifest name must be 1-100 characters");
+  }
+  const version = typeof m.version === "string" ? m.version.trim() : "";
+  if (!version || version.length > 100) {
+    fail("release manifest version must be a non-empty string (<= 100 chars)");
+  }
+  assertHttpsUrl(m.downloadUrl, "downloadUrl");
+  if (m.manifestUrl !== void 0 && m.manifestUrl !== "") {
+    assertHttpsUrl(m.manifestUrl, "manifestUrl");
+  }
+  if (m.releaseUrl !== void 0 && m.releaseUrl !== "") {
+    assertHttpsUrl(m.releaseUrl, "releaseUrl");
+  }
+  if (m.sha256 !== void 0 && m.sha256 !== "") {
+    if (typeof m.sha256 !== "string" || !SHA256_PATTERN.test(m.sha256.trim().toLowerCase())) {
+      fail("release manifest sha256 must be a 64-character lowercase hex SHA-256 digest");
+    }
+  }
+  if (m.size !== void 0) {
+    if (typeof m.size !== "number" || !Number.isInteger(m.size) || m.size < 1 || m.size > MAX_ZIP_BYTES) {
+      fail(`release manifest size must be an integer between 1 and ${MAX_ZIP_BYTES}`);
+    }
+  }
+  if (m.compatibility !== void 0 && m.compatibility !== null) {
+    if (typeof m.compatibility !== "object" || Array.isArray(m.compatibility)) {
+      fail("release manifest compatibility must be an object");
+    }
+    if (m.compatibility.manifestSchemaVersion !== void 0 && m.compatibility.manifestSchemaVersion !== 1) {
+      fail("compatibility.manifestSchemaVersion must be 1");
+    }
+  }
+  return m;
+}
 export {
+  CHANNEL_APP_DEFAULT_RELEASE_ASSET_NAME,
+  CHANNEL_APP_REGISTRY_INDEX_KIND,
+  CHANNEL_APP_RELEASE_MANIFEST_KIND,
   CHANNEL_EMBED_EVENT,
   CHANNEL_EMBED_HANDSHAKE,
   CHANNEL_EMBED_HANDSHAKE_ACK,
@@ -546,6 +689,7 @@ export {
   CHANNEL_EMBED_VERSION,
   ChannelAppInteropClient,
   ChannelEmbedClient,
+  ReleaseManifestError,
   SealChatEmbed,
   SealChatEmbedError,
   interopAmbiguousCandidates,
@@ -553,5 +697,6 @@ export {
   isEmbedHandshakeRequest,
   isEmbedRequest,
   randomEmbedId,
-  resolveAppAssetURL
+  resolveAppAssetURL,
+  validateReleaseManifest
 };

@@ -15271,6 +15271,17 @@ const enqueueWorldMessageToast = (incoming: Message, event?: any) => {
   });
 };
 
+const handleHostNotification = (event: any) => {
+  if (!display.settings.worldMessageToastEnabled || !event?.id || event.worldId !== chat.currentWorldId) return;
+  worldMessageToastStackRef.value?.enqueue({
+    notificationId: event.id, worldId: event.worldId, channelId: event.channelId,
+    messageId: '', channelName: `应用 · ${event.source}`, speakerName: event.title,
+    preview: event.content, createdAt: event.timestamp,
+  });
+};
+chatEvent.on('host-notification' as any, handleHostNotification);
+onBeforeUnmount(() => chatEvent.off('host-notification' as any, handleHostNotification));
+
 const handleMessageCreatedNotice = (event?: any) => {
   const channelId = String(
     event?.channel?.id || event?.channelId || event?.channel_id || '',

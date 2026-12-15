@@ -1691,6 +1691,9 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int) {
 					case "channel.extension.storage.snapshot":
 						apiWrap(ctx, msg, apiChannelExtensionStorageSnapshot)
 						solved = true
+					case "channel.extension.host":
+						apiWrap(ctx, msg, apiChannelExtensionHost)
+						solved = true
 					case "channel.extension.events.publish":
 						apiWrap(ctx, msg, apiChannelExtensionEventPublish)
 						solved = true
