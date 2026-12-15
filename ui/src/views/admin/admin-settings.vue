@@ -272,7 +272,8 @@ const saveCurrentTab = async () => {
 
 .sc-admin-settings-tabs :deep(.n-tab-pane) {
   height: 100%;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .sc-admin-settings-tabs :deep(.n-tab-pane > *) {
