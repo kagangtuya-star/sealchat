@@ -65,14 +65,30 @@ func (l *localBackend) resolvePath(objectKey string) (string, error) {
 	case strings.HasPrefix(slashClean, "embed-assets/"):
 		return filepath.Join(l.embedAssetRoot(), filepath.FromSlash(strings.TrimPrefix(slashClean, "embed-assets/"))), nil
 	case strings.HasPrefix(slashClean, "attachments/"):
-		return filepath.Join(l.attachmentRoot, filepath.FromSlash(strings.TrimPrefix(slashClean, "attachments/"))), nil
+		return l.mediaPath(clean, l.attachmentRoot, strings.TrimPrefix(slashClean, "attachments/")), nil
 	case strings.HasPrefix(slashClean, "audio/"):
-		return filepath.Join(l.audioRoot, filepath.FromSlash(strings.TrimPrefix(slashClean, "audio/"))), nil
+		return l.mediaPath(clean, l.audioRoot, strings.TrimPrefix(slashClean, "audio/")), nil
 	case strings.HasPrefix(slashClean, "fonts/"):
-		return filepath.Join(l.fontRoot, filepath.FromSlash(strings.TrimPrefix(slashClean, "fonts/"))), nil
+		return l.mediaPath(clean, l.fontRoot, strings.TrimPrefix(slashClean, "fonts/")), nil
 	default:
 		return filepath.Join(l.attachmentRoot, clean), nil
 	}
+}
+
+func (l *localBackend) mediaPath(clean, root, relative string) string {
+	standard := filepath.Join(root, filepath.FromSlash(relative))
+	if filepath.Separator != '\\' {
+		return standard
+	}
+	// Windows historically stored the full key under upload. Keep files
+	// written by the short-lived prefix-stripping version accessible too.
+	original := filepath.Join(l.attachmentRoot, clean)
+	if _, err := os.Stat(original); os.IsNotExist(err) {
+		if info, err := os.Lstat(standard); err == nil && info.Mode().IsRegular() {
+			return standard
+		}
+	}
+	return original
 }
 
 func (l *localBackend) upload(input UploadInput) (*UploadResult, error) {
