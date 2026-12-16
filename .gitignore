@@ -104,3 +104,4 @@ api/channel_extension_test.go
 /tools/channel-app-battle
 /tools/sealchat-cli/
 /tools/situation-clock
+/.tmp-npm-cache
