@@ -34,6 +34,7 @@ import { useUserStore } from '@/stores/user'
 import type { SChannel } from '@/types'
 import WorkbenchPanelView from './WorkbenchPanel.vue'
 import WorkbenchDesignCanvas from './WorkbenchDesignCanvas.vue'
+import WorkbenchDesignMenu from './WorkbenchDesignMenu.vue'
 import WorkbenchInspector from './WorkbenchInspector.vue'
 import WorkbenchTransferModal from './WorkbenchTransferModal.vue'
 import WorkbenchMobilePreview from './WorkbenchMobilePreview.vue'
@@ -105,9 +106,10 @@ const dialog = useDialog()
 const channelId = computed(() => String(props.channel?.id || '').trim())
 const userId = computed(() => String(user.info?.id || '').trim())
 const enabled = computed(() => !!channelId.value && !!props.worldId)
-const { view, loading, error, reload, saveLayout, applyPresentation } = useChannelWorkbench(channelId, enabled)
-const canManage = computed(() => view.value?.canManage === true)
 const mode = ref<'view' | 'design' | 'preview'>('view')
+const useDesignToolbar = computed(() => mode.value === 'design')
+const { view, loading, error, reload, saveLayout, applyPresentation } = useChannelWorkbench(channelId, enabled, useDesignToolbar)
+const canManage = computed(() => view.value?.canManage === true)
 const transferVisible = ref(false)
 const headerActionsTarget = ref<HTMLElement | null>(null)
 const headerStatusTarget = ref<HTMLElement | null>(null)
@@ -117,7 +119,6 @@ const syncHeaderTargets = () => {
   headerActionsTarget.value = document.getElementById('sc-workbench-header-actions')
   headerStatusTarget.value = document.getElementById('sc-workbench-header-status')
 }
-const useDesignToolbar = computed(() => mode.value === 'design')
 const useHeaderIntegration = computed(() => !useDesignToolbar.value && !props.immersive && !!headerActionsTarget.value)
 const useFloatingDock = computed(() => !useDesignToolbar.value && !useHeaderIntegration.value)
 watch(() => mode.value === 'design', (value) => {
@@ -129,14 +130,20 @@ watch([() => props.immersive, mode], () => { void nextTick(syncHeaderTargets) })
 // 本地显示状态
 
 const localView = ref<WorkbenchLocalViewState>(emptyWorkbenchViewState())
+// The original design retains the pre-upgrade local keys.
+const designScope = computed(() => {
+  const current = view.value
+  if (!current || current.channelId !== channelId.value) return ''
+  return current.designId === current.channelId ? current.channelId : `${current.channelId}:${current.designId}`
+})
 let localViewOwner = ''
-watch([userId, channelId], ([uid, cid]) => {
+watch([userId, designScope], ([uid, cid]) => {
   localViewOwner = `${uid}\u0000${cid}`
   localView.value = readWorkbenchViewState(uid, cid)
 }, { immediate: true })
 watch(localView, (state) => {
-  if (localViewOwner !== `${userId.value}\u0000${channelId.value}`) return
-  writeWorkbenchViewState(userId.value, channelId.value, state)
+  if (localViewOwner !== `${userId.value}\u0000${designScope.value}`) return
+  writeWorkbenchViewState(userId.value, designScope.value, state)
 }, { deep: true })
 
 // ---------------------------------------------------------------------------
@@ -208,7 +215,8 @@ watch(draft, () => {
   if (mode.value !== 'design' || !draft.value) return
   // 捕获当前频道，延迟写入也不会落到切换后的频道上。
   const uid = userId.value
-  const cid = channelId.value
+  const cid = designScope.value
+  if (recoverableDraft.value && !dirty.value) return
   const snapshot: WorkbenchDraft | null = dirty.value
     ? { baseRevision: draftBaseRevision.value, savedAt: Date.now(), layout: cloneWorkbenchLayout(draft.value) }
     : null
@@ -236,7 +244,7 @@ const enterDesign = () => {
   draft.value = cloneWorkbenchLayout(view.value.layout)
   draftBaseRevision.value = view.value.layoutRevision
   editDevice.value = appliedDevice.value
-  const stored = readWorkbenchDraft(userId.value, channelId.value)
+  const stored = readWorkbenchDraft(userId.value, designScope.value)
   if (stored && !layoutsEqual(stored.layout, view.value.layout)) recoverableDraft.value = stored
   mode.value = 'design'
 }
@@ -271,13 +279,13 @@ const recoverDraft = () => {
 
 const discardRecoverableDraft = () => {
   recoverableDraft.value = null
-  writeWorkbenchDraft(userId.value, channelId.value, null)
+  writeWorkbenchDraft(userId.value, designScope.value, null)
 }
 
 const leaveDesign = (discard: boolean) => {
   if (discard) {
     flushDraftPersist()
-    writeWorkbenchDraft(userId.value, channelId.value, null)
+    writeWorkbenchDraft(userId.value, designScope.value, null)
   }
   resetDesign()
   mode.value = 'view'
@@ -285,7 +293,7 @@ const leaveDesign = (discard: boolean) => {
 
 const cancelDesign = () => {
   if (!dirty.value) {
-    leaveDesign(true)
+    leaveDesign(!recoverableDraft.value)
     return
   }
   dialog.warning({
@@ -298,15 +306,58 @@ const cancelDesign = () => {
   })
 }
 
-const persistLayout = async (baseRevision: number) => {
+const selecting = ref(false)
+const selectDesign = async (id: string, discard = false) => {
+  if (selecting.value || saving.value || id === view.value?.designId) return
+  const scope = designScope.value
+  const stillEditing = () => mode.value === 'design' && scope === designScope.value
+  if (dirty.value && !discard) {
+    dialog.warning({
+      title: '保存当前设计的修改？', content: '切换后将打开另一套独立布局。',
+      positiveText: '保存并切换', negativeText: '放弃并切换', closable: true,
+      onPositiveClick: () => { if (stillEditing()) void persistLayout(draftBaseRevision.value, id) },
+      onNegativeClick: () => { if (stillEditing()) void selectDesign(id, true) },
+    })
+    return
+  }
+  selecting.value = true
+  flushDraftPersist()
+  try {
+    const next = await reload(id)
+    if (next && discard && next.designId === id) writeWorkbenchDraft(userId.value, scope, null)
+    if (!next && error.value) message.error(error.value)
+  } finally {
+    selecting.value = false
+  }
+}
+
+watch(() => view.value?.designId, (id, previous) => {
+  if (id && previous && id !== previous && mode.value === 'design') enterDesign()
+})
+watch(() => view.value?.switchRevision, (revision, previous) => {
+  if (revision && previous !== undefined && revision > previous && mode.value !== 'design') {
+    const name = view.value?.designs.find(d => d.id === view.value?.activeDesignId)?.name
+    if (name) message.info(`已同步至 ${name}`)
+  }
+})
+
+const persistLayout = async (baseRevision: number, nextId?: string) => {
   const layout = draft.value
-  if (!layout) return
+  if (!layout || selecting.value || saving.value) return
+  const scope = designScope.value
+  const invalid = validateWorkbenchLayout(layout)
+  if (invalid) return void message.error(invalid)
   saving.value = true
   try {
     await saveLayout(layout, baseRevision)
+    if (scope !== designScope.value || mode.value !== 'design') return
     message.success('布局已保存')
-    leaveDesign(true)
+    if (nextId) {
+      saving.value = false
+      await selectDesign(nextId, true)
+    } else leaveDesign(true)
   } catch (err) {
+    if (scope !== designScope.value || mode.value !== 'design') return
     if (err instanceof WorkbenchConflictError) {
       const latestRevision = err.layoutRevision
       dialog.warning({
@@ -314,15 +365,16 @@ const persistLayout = async (baseRevision: number) => {
         content: `服务端已是版本 ${latestRevision}。覆盖保存会替换对方的修改；也可以载入最新布局（放弃你的草稿）。`,
         positiveText: '覆盖保存',
         negativeText: '载入最新',
-        onPositiveClick: () => { void persistLayout(latestRevision) },
+        onPositiveClick: () => { if (scope === designScope.value) void persistLayout(latestRevision, nextId) },
         onNegativeClick: async () => {
+          if (scope !== designScope.value) return
           const latest = await reload()
-          if (!latest || mode.value !== 'design') return
+          if (!latest || mode.value !== 'design' || scope !== designScope.value) return
           undoStack.value = []
           redoStack.value = []
           draft.value = cloneWorkbenchLayout(latest.layout)
           draftBaseRevision.value = latest.layoutRevision
-          writeWorkbenchDraft(userId.value, channelId.value, null)
+          writeWorkbenchDraft(userId.value, designScope.value, null)
         },
       })
       return
@@ -334,12 +386,6 @@ const persistLayout = async (baseRevision: number) => {
 }
 
 const save = () => {
-  if (!draft.value) return
-  const invalid = validateWorkbenchLayout(draft.value)
-  if (invalid) {
-    message.error(invalid)
-    return
-  }
   void persistLayout(draftBaseRevision.value)
 }
 
@@ -566,7 +612,8 @@ watch([() => view.value, floatingSummaries, mode], () => {
   for (const summary of floatingSummaries.value) {
     if (!keys.has(summary.key)) floatingHostRef.value.closeWindow(summary.id)
   }
-})
+}, { flush: 'post' })
+watch(designScope, () => { floatingSummaries.value = [] })
 
 // ---------------------------------------------------------------------------
 // 展开、聚焦、折叠
@@ -702,7 +749,7 @@ const panelDisplayed = (panel: WorkbenchPanel) => {
 const deviceEmpty = computed(() => !!panels.value.length && !devicePanels.value.length && !focusedPanelId.value)
 const activatedPanels = reactive(new Set<string>())
 let activatedChannelId = ''
-watch(() => [channelId.value, mode.value === 'design' ? [] : panels.value.filter(panelDisplayed).map(panel => panel.id)] as const, ([cid, ids]) => {
+watch(() => [designScope.value, mode.value === 'design' ? [] : panels.value.filter(panelDisplayed).map(panel => panel.id)] as const, ([cid, ids]) => {
   // 不同频道可能使用相同的面板 ID，换频道时先清空。
   if (cid !== activatedChannelId) {
     activatedChannelId = cid
@@ -928,6 +975,8 @@ onBeforeUnmount(() => {
 
     <Teleport v-if="useHeaderIntegration && headerActionsTarget" :to="headerActionsTarget">
       <span class="wb-hdr-group" :style="rootStyle">
+        <WorkbenchDesignMenu v-if="view" :key="channelId" :view="view" :mobile="isMobile" :busy="selecting"
+          @select="selectDesign" @manage="enterDesign" @refresh="reload()" />
         <NTooltip v-if="!isMobile" placement="bottom">
           <template #trigger>
             <button type="button" class="wb-hdr-btn" aria-label="进入小剧场" @click="enterTheater">
@@ -998,6 +1047,8 @@ onBeforeUnmount(() => {
       </span>
 
       <span class="wb-toolbar__group">
+        <WorkbenchDesignMenu v-if="view" :key="channelId" :view="view" editing :busy="saving || selecting" :dirty="dirty"
+          @select="selectDesign" @refresh="reload()" />
         <span class="wb-device-switch" role="radiogroup" aria-label="编辑目标">
           <NTooltip v-for="device in EDIT_DEVICES" :key="device">
             <template #trigger>
@@ -1038,8 +1089,8 @@ onBeforeUnmount(() => {
         </NBadge>
       </span>
       <span class="wb-toolbar__group">
-        <NButton size="small" @click="cancelDesign">取消</NButton>
-        <NButton size="small" type="primary" :loading="saving" :disabled="!dirty" @click="save">
+        <NButton size="small" :disabled="saving || selecting" @click="cancelDesign">取消</NButton>
+        <NButton size="small" type="primary" :loading="saving" :disabled="!dirty || selecting" @click="save">
           <template #icon><NIcon><DeviceFloppy /></NIcon></template>
           保存
         </NButton>
@@ -1054,6 +1105,8 @@ onBeforeUnmount(() => {
       role="toolbar"
       aria-label="工作台操作"
     >
+      <WorkbenchDesignMenu v-if="view" :key="channelId" :view="view" :mobile="isMobile" :busy="selecting"
+        @select="selectDesign" @manage="enterDesign" @refresh="reload()" />
       <button
         v-if="mode === 'preview'"
         type="button"
@@ -1147,11 +1200,14 @@ onBeforeUnmount(() => {
       <NButton size="tiny" quaternary @click="loadLatestIntoDraft">载入最新</NButton>
     </NAlert>
 
-    <div class="wb-stage">
+    <NAlert v-if="error && displayLayout" type="warning" :bordered="false" class="wb-notice">
+      {{ error }} <NButton size="tiny" @click="reload()">重试</NButton>
+    </NAlert>
+    <div :key="designScope" class="wb-stage" :inert="selecting || saving">
       <div v-if="loading && !displayLayout" class="wb-state"><NSpin size="small" /> 正在加载布局…</div>
       <div v-else-if="error && !displayLayout" class="wb-state" role="alert">
         <p>{{ error }}</p>
-        <NButton size="small" @click="reload">重试</NButton>
+        <NButton size="small" @click="reload()">重试</NButton>
       </div>
 
       <template v-else-if="displayLayout && mode === 'design'">
@@ -1283,6 +1339,9 @@ onBeforeUnmount(() => {
     </div>
 
     <TheaterFloatingHost
+      v-if="designScope"
+      :key="designScope"
+      :workbench-scope="designScope"
       ref="floatingHostRef"
       host-mode="workbench"
       :world-id="worldId"
@@ -1326,6 +1385,10 @@ onBeforeUnmount(() => {
 .wb-notice { flex: none; border-radius: 0; }
 .wb-notice :deep(.n-button) { margin-left: 6px; }
 .wb-stage { position: relative; display: flex; flex: 1; min-height: 0; flex-direction: column; }
+@media (prefers-reduced-motion: no-preference) {
+  .wb-stage { animation: wb-enter .14s ease-out; }
+  @keyframes wb-enter { from { opacity: .55; } to { opacity: 1; } }
+}
 .wb-scroll { position: relative; flex: 1; min-height: 0; padding: var(--sc-workbench-padding, 4px); overflow: auto; scrollbar-width: none; -ms-overflow-style: none; }
 .wb-scroll::-webkit-scrollbar { width: 0; height: 0; display: none; }
 .wb-scroll.is-flush { padding: 0; }

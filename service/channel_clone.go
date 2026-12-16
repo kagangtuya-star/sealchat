@@ -344,6 +344,7 @@ func cleanupClonedChannel(channelID string) {
 	db.Where("role_id LIKE ?", rolePattern).Delete(&model.UserRoleMappingModel{})
 	db.Where("role_id LIKE ?", rolePattern).Delete(&model.RolePermissionModel{})
 	db.Where("id LIKE ?", rolePattern).Delete(&model.ChannelRoleModel{})
+	db.Where("channel_id = ?", channelID).Delete(&model.ChannelWorkbenchDesign{})
 	db.Where("channel_id = ?", channelID).Delete(&model.ChannelWorkbenchModel{})
 	db.Where("id = ?", channelID).Delete(&model.ChannelModel{})
 }

@@ -21,6 +21,7 @@ import (
 // WebSocket broadcasts as the REST handlers in channel_workbench.go.
 
 type mcpWorkbenchReadInput struct {
+	DesignID   string `json:"designId,omitempty"`
 	Operation  string `json:"operation,omitempty" jsonschema:"get（省略默认） | catalog | export"`
 	WorldID    string `json:"worldId,omitempty"`
 	ChannelID  string `json:"channelId,omitempty"`
@@ -29,6 +30,7 @@ type mcpWorkbenchReadInput struct {
 }
 
 type mcpWorkbenchEditInput struct {
+	DesignID         string                                          `json:"designId,omitempty" jsonschema:"目标设计 ID，频道切换设计后必填"`
 	Operation        string                                          `json:"operation" jsonschema:"create_channel | rename_channel | set_mode | save_layout | patch_layout | apply_document | presentation"`
 	WorldID          string                                          `json:"worldId"`
 	ChannelID        string                                          `json:"channelId,omitempty"`
@@ -50,19 +52,19 @@ type mcpWorkbenchEditInput struct {
 }
 
 var mcpWorkbenchReadBranches = []mcpOperationBranch{
-	{"get", "", "worldId channelId"},
+	{"get", "designId", "worldId channelId"},
 	{"catalog", "", ""},
-	{"export", "exportType name", "worldId channelId"},
+	{"export", "exportType name designId", "worldId channelId"},
 }
 
 var mcpWorkbenchEditBranches = []mcpOperationBranch{
 	{"create_channel", "parentId permType displayMode layout", "worldId name"},
 	{"rename_channel", "", "worldId channelId name"},
 	{"set_mode", "", "worldId channelId displayMode"},
-	{"save_layout", "dryRun", "worldId channelId expectedRevision layout"},
-	{"patch_layout", "dryRun", "worldId channelId expectedRevision steps"},
-	{"apply_document", "document presetId bindings dryRun", "worldId channelId expectedRevision"},
-	{"presentation", "panelId visibility reveal", "worldId channelId action"},
+	{"save_layout", "dryRun designId", "worldId channelId expectedRevision layout"},
+	{"patch_layout", "dryRun designId", "worldId channelId expectedRevision steps"},
+	{"apply_document", "document presetId bindings dryRun designId", "worldId channelId expectedRevision"},
+	{"presentation", "panelId visibility reveal designId", "worldId channelId action"},
 }
 
 // mcpWorkbenchReadSchema lets get omit operation; the other branches still require it.
@@ -88,7 +90,7 @@ func mcpWorkbenchEditSchema(s *jsonschema.Schema) {
 	mcpOperationSchema(mcpWorkbenchEditBranches)(s)
 }
 
-func mcpWorkbenchError(err error, channelID string, layoutConflict bool) error {
+func mcpWorkbenchError(err error, channelID string, layoutConflict bool, designIDs ...string) error {
 	if err == nil {
 		return nil
 	}
@@ -118,7 +120,7 @@ func mcpWorkbenchError(err error, channelID string, layoutConflict bool) error {
 		return mcpFailure("not_found", "频道不存在或不支持布局")
 	case errors.Is(err, service.ErrChannelWorkbenchConflict):
 		if layoutConflict {
-			return mcpFailureWithDetails("conflict", "布局已被其他管理员更新，请重新读取后重试", map[string]any{"currentLayoutRevision": service.ChannelWorkbenchCurrentLayoutRevision(channelID)})
+			return mcpFailureWithDetails("conflict", "请重新读取布局并指定 designId 后重试", map[string]any{"currentLayoutRevision": service.ChannelWorkbenchCurrentLayoutRevision(channelID, designIDs...)})
 		}
 		return mcpFailure("conflict", "展示状态并发更新冲突，请重试")
 	}
@@ -163,7 +165,7 @@ func mcpWorkbenchRead(_ context.Context, a *service.MCPActor, in mcpWorkbenchRea
 	if err != nil {
 		return nil, err
 	}
-	view, err := service.ChannelWorkbenchGetView(ch.ID, a.User.ID)
+	view, err := service.ChannelWorkbenchGetView(ch.ID, a.User.ID, in.DesignID)
 	if err != nil {
 		return nil, mcpWorkbenchError(err, ch.ID, false)
 	}
@@ -382,22 +384,22 @@ func mcpWorkbenchLayoutWrite(a *service.MCPActor, ch *model.ChannelModel, in mcp
 	switch in.Operation {
 	case "save_layout":
 		if in.DryRun {
-			layout, err = service.ChannelWorkbenchCheckLayout(ch.ID, a.User.ID, in.Layout, in.ExpectedRevision)
+			layout, err = service.ChannelWorkbenchCheckLayout(ch.ID, a.User.ID, in.Layout, in.ExpectedRevision, in.DesignID)
 			revision = in.ExpectedRevision
 		} else {
-			_, revision, err = service.ChannelWorkbenchSaveLayout(ch.ID, a.User.ID, in.Layout, in.ExpectedRevision)
+			_, revision, err = service.ChannelWorkbenchSaveLayout(ch.ID, a.User.ID, in.Layout, in.ExpectedRevision, in.DesignID)
 		}
 	case "patch_layout":
-		layout, revision, err = service.ChannelWorkbenchPatchLayout(ch.ID, a.User.ID, in.ExpectedRevision, in.Steps, in.DryRun)
+		layout, revision, err = service.ChannelWorkbenchPatchLayout(ch.ID, a.User.ID, in.ExpectedRevision, in.Steps, in.DryRun, in.DesignID)
 	case "apply_document":
 		var doc service.ChannelWorkbenchTransferDocument
 		doc, err = mcpWorkbenchDocument(in)
 		if err == nil {
-			layout, revision, err = service.ChannelWorkbenchApplyDocument(ch.ID, a.User.ID, in.ExpectedRevision, doc, in.Bindings, in.DryRun)
+			layout, revision, err = service.ChannelWorkbenchApplyDocument(ch.ID, a.User.ID, in.ExpectedRevision, doc, in.Bindings, in.DryRun, in.DesignID)
 		}
 	}
 	if err != nil {
-		return nil, mcpWorkbenchError(err, ch.ID, true)
+		return nil, mcpWorkbenchError(err, ch.ID, true, in.DesignID)
 	}
 	result := map[string]any{"worldId": ch.WorldID, "channelId": ch.ID, "layoutRevision": revision, "dryRun": in.DryRun}
 	if in.DryRun {
@@ -410,7 +412,7 @@ func mcpWorkbenchLayoutWrite(a *service.MCPActor, ch *model.ChannelModel, in mcp
 	}
 	broadcastChannelWorkbenchUpdated(a.User, ch.ID, revision, 0, "layout")
 	if a.Allows("workbench:read") {
-		view, err := service.ChannelWorkbenchGetView(ch.ID, a.User.ID)
+		view, err := service.ChannelWorkbenchGetView(ch.ID, a.User.ID, in.DesignID)
 		if err != nil {
 			return nil, mcpWorkbenchError(err, ch.ID, false)
 		}
@@ -438,7 +440,8 @@ func mcpWorkbenchDocument(in mcpWorkbenchEditInput) (service.ChannelWorkbenchTra
 
 func mcpWorkbenchPresentation(a *service.MCPActor, ch *model.ChannelModel, in mcpWorkbenchEditInput) (any, error) {
 	_, revision, err := service.ChannelWorkbenchApplyPresentation(ch.ID, a.User.ID, service.ChannelWorkbenchPresentationInput{
-		Action: in.Action, PanelID: in.PanelID, Visibility: in.Visibility, Reveal: in.Reveal,
+		DesignID: in.DesignID,
+		Action:   in.Action, PanelID: in.PanelID, Visibility: in.Visibility, Reveal: in.Reveal,
 	})
 	if err != nil {
 		return nil, mcpWorkbenchError(err, ch.ID, false)
@@ -446,7 +449,7 @@ func mcpWorkbenchPresentation(a *service.MCPActor, ch *model.ChannelModel, in mc
 	broadcastChannelWorkbenchUpdated(a.User, ch.ID, 0, revision, "presentation")
 	result := map[string]any{"worldId": ch.WorldID, "channelId": ch.ID, "presentationRevision": revision}
 	if a.Allows("workbench:read") {
-		view, err := service.ChannelWorkbenchGetView(ch.ID, a.User.ID)
+		view, err := service.ChannelWorkbenchGetView(ch.ID, a.User.ID, in.DesignID)
 		if err != nil {
 			return nil, mcpWorkbenchError(err, ch.ID, false)
 		}

@@ -404,6 +404,8 @@ type ChannelImageLayoutEventPayload struct {
 // ChannelWorkbenchEventPayload 只通知布局频道的修订号变化；客户端按自身权限重新拉取，
 // 因此隐藏面板的定义不会随广播泄露给观看者。
 type ChannelWorkbenchEventPayload struct {
+	ActiveDesignID       string `json:"activeDesignId,omitempty"`
+	SwitchRevision       uint64 `json:"switchRevision,omitempty"`
 	ChannelID            string `json:"channelId"`
 	LayoutRevision       uint64 `json:"layoutRevision"`
 	PresentationRevision uint64 `json:"presentationRevision"`
@@ -518,6 +520,7 @@ const (
 	EventChannelIFormEmbed              EventName = "channel-iform-embed"
 	EventChannelImageLayoutUpdated      EventName = "channel-image-layout-updated"
 	EventChannelWorkbenchUpdated        EventName = "channel-workbench-updated"
+	EventChannelWorkbenchSwitched       EventName = "channel-workbench-switched"
 	EventChannelIdentitiesUpdated       EventName = "channel-identities-updated"
 	EventWorldKeywordsUpdated           EventName = "world-keywords-updated"
 	EventExternalGlossariesUpdated      EventName = "external-glossaries-updated"

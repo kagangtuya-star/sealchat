@@ -38,6 +38,12 @@ const normalizeView = (value: unknown): WorkbenchView => {
   // 服务端已严格校验；这里再走一遍宽松归一化，保证前端拿到的结构稳定。
   const { layout } = sanitizeWorkbenchLayout(raw.layout || {})
   return {
+    designId: String(raw.designId || raw.channelId || ''),
+    activeDesignId: String(raw.activeDesignId || raw.channelId || ''),
+    switchRevision: Number(raw.switchRevision) || 0,
+    designs: Array.isArray(raw.designs) ? raw.designs.map(item => ({
+      id: String(item.id), name: String(item.name), userSelectable: item.userSelectable === true,
+    })) : [],
     channelId: String(raw.channelId || ''),
     worldId: String(raw.worldId || ''),
     displayMode: String(raw.displayMode || ''),
@@ -50,14 +56,32 @@ const normalizeView = (value: unknown): WorkbenchView => {
   }
 }
 
-export const fetchWorkbench = async (channelId: string, signal?: AbortSignal) => {
-  const { data } = await api.get(`api/v1/channels/${encode(channelId)}/workbench`, { signal })
+export const fetchWorkbench = async (channelId: string, signal?: AbortSignal, designId?: string) => {
+  const { data } = await api.get(`api/v1/channels/${encode(channelId)}/workbench`, { signal, params: { designId: designId || undefined } })
   return normalizeView(data)
 }
 
-export const saveWorkbenchLayout = async (channelId: string, layout: WorkbenchLayout, baseRevision: number) => {
+export type DesignChange =
+  | { action: 'create'; name: string; copyFrom: string; userSelectable: boolean }
+  | { action: 'update'; id: string; name?: string; move?: 'up' | 'down'; userSelectable?: boolean }
+  | { action: 'delete'; id: string }
+  | { action: 'switch'; id: string }
+
+export const changeWorkbenchDesign = async (channelId: string, change: DesignChange) => {
+  const root = `api/v1/channels/${encode(channelId)}/workbench`
+  const response = change.action === 'switch'
+    ? await api.post(`${root}/switch`, { designId: change.id })
+    : change.action === 'create'
+      ? await api.post(`${root}/designs`, { name: change.name, copyFrom: change.copyFrom, userSelectable: change.userSelectable })
+      : change.action === 'delete'
+        ? await api.delete(`${root}/designs/${encode(change.id)}`)
+        : await api.patch(`${root}/designs/${encode(change.id)}`, { name: change.name, userSelectable: change.userSelectable, move: change.move })
+  return String(response.data.designId)
+}
+
+export const saveWorkbenchLayout = async (channelId: string, layout: WorkbenchLayout, baseRevision: number, designId: string) => {
   try {
-    const { data } = await api.put(`api/v1/channels/${encode(channelId)}/workbench/layout`, { layout, baseRevision })
+    const { data } = await api.put(`api/v1/channels/${encode(channelId)}/workbench/layout`, { layout, baseRevision, designId })
     return normalizeView(data)
   } catch (error) {
     const response = (error as any)?.response
@@ -71,7 +95,7 @@ export const setChannelDisplayMode = async (channelId: string, displayMode: '' |
   return { channelId: String(data?.channelId || channelId), displayMode: String(data?.displayMode || '') }
 }
 
-export const applyWorkbenchPresentation = async (channelId: string, input: WorkbenchPresentationInput) => {
-  const { data } = await api.post(`api/v1/channels/${encode(channelId)}/workbench/presentation`, input)
+export const applyWorkbenchPresentation = async (channelId: string, input: WorkbenchPresentationInput, designId: string) => {
+  const { data } = await api.post(`api/v1/channels/${encode(channelId)}/workbench/presentation`, { ...input, designId })
   return { presentationRevision: Number(data?.presentationRevision) || 0 }
 }

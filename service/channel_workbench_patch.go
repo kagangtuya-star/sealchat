@@ -630,16 +630,19 @@ func ApplyChannelWorkbenchPatchSteps(layout ChannelWorkbenchLayout, steps []Chan
 
 // channelWorkbenchLoadForEdit returns the stored layout and its revision; a channel
 // without a record starts from the default layout at revision 0.
-func channelWorkbenchLoadForEdit(channelID, userID string, baseRevision uint64) (*model.ChannelModel, ChannelWorkbenchLayout, error) {
+func channelWorkbenchLoadForEdit(channelID, userID string, baseRevision uint64, designID string) (*model.ChannelModel, ChannelWorkbenchLayout, error) {
 	channel, _, err := resolveChannelWorkbenchAccess(channelID, userID, true)
 	if err != nil {
 		return nil, ChannelWorkbenchLayout{}, err
 	}
-	record, err := model.ChannelWorkbenchGet(nil, channel.ID)
+	record, err := model.ChannelWorkbenchGet(nil, channel.ID, designID)
 	if err != nil {
 		return nil, ChannelWorkbenchLayout{}, err
 	}
 	current := DefaultChannelWorkbenchLayout()
+	if record == nil && designID != "" && designID != channel.ID {
+		return nil, ChannelWorkbenchLayout{}, ErrChannelWorkbenchNotFound
+	}
 	var revision uint64
 	if record != nil {
 		current = decodeStoredChannelWorkbenchLayout(record.LayoutJSON)
@@ -652,7 +655,7 @@ func channelWorkbenchLoadForEdit(channelID, userID string, baseRevision uint64) 
 	return channel, current, nil
 }
 
-func channelWorkbenchCommitLayout(channel *model.ChannelModel, userID string, baseRevision uint64, layout ChannelWorkbenchLayout, dryRun bool) (ChannelWorkbenchLayout, uint64, error) {
+func channelWorkbenchCommitLayout(channel *model.ChannelModel, userID string, baseRevision uint64, layout ChannelWorkbenchLayout, dryRun bool, designID string) (ChannelWorkbenchLayout, uint64, error) {
 	normalized, err := normalizeChannelWorkbenchLayout(layout)
 	if err != nil {
 		return ChannelWorkbenchLayout{}, 0, err
@@ -667,7 +670,7 @@ func channelWorkbenchCommitLayout(channel *model.ChannelModel, userID string, ba
 	if dryRun {
 		return normalized, baseRevision, nil
 	}
-	applied, err := model.ChannelWorkbenchLayoutCompareAndSet(nil, channel.ID, channel.WorldID, ChannelWorkbenchLayoutVersion, string(encoded), baseRevision, userID)
+	applied, err := model.ChannelWorkbenchLayoutCompareAndSet(nil, channel.ID, channel.WorldID, ChannelWorkbenchLayoutVersion, string(encoded), baseRevision, userID, designID)
 	if err != nil {
 		return ChannelWorkbenchLayout{}, 0, err
 	}
@@ -679,8 +682,8 @@ func channelWorkbenchCommitLayout(channel *model.ChannelModel, userID string, ba
 
 // ChannelWorkbenchPatchLayout applies incremental steps atomically with one CAS write.
 // dryRun returns the computed layout and baseRevision without writing.
-func ChannelWorkbenchPatchLayout(channelID, userID string, baseRevision uint64, steps []ChannelWorkbenchPatchStep, dryRun bool) (ChannelWorkbenchLayout, uint64, error) {
-	channel, current, err := channelWorkbenchLoadForEdit(channelID, userID, baseRevision)
+func ChannelWorkbenchPatchLayout(channelID, userID string, baseRevision uint64, steps []ChannelWorkbenchPatchStep, dryRun bool, designIDs ...string) (ChannelWorkbenchLayout, uint64, error) {
+	channel, current, err := channelWorkbenchLoadForEdit(channelID, userID, baseRevision, designTarget(designIDs))
 	if err != nil {
 		return ChannelWorkbenchLayout{}, 0, err
 	}
@@ -688,13 +691,13 @@ func ChannelWorkbenchPatchLayout(channelID, userID string, baseRevision uint64, 
 	if err != nil {
 		return ChannelWorkbenchLayout{}, 0, err
 	}
-	return channelWorkbenchCommitLayout(channel, userID, baseRevision, next, dryRun)
+	return channelWorkbenchCommitLayout(channel, userID, baseRevision, next, dryRun, designTarget(designIDs))
 }
 
 // ChannelWorkbenchCheckLayout is the dry-run of ChannelWorkbenchSaveLayout: it checks
 // manage permission, the revision and the strict layout rules without writing.
-func ChannelWorkbenchCheckLayout(channelID, userID string, raw json.RawMessage, baseRevision uint64) (ChannelWorkbenchLayout, error) {
-	channel, _, err := channelWorkbenchLoadForEdit(channelID, userID, baseRevision)
+func ChannelWorkbenchCheckLayout(channelID, userID string, raw json.RawMessage, baseRevision uint64, designIDs ...string) (ChannelWorkbenchLayout, error) {
+	channel, _, err := channelWorkbenchLoadForEdit(channelID, userID, baseRevision, designTarget(designIDs))
 	if err != nil {
 		return ChannelWorkbenchLayout{}, err
 	}
@@ -702,7 +705,7 @@ func ChannelWorkbenchCheckLayout(channelID, userID string, raw json.RawMessage, 
 	if err != nil {
 		return ChannelWorkbenchLayout{}, err
 	}
-	layout, _, err = channelWorkbenchCommitLayout(channel, userID, baseRevision, layout, true)
+	layout, _, err = channelWorkbenchCommitLayout(channel, userID, baseRevision, layout, true, designTarget(designIDs))
 	return layout, err
 }
 
@@ -895,8 +898,8 @@ func ResolveChannelWorkbenchDocument(doc ChannelWorkbenchTransferDocument, bindi
 
 // ChannelWorkbenchApplyDocument imports a document (with optional bindings) as the
 // channel layout under CAS; dryRun returns the preview without writing.
-func ChannelWorkbenchApplyDocument(channelID, userID string, baseRevision uint64, doc ChannelWorkbenchTransferDocument, bindings map[string]ChannelWorkbenchPanelBinding, dryRun bool) (ChannelWorkbenchLayout, uint64, error) {
-	channel, _, err := channelWorkbenchLoadForEdit(channelID, userID, baseRevision)
+func ChannelWorkbenchApplyDocument(channelID, userID string, baseRevision uint64, doc ChannelWorkbenchTransferDocument, bindings map[string]ChannelWorkbenchPanelBinding, dryRun bool, designIDs ...string) (ChannelWorkbenchLayout, uint64, error) {
+	channel, _, err := channelWorkbenchLoadForEdit(channelID, userID, baseRevision, designTarget(designIDs))
 	if err != nil {
 		return ChannelWorkbenchLayout{}, 0, err
 	}
@@ -904,7 +907,7 @@ func ChannelWorkbenchApplyDocument(channelID, userID string, baseRevision uint64
 	if err != nil {
 		return ChannelWorkbenchLayout{}, 0, err
 	}
-	return channelWorkbenchCommitLayout(channel, userID, baseRevision, layout, dryRun)
+	return channelWorkbenchCommitLayout(channel, userID, baseRevision, layout, dryRun, designTarget(designIDs))
 }
 
 // ---------------------------------------------------------------------------

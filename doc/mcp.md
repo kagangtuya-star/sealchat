@@ -284,6 +284,7 @@ appearance_import 的 purpose 还支持 portrait-decoration、dialogue-frame，�
 ## 布局频道（workbench）
 
 - `workbench_read`（`workbench:read`）：`get`（省略 operation 时默认）返回 `ChannelWorkbenchView`（`displayMode`、`layout`、`layoutRevision`、`presentation`、`presentationRevision`、`canManage`）；非管理者只拿到对其可见的面板，不含显隐覆写表。`catalog` 是不读业务数据的静态协议目录：限制、枚举、`patchOps`、`resourceIdHints` 与内置预设 `character-wall` / `map-chat` / `blank` 的完整文档。`export` 生成 `sealchat.workbench` v1 文档：`template`（默认）去掉资源绑定（线索画板 `main` 与外部网页地址保留），`design` 保留资源描述与来源频道。
+- 多设计频道：`get` 和 `export` 可传 `designId`，缺省读频道当前设计。`get` 还返回可见 `designs`、`designId`、`activeDesignId` 和 `switchRevision`。`save_layout`、`patch_layout`、`apply_document`、`presentation` 请传回同一 `designId`，首次全员同步后无目标写入返回冲突。`expectedRevision` 只在对应设计内有效。
 - `workbench_edit`（`workbench:write`，需频道管理权限：世界管理员、频道信息管理或平台管理员）：
   - `set_mode`：`displayMode` 为 `""`/`chat`（聊天形态）或 `workbench`；变化时刷新世界频道树并返回 `changed`。
   - `save_layout`：全量保存 `layout`。

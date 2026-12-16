@@ -213,7 +213,14 @@ func DBInit(cfg *utils.AppConfig) {
 		log.Printf("cleanup unsupported theater presentations failed: %v", err)
 	}
 	db.AutoMigrate(&ChannelIdentityModeConfigModel{})
-	db.AutoMigrate(&ChannelWorkbenchModel{})
+	if err := db.AutoMigrate(&ChannelWorkbenchModel{}, &ChannelWorkbenchDesign{}); err != nil {
+		panic(fmt.Sprintf("migrate workbench tables: %v", err))
+	}
+	if err := RunSchemaMigration(db, "channel_workbench_designs_v1", func() error {
+		return BackfillWorkbenchDesigns(db)
+	}); err != nil {
+		panic(fmt.Sprintf("backfill workbench designs: %v", err))
+	}
 	db.AutoMigrate(&CharacterCardModel{})
 	db.AutoMigrate(&CharacterCardTemplateModel{})
 	db.AutoMigrate(&PlatformCharacterCardTemplateModel{})
