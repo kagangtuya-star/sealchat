@@ -14,6 +14,7 @@ import {
   padCategory,
   parseVoiceKey,
   readDocument,
+  receiveBoardCopy,
   soundboardStorageKey,
   stripExtension,
   writeDocument,
@@ -101,6 +102,21 @@ export const useSoundboardStore = defineStore('soundboard', () => {
     dirty = false
     doc.value = saved?.document ?? createDocument()
     selectedPadId.value = ''
+  }
+  function receiveCopy(uid: string, wid: string, jobId: string, payload: unknown) {
+    if (!uid || uid !== userId.value) throw new Error('用户已切换')
+    const key = soundboardStorageKey(uid, wid)
+    const current = key === storageKey.value
+    if (current) {
+      flushSave()
+      if (dirty) throw new Error('当前音效板有未保存的更改')
+    }
+    const received = receiveBoardCopy(key, jobId, payload)
+    if (current) {
+      loadDocument()
+      void ensureSources(true)
+    }
+    return received
   }
   watch([userId, worldId], ([uid, wid]) => {
     flushSave()
@@ -539,6 +555,7 @@ export const useSoundboardStore = defineStore('soundboard', () => {
     selectBoard,
     addBoard,
     importBoard,
+    receiveCopy,
     duplicateBoard,
     removeBoard,
     addPadsFromAssets,

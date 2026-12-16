@@ -225,6 +225,7 @@ func DBInit(cfg *utils.AppConfig) {
 	db.AutoMigrate(&ChannelIdentityFolderModel{}, &ChannelIdentityFolderMemberModel{}, &ChannelIdentityFolderFavoriteModel{})
 	db.AutoMigrate(&GalleryCollection{}, &GalleryItem{})
 	db.AutoMigrate(&AudioAsset{}, &AudioFolder{}, &AudioImportJobModel{}, &AudioScene{}, &AudioPlaybackState{}, &AudioUserQuotaOverride{})
+	db.AutoMigrate(&SoundboardCopyJob{})
 	if err := MigrateTTS(db); err != nil {
 		panic(fmt.Sprintf("初始化语音与 AI 用量数据表失败: %v", err))
 	}

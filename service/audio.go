@@ -52,6 +52,7 @@ type localAudioStorage struct {
 }
 
 type AudioUploadOptions struct {
+	reservedID        string // 后台复制任务重试时复用预留的素材 ID
 	Name              string
 	FolderID          *string
 	Tags              []string
@@ -505,6 +506,9 @@ func (svc *audioService) persistTempFile(tempPath, originalName, mimeType string
 func (svc *audioService) newAssetRecord(originalName string, opts AudioUploadOptions) *model.AudioAsset {
 	asset := &model.AudioAsset{}
 	asset.StringPKBaseModel.Init()
+	if opts.reservedID != "" {
+		asset.ID = opts.reservedID
+	}
 	asset.Name = chooseName(opts.Name, originalName)
 	asset.Description = strings.TrimSpace(opts.Description)
 	asset.Visibility = opts.Visibility

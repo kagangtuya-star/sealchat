@@ -22,6 +22,7 @@ import SoundboardPadView from './SoundboardPad.vue'
 import SoundboardPadInspector from './SoundboardPadInspector.vue'
 import SoundboardAssetBrowser from './SoundboardAssetBrowser.vue'
 import SoundboardVoiceStrip from './SoundboardVoiceStrip.vue'
+import SoundboardCopy from './SoundboardCopy.vue'
 import './soundboard.css'
 
 // 音效板悬浮窗。只负责呈现与交互：所有发声都经由 soundboard store → audioStudio 叠加层，
@@ -51,6 +52,7 @@ const showVoices = ref(true)
 const dragPadId = ref('')
 const dropIndex = ref(-1)
 const importInput = ref<HTMLInputElement | null>(null)
+const copyDialog = ref<InstanceType<typeof SoundboardCopy> | null>(null)
 
 const shown = computed(() => board.available && win.layout.mode !== 'hidden')
 const shade = computed(() => win.layout.mode === 'minimized')
@@ -74,6 +76,7 @@ const boardMenu = computed(() => [
   { type: 'divider', key: 'd1' },
   { label: '导出为 JSON', key: 'export' },
   { label: '从 JSON 导入', key: 'import', disabled: board.boards.length >= SOUNDBOARD_LIMITS.boards },
+  { label: '复制到其他世界…', key: 'copy-world' },
   { type: 'divider', key: 'd2' },
   { label: '停止本板全部声音', key: 'stop-board' },
   { label: '删除当前板', key: 'delete' },
@@ -216,6 +219,7 @@ function onBoardMenu(key: string) {
   else if (key === 'duplicate') run(() => board.duplicateBoard(current))
   else if (key === 'export') downloadBoard()
   else if (key === 'import') importInput.value?.click()
+  else if (key === 'copy-world') copyDialog.value?.open()
   else if (key === 'stop-board') board.stopBoard(current)
   else if (key === 'delete') {
     dialog.warning({
@@ -266,6 +270,7 @@ function setGain(value: number) {
 </script>
 
 <template>
+  <SoundboardCopy ref="copyDialog" />
   <Teleport to="body">
     <section
       v-if="shown"

@@ -293,6 +293,7 @@ func main() {
 	})
 	exportWorkerMu.Unlock()
 	service.StartTheaterPackageWorker(ctx, config.Export.StorageDir)
+	service.StartSoundboardCopyWorker(ctx)
 	service.StartTTSWorker(ctx)
 	if err := service.RegisterBuiltinLogStyles(); err != nil {
 		log.Fatalf("LOG builtin styles: %v", err)

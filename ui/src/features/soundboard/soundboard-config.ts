@@ -254,6 +254,32 @@ export function writeDocument(key: string, doc: SoundboardDocument, previous: st
   return raw
 }
 
+export function receiveBoardCopy(key: string, jobId: string, payload: unknown) {
+  // Do not let readDocument's empty-board fallback overwrite damaged or newer data.
+  const raw = localStorage.getItem(key)
+  const doc: SoundboardDocument | null = raw === null ? null : JSON.parse(raw)
+  if (raw !== null && (!doc || doc.version !== 1 || !Array.isArray(doc.boards))) {
+    throw new Error('目标世界的音效板数据无法读取')
+  }
+  const existing = doc?.boards.find(item => item.id === jobId)
+  if (existing) return existing
+  if (doc && doc.boards.length >= SOUNDBOARD_LIMITS.boards) {
+    throw new Error('目标世界音效板已满，腾出位置后重试')
+  }
+  const board = parseBoardFile(JSON.stringify(payload))
+  board.id = jobId
+  const names = new Set(doc?.boards.map(item => item.name))
+  const base = board.name
+  for (let n = 2; names.has(board.name); n++) {
+    const suffix = ` ${n}`
+    board.name = Array.from(base).slice(0, SOUNDBOARD_LIMITS.name - suffix.length).join('') + suffix
+  }
+  const next = doc ?? { version: 1, boards: [], activeBoardId: board.id }
+  next.boards.push(board)
+  writeDocument(key, next, raw)
+  return board
+}
+
 /** 导出单张音效板。素材以 ID 引用，导入到其他世界时需要对应素材可访问。 */
 export function exportBoard(board: SoundboardBoard): string {
   return JSON.stringify({ kind: SOUNDBOARD_FILE_KIND, version: 1, exportedAt: new Date().toISOString(), board }, null, 2)
