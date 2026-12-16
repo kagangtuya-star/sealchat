@@ -44,7 +44,10 @@
               </n-tooltip>
             </div>
           </div>
-          <n-button quaternary size="small" @click="audio.ensureInitialized">刷新数据</n-button>
+          <div class="audio-drawer__actions">
+            <n-button v-if="soundboard.available" size="small" secondary title="打开音效板：Pad 触发、叠加循环与场景切换" @click="soundboard.requestOpen()">音效板</n-button>
+            <n-button quaternary size="small" @click="audio.ensureInitialized">刷新数据</n-button>
+          </div>
         </div>
 
         <n-tabs type="segment" :value="audio.activeTab" @update:value="handleTabChange">
@@ -54,6 +57,13 @@
               <div class="audio-drawer__tracks">
                 <TrackMixerCard v-for="track in tracks" :key="track.id" :track="track" />
               </div>
+              <section v-if="audio.layerList.length" class="audio-drawer__layers" aria-label="叠加层">
+                <header class="audio-drawer__layers-head">
+                  <span>叠加层</span>
+                  <span class="audio-drawer__layers-hint">音效板与试听声部，与音效板实时同步</span>
+                </header>
+                <SoundboardVoiceStrip />
+              </section>
             </div>
           </n-tab-pane>
           <n-tab-pane v-if="audio.canManage" name="playlist" tab="播放列表">
@@ -78,8 +88,11 @@ import TrackMixerCard from './TrackMixerCard.vue';
 import ScenePlaylist from './ScenePlaylist.vue';
 import AudioAssetManager from './AudioAssetManager.vue';
 import FFmpegMissingAlert from './FFmpegMissingAlert.vue';
+import SoundboardVoiceStrip from '@/features/soundboard/SoundboardVoiceStrip.vue';
+import { useSoundboardStore } from '@/features/soundboard/store';
 
 const audio = useAudioStudioStore();
+const soundboard = useSoundboardStore();
 type AudioTab = 'player' | 'playlist' | 'library';
 const tracks = computed(() => Object.values(audio.tracks || {}));
 const viewportWidth = ref(typeof window === 'undefined' ? 0 : window.innerWidth);
@@ -173,6 +186,32 @@ onBeforeUnmount(() => {
 
 .audio-drawer__alert {
   margin-top: 0.5rem;
+}
+
+.audio-drawer__actions {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.audio-drawer__layers {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.audio-drawer__layers-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.audio-drawer__layers-hint {
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--sc-text-secondary);
 }
 
 @media (max-width: 720px) {

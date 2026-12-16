@@ -36,6 +36,8 @@ import type {
   AudioSceneTrack,
   AudioSearchFilters,
   AudioTrackType,
+  AudioLayerKey,
+  AudioTrackKey,
   AudioLibraryMode,
   AudioPlayableStreamResponse,
   AudioPlaybackStatePayload,
@@ -47,6 +49,13 @@ import type {
 
 export interface TrackRuntime extends AudioSceneTrack {
   id: string;
+  /** 运行时槽位：基础轨道等于 type，叠加层为 `layer:*`，同步时作为 type 发送。 */
+  key: AudioTrackKey;
+  /** 仅本机试听的叠加层，不进入同步快照，也不会被远端状态覆盖。 */
+  localOnly: boolean;
+  layerOriginator?: boolean;
+  /** 叠加层的本地显示名，不参与同步。 */
+  label: string;
   asset?: AudioAsset | null;
   howl?: Howl | null;
   status: 'idle' | 'loading' | 'ready' | 'playing' | 'paused' | 'error';
@@ -87,6 +96,8 @@ interface AudioStudioState {
   selectedSceneId: string | null;
   currentSceneId: string | null;
   tracks: Record<AudioTrackType, TrackRuntime>;
+  /** 基础三轨之外的叠加层（音效板等），与基础轨共用同一套播放器、同步与恢复逻辑。 */
+  layers: Record<string, TrackRuntime>;
   assets: AudioAsset[];
   filteredAssets: AudioAsset[];
   trackSelectableAssets: AudioAsset[];
@@ -123,6 +134,7 @@ interface AudioStudioState {
   playbackAuthority: 'active' | 'standby';
   remoteState: AudioPlaybackStatePayload | null;
   isApplyingRemoteState: boolean;
+  deferredLayerSync: { persist?: boolean; syncReason?: string } | null;
   pendingSyncHandle: number | null;
   pendingRemotePlay: boolean;
   interactionListenerBound: boolean;
@@ -181,6 +193,31 @@ interface PlayableStreamCacheEntry {
 }
 
 export const DEFAULT_TRACK_TYPES: AudioTrackType[] = ['music', 'ambience', 'sfx'];
+export const AUDIO_LAYER_PREFIX = 'layer:';
+/** 同时存在的叠加层上限（含本机试听），保护 HTML5 音频池与同步快照体积。 */
+export const MAX_AUDIO_LAYERS = 24;
+const AUDIO_LAYER_KEY_MAX_LENGTH = 96;
+
+export function isAudioLayerKey(value: unknown): value is AudioLayerKey {
+  return typeof value === 'string'
+    && value.startsWith(AUDIO_LAYER_PREFIX)
+    && value.length > AUDIO_LAYER_PREFIX.length
+    && value.length <= AUDIO_LAYER_KEY_MAX_LENGTH;
+}
+
+export interface AudioLayerPlayInput {
+  assetId: string;
+  asset?: AudioAsset | null;
+  volume?: number;
+  fadeIn?: number;
+  fadeOut?: number;
+  loop?: boolean;
+  playbackRate?: number;
+  /** 仅用于本地展示的分类：决定在工作台中按音乐/环境/音效哪种语义呈现。 */
+  category?: AudioTrackType;
+  label?: string;
+  localOnly?: boolean;
+}
 const MASTER_VOLUME_STORAGE_KEY = 'sealchat.audioStudio.masterVolume';
 const DEFAULT_MASTER_VOLUME = 1;
 
@@ -246,6 +283,28 @@ let progressTimer: number | null = null;
 let transcodeTimer: number | null = null;
 let importJobPollingTimer: number | null = null;
 let sceneApplySeq = 0;
+// 叠加层的延迟回收计时器：停止渐出或自然结束后释放播放器并从同步快照中移除。
+const layerDisposeTimers = new Map<string, number>();
+// 本机已发起但尚未被服务端确认的叠加层；期间到达的旧快照不能把它们移除。
+const pendingLayerKeys = new Set<string>();
+const LAYER_END_GRACE_MS = 1500;
+const LAYER_STOP_GRACE_MS = 400;
+const clamp01 = (value: unknown, fallback: number) => {
+  const num = Number(value);
+  return Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : fallback;
+};
+const clampFadeMs = (value: unknown, fallback: number) => {
+  const num = Number(value);
+  return Number.isFinite(num) ? Math.max(0, Math.min(10_000, Math.round(num))) : fallback;
+};
+function clearLayerDisposeTimer(key: string) {
+  const timer = layerDisposeTimers.get(key);
+  if (timer != null && typeof window !== 'undefined') window.clearTimeout(timer);
+  layerDisposeTimers.delete(key);
+}
+function clearAllLayerDisposeTimers() {
+  Array.from(layerDisposeTimers.keys()).forEach(clearLayerDisposeTimer);
+}
 const SYNC_DEBOUNCE_MS = 300;
 const SNAPSHOT_FETCH_MIN_INTERVAL_MS = 1200;
 const SYNC_RETRY_BASE_MS = 600;
@@ -264,10 +323,13 @@ const warnAudioSync = (...args: unknown[]) => {
   }
 };
 
-function createEmptyTrack(type: AudioTrackType): TrackRuntime {
+function createEmptyTrack(type: AudioTrackType, key: AudioTrackKey = type): TrackRuntime {
   return {
     id: nanoid(),
     type,
+    key,
+    localOnly: false,
+    label: '',
     assetId: null,
     asset: null,
     volume: 0.8,
@@ -716,6 +778,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       acc[type] = createEmptyTrack(type);
       return acc;
     }, {} as Record<AudioTrackType, TrackRuntime>),
+    layers: {},
     assets: [],
     filteredAssets: [],
     trackSelectableAssets: [],
@@ -765,6 +828,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
     playbackAuthority: 'active',
     remoteState: null,
     isApplyingRemoteState: false,
+    deferredLayerSync: null,
     pendingSyncHandle: null,
     pendingRemotePlay: false,
     interactionListenerBound: false,
@@ -854,6 +918,14 @@ export const useAudioStudioStore = defineStore('audioStudio', {
         const track = this.tracks[type];
         return track?.status === 'playing';
       });
+    },
+
+    layerList(state): TrackRuntime[] {
+      return Object.values(state.layers);
+    },
+
+    hasAnyLayerPlaying(state): boolean {
+      return hasAnyActivePlayback(Object.values(state.layers));
     },
   },
 
@@ -1133,12 +1205,15 @@ export const useAudioStudioStore = defineStore('audioStudio', {
           const revision = this.getRevisionFromPayload(state);
           this.markAppliedState(scopeKey, revision, this.getCapturedAtFromPayload(state));
           // 较早的“开始播放”应答可能晚于本地 end；该应答不能让同版本快照复活已结束的音轨。
-          DEFAULT_TRACK_TYPES.forEach((type) => {
-            const track = this.tracks[type];
-            const sent = payload.tracks.find((item) => item.type === type);
+          this.allTrackRuntimes().forEach((track) => {
+            const sent = payload.tracks.find((item) => item.type === track.key);
             if (track.endedRevision !== null && sent?.assetId === track.assetId && sent.isPlaying) {
               track.endedRevision = Math.max(track.endedRevision, revision);
             }
+          });
+          // 已被服务端接受的叠加层不再需要防止旧快照覆盖。
+          payload.tracks.forEach((item) => {
+            if (isAudioLayerKey(item.type) && this.layers[item.type]?.assetId === item.assetId) pendingLayerKeys.delete(item.type);
           });
           const pending = this.pendingCommitPayload;
           if (pending && this.getScopeKeyFromPayload(pending) === scopeKey && pending.baseRevision === payload.baseRevision) {
@@ -1266,6 +1341,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       stopProgressWatcher();
       this.pendingRemotePlay = false;
       this.isApplyingRemoteState = false;
+      this.deferredLayerSync = null;
       this.remoteState = null;
       DEFAULT_TRACK_TYPES.forEach((type) => {
         const track = this.tracks[type];
@@ -1278,7 +1354,189 @@ export const useAudioStudioStore = defineStore('audioStudio', {
         }
         this.tracks[type] = createEmptyTrack(type);
       });
+      // 世界/频道上下文是叠加层的硬边界，包括本机试听层。
+      clearAllLayerDisposeTimers();
+      pendingLayerKeys.clear();
+      Object.values(this.layers).forEach((track) => {
+        try {
+          releaseTrackPlayer(track);
+        } catch (err) {
+          console.warn(`cleanup layer ${track.key} failed`, err);
+        }
+      });
+      this.layers = {};
       this.isPlaying = false;
+    },
+
+    // ===== 叠加层（音效板等快捷演出入口）=====
+    // 叠加层与基础三轨共用 Howl 生命周期、渐变、自动播放恢复和同步队列；
+    // 区别只在于槽位是动态的，并在停止或结束后被回收。
+
+    resolveTrack(key: AudioTrackKey | string): TrackRuntime | null {
+      if (isAudioLayerKey(key)) return this.layers[key] || null;
+      return (this.tracks as Record<string, TrackRuntime>)[key] || null;
+    },
+
+    allTrackRuntimes(): TrackRuntime[] {
+      return [...DEFAULT_TRACK_TYPES.map((type) => this.tracks[type]), ...Object.values(this.layers)].filter(Boolean);
+    },
+
+    getTrackPosition(key: AudioTrackKey | string): number {
+      const track = this.resolveTrack(key);
+      if (!track?.howl) return 0;
+      const value = trackPlaybackPosition(track);
+      return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+    },
+
+    disposeLayer(key: string) {
+      clearLayerDisposeTimer(key);
+      pendingLayerKeys.delete(key);
+      const track = this.layers[key];
+      if (!track) return false;
+      try {
+        releaseTrackPlayer(track);
+      } catch (err) {
+        console.warn(`dispose layer ${key} failed`, err);
+      }
+      const next = { ...this.layers };
+      delete next[key];
+      this.layers = next;
+      return true;
+    },
+
+    scheduleLayerDisposal(key: string, delayMs: number, sync = true) {
+      clearLayerDisposeTimer(key);
+      if (typeof window === 'undefined') return;
+      const generation = this.playbackContextGeneration;
+      const timer = window.setTimeout(() => {
+        layerDisposeTimers.delete(key);
+        if (generation !== this.playbackContextGeneration) return;
+        const track = this.layers[key];
+        // 回收期间被重新触发的层保持不动。
+        if (!track || track.playRequested) return;
+        const shouldSync = sync && !track.localOnly;
+        this.disposeLayer(key);
+        if (shouldSync && this.canManage) this.queuePlaybackSync({ syncReason: 'layer-release' });
+      }, Math.max(0, delayMs));
+      layerDisposeTimers.set(key, timer);
+    },
+
+    // 超出上限时优先回收已停止/已结束的层，其次是最早创建的单次层。
+    enforceLayerLimit(incomingKey: string, localOnly: boolean) {
+      const others = Object.values(this.layers).filter((track) => track.key !== incomingKey);
+      let overflow = others.length + 1 - MAX_AUDIO_LAYERS;
+      if (overflow <= 0) return true;
+      const candidates = localOnly ? others.filter((track) => track.localOnly) : others;
+      if (candidates.length < overflow) return false;
+      const idle = candidates.filter((track) => !track.playRequested);
+      const oneShots = candidates.filter((track) => track.playRequested && !track.loopEnabled);
+      const loops = candidates.filter((track) => track.playRequested && track.loopEnabled);
+      for (const track of [...idle, ...oneShots, ...loops]) {
+        if (overflow <= 0) break;
+        if (this.disposeLayer(track.key)) {
+          overflow -= 1;
+        }
+      }
+      return overflow === 0;
+    },
+
+    /**
+     * 在叠加层播放一段音频。同一 key 会被替换（新声部从头开始）。
+     * localOnly 层只在本机试听；其余层需要工作台管理权限并会立即广播到频道。
+     */
+    async playLayer(key: string, input: AudioLayerPlayInput): Promise<TrackRuntime | null> {
+      if (!isAudioLayerKey(key)) return null;
+      const assetId = String(input.assetId || '').trim();
+      if (!assetId || !this.hasPlaybackAuthority) return null;
+      const localOnly = !!input.localOnly;
+      if (!localOnly && (!this.canManage || !this.currentChannelId)) return null;
+      const previous = this.layers[key];
+      if (previous && previous.localOnly !== localOnly) return null;
+      if (!this.enforceLayerLimit(key, localOnly)) return null;
+      if (previous) this.disposeLayer(key);
+      const loop = !!input.loop;
+      const created = createEmptyTrack(input.category ?? (loop ? 'ambience' : 'sfx'), key);
+      created.localOnly = localOnly;
+      created.layerOriginator = true;
+      created.label = String(input.label || '').slice(0, 80);
+      created.volume = clamp01(input.volume, 0.8);
+      created.fadeIn = clampFadeMs(input.fadeIn, 0);
+      created.fadeOut = clampFadeMs(input.fadeOut, 300);
+      created.loopEnabled = loop;
+      created.playbackRate = Number.isFinite(input.playbackRate) && (input.playbackRate as number) > 0
+        ? Math.max(0.25, Math.min(4, input.playbackRate as number))
+        : 1;
+      created.asset = input.asset && input.asset.id === assetId ? input.asset : null;
+      created.assetId = assetId;
+      created.status = 'loading';
+      this.layers = { ...this.layers, [key]: created };
+      if (!localOnly) pendingLayerKeys.add(key);
+      const loading = this.loadTrackAsset(key, assetId, { force: true, autoPlay: true, initialSeek: 0 });
+      // loadTrackAsset 在第一次 await 前已登记播放意图，先广播再等待本机加载，降低远端延迟。
+      if (!localOnly) void this.commitPlaybackSync({ syncReason: 'layer-play' });
+      await loading;
+      return this.layers[key] || null;
+    },
+
+    handleLayerLoadFailure(track: TrackRuntime, wasRequested: boolean) {
+      if (!isAudioLayerKey(track.key)) return;
+      // 听众端的加载错误不能让其他客户端停播。
+      if (wasRequested && track.layerOriginator && !track.localOnly) {
+        pendingLayerKeys.delete(track.key);
+        void this.commitPlaybackSync({ syncReason: 'layer-error' });
+      }
+      this.scheduleLayerDisposal(track.key, 3000, false);
+    },
+
+    stopLayer(key: string, options?: { immediate?: boolean; fadeOut?: number; sync?: boolean; syncRelease?: boolean }) {
+      const track = this.layers[key];
+      if (!track) return false;
+      if (!track.localOnly && !this.canManage) return false;
+      if (typeof options?.fadeOut === 'number') track.fadeOut = clampFadeMs(options.fadeOut, track.fadeOut);
+      pendingLayerKeys.delete(key);
+      if (track.playRequested || track.status === 'loading') {
+        this.pauseTrack(key as AudioLayerKey, { force: true, immediate: !!options?.immediate });
+        this.scheduleLayerDisposal(key, (options?.immediate ? 0 : track.fadeOut) + LAYER_STOP_GRACE_MS, options?.syncRelease);
+      } else {
+        this.disposeLayer(key);
+      }
+      if (!track.localOnly && options?.sync !== false) void this.commitPlaybackSync({ syncReason: 'layer-stop' });
+      return true;
+    },
+
+    stopLayers(predicate?: (track: TrackRuntime) => boolean, options?: { immediate?: boolean; fadeOut?: number }) {
+      let changedBroadcast = false;
+      Object.values(this.layers)
+        .filter((track) => !predicate || predicate(track))
+        .forEach((track) => {
+          if (this.stopLayer(track.key, { ...options, sync: false }) && !track.localOnly) changedBroadcast = true;
+        });
+      if (changedBroadcast) void this.commitPlaybackSync({ syncReason: 'layer-stop' });
+      return changedBroadcast;
+    },
+
+    setLayerVolume(key: string, volume: number) {
+      const track = this.layers[key];
+      if (!track || (!track.localOnly && !this.canManage)) return;
+      track.volume = clamp01(volume, track.volume);
+      this.applyEffectiveVolume(key as AudioLayerKey);
+      if (!track.localOnly) this.queuePlaybackSync({ syncReason: 'layer-volume' });
+    },
+
+    /** 快捷停止：暂停工作台基础轨并停止全部叠加层，只提交一次同步。 */
+    stopAllPlayback(options?: { immediate?: boolean }) {
+      if (!this.canManage) {
+        this.stopLayers((track) => track.localOnly, options);
+        return;
+      }
+      DEFAULT_TRACK_TYPES.forEach((type) => this.pauseTrack(type, { force: true, immediate: options?.immediate }));
+      this.isPlaying = false;
+      if (this.pendingSyncHandle !== null) {
+        window.clearTimeout(this.pendingSyncHandle);
+        this.pendingSyncHandle = null;
+      }
+      Object.values(this.layers).forEach((track) => this.stopLayer(track.key, { immediate: options?.immediate, sync: false, syncRelease: false }));
+      void this.commitPlaybackSync({ persist: true, syncReason: 'stop-all' });
     },
 
     async setActiveChannel(channelId: string | null) {
@@ -1491,7 +1749,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
           // 对于无历史状态的新频道/新世界，使用默认世界模式。
           this.worldPlaybackEnabled = DEFAULT_WORLD_PLAYBACK_ENABLED;
         }
-        // 清空所有轨道
+        // 清空所有轨道（本机试听层与尚未确认的本机叠加层除外）
         stopProgressWatcher();
         DEFAULT_TRACK_TYPES.forEach((type) => {
           const track = this.tracks[type];
@@ -1504,25 +1762,55 @@ export const useAudioStudioStore = defineStore('audioStudio', {
           }
           this.tracks[type] = createEmptyTrack(type);
         });
+        Object.values(this.layers).forEach((track) => {
+          if (!track.localOnly && !pendingLayerKeys.has(track.key)) this.disposeLayer(track.key);
+        });
         this.isPlaying = false;
         this.isApplyingRemoteState = false;
         return;
       }
 
+      let preservedPendingLayer = false;
       try {
         this.loopEnabled = payload.loopEnabled ?? this.loopEnabled;
         this.playbackRate = payload.playbackRate || 1;
         this.currentSceneId = payload.sceneId || null;
         const trackStates = payload.tracks || [];
 
+        // 叠加层槽位：远端快照中的层 + 本机已有的同步层（试听层不受远端状态影响）。
+        const layerKeys = new Set<AudioLayerKey>();
+        trackStates.forEach((item) => {
+          // 远端快照不可信：层数受同一上限约束。
+          if (layerKeys.size >= MAX_AUDIO_LAYERS) return;
+          if (isAudioLayerKey(item?.type) && !this.layers[item.type]?.localOnly) layerKeys.add(item.type);
+        });
+        Object.values(this.layers).forEach((track) => {
+          if (!track.localOnly && isAudioLayerKey(track.key)) layerKeys.add(track.key);
+        });
+
         // 逐轨道增量更新
         await Promise.all(
-          DEFAULT_TRACK_TYPES.map(async (type) => {
-            const incoming = trackStates.find((t) => t.type === type);
-            const current = this.tracks[type];
+          [...DEFAULT_TRACK_TYPES, ...layerKeys].map(async (key: AudioTrackKey) => {
+            const isLayer = isAudioLayerKey(key);
+            const type: AudioTrackType = isLayer ? 'sfx' : key as AudioTrackType;
+            const incoming = trackStates.find((t) => t.type === key);
+            const current = this.resolveTrack(key);
+            const assignRuntime = (track: TrackRuntime) => {
+              if (isLayer) this.layers = { ...this.layers, [key]: track };
+              else this.tracks[type] = track;
+            };
 
             // 无远程状态 -> 清空轨道
             if (!incoming || !incoming.assetId) {
+              if (isLayer) {
+                // 本机刚触发、尚未被服务端确认的层不能被更早的快照移除。
+                if (pendingLayerKeys.has(key)) {
+                  preservedPendingLayer = true;
+                  return;
+                }
+                this.disposeLayer(key);
+                return;
+              }
               if (current?.howl) {
                 releaseTrackPlayer(current);
               }
@@ -1552,7 +1840,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
               current.playlistIndex = incoming.playlistIndex ?? 0;
 
               // 应用音量、倍速、循环（使用轨道级设置）
-              this.applyEffectiveVolume(type);
+              this.applyEffectiveVolume(key);
               current.howl.rate(current.playbackRate);
               current.howl.loop(shouldLoopTrack(current));
 
@@ -1571,7 +1859,8 @@ export const useAudioStudioStore = defineStore('audioStudio', {
                 this.startTrackPlayback(current);
               } else if (!shouldPlay) {
                 current.pausedPosition = targetPosition;
-                this.pauseTrack(type, { force: true, immediate: !!incoming.muted });
+                this.pauseTrack(key, { force: true, immediate: !!incoming.muted });
+                if (isLayer) this.scheduleLayerDisposal(key, current.fadeOut + LAYER_STOP_GRACE_MS, false);
               } else if (shouldPlay && isCurrentlyPlaying) {
                 // 已在播放，仅同步位置（如果差距较大）
                 if (current.howl.state() !== 'loaded') {
@@ -1584,16 +1873,25 @@ export const useAudioStudioStore = defineStore('audioStudio', {
               return;
             }
 
+            // 远端已停止且本机没有该层时无需加载：它只会在回收前短暂停留在快照中。
+            if (isLayer && !shouldPlay) {
+              this.disposeLayer(key);
+              return;
+            }
+            if (isLayer) clearLayerDisposeTimer(key);
+
             // 资源不同 -> 重建轨道
             if (current?.howl) {
               try {
                 releaseTrackPlayer(current);
               } catch (e) {
-                console.warn(`Failed to unload track ${type}`, e);
+                console.warn(`Failed to unload track ${key}`, e);
               }
             }
 
-            const track = createEmptyTrack(type);
+            const track = isLayer
+              ? createEmptyTrack(incoming.loopEnabled ? 'ambience' : 'sfx', key)
+              : createEmptyTrack(type);
             track.volume = typeof incoming.volume === 'number' ? incoming.volume : 0.8;
             track.muted = incoming.muted ?? false;
             track.solo = incoming.solo ?? false;
@@ -1608,8 +1906,8 @@ export const useAudioStudioStore = defineStore('audioStudio', {
             track.assetId = incoming.assetId;
             track.status = 'loading';
 
-            this.tracks[type] = track;
-            await this.loadTrackAsset(type, incoming.assetId, { force: true, initialSeek: targetPosition, autoPlay: shouldPlay });
+            assignRuntime(track);
+            await this.loadTrackAsset(key, incoming.assetId, { force: true, initialSeek: targetPosition, autoPlay: shouldPlay });
           }),
         );
 
@@ -1626,6 +1924,10 @@ export const useAudioStudioStore = defineStore('audioStudio', {
           this.isApplyingRemoteState = false;
           this.markAppliedState(scopeKey, incomingRevision, incomingCapturedAt);
           this.syncNaturalEnds();
+          const deferred = this.deferredLayerSync;
+          this.deferredLayerSync = null;
+          if (deferred) void this.commitPlaybackSync(deferred);
+          else if (preservedPendingLayer && this.canManage) this.queuePlaybackSync({ syncReason: 'layer-resync' });
         }
       }
 
@@ -1654,14 +1956,17 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       if (!this.pendingRemotePlay) {
         return;
       }
-      DEFAULT_TRACK_TYPES.forEach((type) => {
-        const track = this.tracks[type];
+      this.allTrackRuntimes().forEach((track) => {
         if (track?.playRequested && track.autoplayBlocked && track.howl && track.endedRevision === null) this.startTrackPlayback(track);
       });
-      this.pendingRemotePlay = DEFAULT_TRACK_TYPES.some((type) => this.tracks[type].autoplayBlocked);
+      this.pendingRemotePlay = this.allTrackRuntimes().some((track) => track.autoplayBlocked);
     },
 
     queuePlaybackSync(options?: { persist?: boolean; syncReason?: string }) {
+      if (this.isApplyingRemoteState && options?.syncReason?.startsWith('layer-')) {
+        void this.commitPlaybackSync(options);
+        return;
+      }
       if (!this.hasPlaybackAuthority || !this.canManage || this.isApplyingRemoteState || !this.currentChannelId) {
         return;
       }
@@ -1679,7 +1984,11 @@ export const useAudioStudioStore = defineStore('audioStudio', {
     },
 
     async commitPlaybackSync(options?: { persist?: boolean; syncReason?: string }) {
-      if (!this.hasPlaybackAuthority || !this.canManage || this.isApplyingRemoteState || !this.currentChannelId) {
+      if (!this.hasPlaybackAuthority || !this.canManage || !this.currentChannelId) return;
+      if (this.isApplyingRemoteState) {
+        if (options?.syncReason === 'stop-all' || options?.syncReason?.startsWith('layer-')) {
+          this.deferredLayerSync = { ...options, persist: options.persist || this.deferredLayerSync?.persist };
+        }
         return;
       }
       const payload = this.serializePlaybackState(options);
@@ -1720,13 +2029,15 @@ export const useAudioStudioStore = defineStore('audioStudio', {
     },
 
     buildTrackStatePayload(capturedAtMs = Date.now()): AudioTrackStatePayload[] {
-      return DEFAULT_TRACK_TYPES.map((type) => {
-        const track = this.tracks[type] || createEmptyTrack(type);
+      const base = DEFAULT_TRACK_TYPES.map((type) => this.tracks[type] || createEmptyTrack(type));
+      // 叠加层以槽位 key 作为 type；本机试听层和空层不进入快照。
+      const layers = Object.values(this.layers).filter((track) => !track.localOnly && !!track.assetId);
+      return [...base, ...layers].map((track) => {
         // 同步播放意图，不能把本机的自动播放限制广播成暂停。
         const trackIsPlaying = Boolean(track.assetId && !track.muted && track.playRequested);
         const trackPosition = trackPlaybackPosition(track, capturedAtMs);
         return {
-          type,
+          type: track.key,
           assetId: track.assetId,
           volume: track.volume,
           muted: track.muted,
@@ -2598,8 +2909,8 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       await this.loadTrackAsset(type, asset.id, options);
     },
 
-    async loadTrackAsset(type: AudioTrackType, assetId: string, options?: TrackMutationOptions) {
-      const track = this.tracks[type];
+    async loadTrackAsset(type: AudioTrackKey, assetId: string, options?: TrackMutationOptions) {
+      const track = this.resolveTrack(type);
       if (!track) return;
       if (!options?.force && !this.canManage) {
         // 非管理端仅在远端同步时传 force
@@ -2608,7 +2919,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       const autoPlay = options?.autoPlay ?? shouldAutoplayLoadedTrack(this.isPlaying, !!track.muted);
       releaseTrackPlayer(track);
       const requestId = track.loadRequestId;
-      const isCurrent = () => this.tracks[type] === track && track.loadRequestId === requestId && track.assetId === assetId;
+      const isCurrent = () => this.resolveTrack(type) === track && track.loadRequestId === requestId && track.assetId === assetId;
       track.assetId = assetId;
       syncTrackPlaylistIndex(track, assetId);
       track.playRequested = autoPlay;
@@ -2630,10 +2941,12 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       } catch (err) {
         if (!isCurrent()) return;
         console.error('loadTrackAsset error', err);
-        const failedAutoAdvance = !!options?.autoAdvance && track.playRequested;
+        const wasRequested = track.playRequested;
+        const failedAutoAdvance = !!options?.autoAdvance && wasRequested;
         releaseTrackPlayer(track);
         track.status = 'error';
         track.error = '资源加载失败';
+        this.handleLayerLoadFailure(track, wasRequested);
         this.refreshPlaybackFlags();
         if (failedAutoAdvance) this.markTrackEnded(track);
       }
@@ -2714,7 +3027,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       applyMasterVolume(this.masterVolume);
       const src = await this.fetchPlayableStreamUrl(asset.id);
       const format = getHowlerAudioFormat(asset);
-      const ownsRequest = () => this.tracks[track.type] === track
+      const ownsRequest = () => this.resolveTrack(track.key) === track
         && track.loadRequestId === options.requestId && track.assetId === asset.id;
       if (!ownsRequest()) return null;
       let discarded = false;
@@ -2750,11 +3063,11 @@ export const useAudioStudioStore = defineStore('audioStudio', {
           trackPlaybackClocks.delete(howl);
           if (starting) fadeTrackGain(track, 1, track.fadeIn);
           track.status = 'playing';
-          this.isPlaying = true;
+          if (!isAudioLayerKey(track.key)) this.isPlaying = true;
           if (!this.isApplyingRemoteState) {
             startProgressWatcher(this);
           }
-          this.pendingRemotePlay = DEFAULT_TRACK_TYPES.some((type) => this.tracks[type].autoplayBlocked);
+          this.pendingRemotePlay = this.allTrackRuntimes().some((item) => item.autoplayBlocked);
         },
         onpause: (id) => {
           if (!isCurrent(id)) return;
@@ -2798,6 +3111,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
             stopProgressWatcher();
           }
           this.markTrackEnded(track);
+          if (isAudioLayerKey(track.key)) this.scheduleLayerDisposal(track.key, LAYER_END_GRACE_MS);
         },
         onload: () => {
           if (!isCurrent()) return;
@@ -2813,10 +3127,12 @@ export const useAudioStudioStore = defineStore('audioStudio', {
         },
         onloaderror: (_, err) => {
           if (!isCurrent()) return;
-          const failedAutoAdvance = options.autoAdvance && track.playRequested;
+          const wasRequested = track.playRequested;
+          const failedAutoAdvance = options.autoAdvance && wasRequested;
           releaseTrackPlayer(track);
           track.status = 'error';
           track.error = String(err);
+          this.handleLayerLoadFailure(track, wasRequested);
           warnAudioSync('[AudioPlayback] stream load failed', {
             runtime: this.runtimeKind,
             thirdPartyFrameLikely: this.thirdPartyFrameLikely,
@@ -2862,7 +3178,8 @@ export const useAudioStudioStore = defineStore('audioStudio', {
     // 唯一的播放启动入口。先记录意图和 pending，再调用 Howler，避免加载及解锁期间重复排队。
     startTrackPlayback(track: TrackRuntime) {
       const howl = track.howl;
-      if (this.tracks[track.type] !== track || !howl || !track.assetId || !this.hasPlaybackAuthority) return;
+      if (this.resolveTrack(track.key) !== track || !howl || !track.assetId || !this.hasPlaybackAuthority) return;
+      const isLayer = isAudioLayerKey(track.key);
       const wasRequested = track.playRequested;
       track.playRequested = true;
       track.endedRevision = null;
@@ -2874,7 +3191,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
         if (!wasRequested) fadeTrackGain(track, 1, track.fadeIn);
         track.status = 'playing';
         track.autoplayBlocked = false;
-        this.isPlaying = true;
+        if (!isLayer) this.isPlaying = true;
         return;
       }
       if (track.playPending || howl.state() !== 'loaded') return;
@@ -2889,7 +3206,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       track.playPending = true;
       track.autoplayBlocked = false;
       track.status = 'playing';
-      this.isPlaying = true;
+      if (!isLayer) this.isPlaying = true;
       if (Howler.ctx?.state === 'suspended') Howler.ctx.resume().catch(() => {});
       try {
         const id = howl.play(track.soundId ?? undefined);
@@ -2924,7 +3241,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
 
     syncNaturalEnds() {
       if (this.isApplyingRemoteState || !this.canManage || !this.hasPlaybackAuthority || !this.currentChannelId) return;
-      const ended = DEFAULT_TRACK_TYPES.map((type) => this.tracks[type]).filter((track) => track.endSyncPending);
+      const ended = this.allTrackRuntimes().filter((track) => track.endSyncPending && !track.localOnly);
       if (!ended.length) return;
       ended.forEach((track) => { track.endSyncPending = false; });
       void this.commitPlaybackSync({ persist: true, syncReason: 'track-ended' });
@@ -3013,8 +3330,8 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       }
     },
 
-    seekTrack(type: AudioTrackType, position: number) {
-      const track = this.tracks[type];
+    seekTrack(type: AudioTrackKey, position: number) {
+      const track = this.resolveTrack(type);
       if (!track) return;
       const target = Math.max(0, position);
       if (track.howl) {
@@ -3031,12 +3348,12 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       }
     },
 
-    playTrack(type: AudioTrackType) {
-      const track = this.tracks[type];
+    playTrack(type: AudioTrackKey) {
+      const track = this.resolveTrack(type);
       if (!track?.assetId) return;
       if (!track.howl && track.status === 'loading') {
         track.playRequested = true;
-        this.isPlaying = true;
+        if (!isAudioLayerKey(type)) this.isPlaying = true;
       } else {
         this.startTrackPlayback(track);
       }
@@ -3047,8 +3364,8 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       }
     },
 
-    pauseTrack(type: AudioTrackType, options?: { force?: boolean; immediate?: boolean }) {
-      const track = this.tracks[type];
+    pauseTrack(type: AudioTrackKey, options?: { force?: boolean; immediate?: boolean }) {
+      const track = this.resolveTrack(type);
       if (!track) return;
       const pausePosition = trackPlaybackPosition(track);
       track.playRequested = false;
@@ -3059,7 +3376,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       }
       if (howl) trackPlaybackClocks.delete(howl);
       const finishPause = () => {
-        if (this.tracks[type] !== track || track.howl !== howl || track.playRequested || !howl) return;
+        if (this.resolveTrack(type) !== track || track.howl !== howl || track.playRequested || !howl) return;
         howl.pause(track.soundId ?? undefined);
         if (howl.state() === 'loaded' && track.pausedPosition != null) howl.seek(track.pausedPosition);
       };
@@ -3161,8 +3478,8 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       }
     },
 
-    setTrackVolume(type: AudioTrackType, value: number) {
-      const track = this.tracks[type];
+    setTrackVolume(type: AudioTrackKey, value: number) {
+      const track = this.resolveTrack(type);
       if (!track) return;
       track.volume = value;
       this.applyEffectiveVolume(type);
@@ -3171,8 +3488,8 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       }
     },
 
-    toggleTrackMute(type: AudioTrackType) {
-      const track = this.tracks[type];
+    toggleTrackMute(type: AudioTrackKey) {
+      const track = this.resolveTrack(type);
       if (!track) return;
       track.muted = !track.muted;
       track.solo = false;
@@ -3198,8 +3515,8 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       }
     },
 
-    applyEffectiveVolume(type: AudioTrackType) {
-      const track = this.tracks[type];
+    applyEffectiveVolume(type: AudioTrackKey) {
+      const track = this.resolveTrack(type);
       if (!track?.howl) return;
       applyTrackGain(track);
     },
@@ -3582,7 +3899,7 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       files: FileList | File[],
       options?: { scope?: AudioAssetScope; worldId?: string; folderId?: string | null }
     ) {
-      if (!this.canManage && !this.canManageCurrentWorld) return;
+      if (!this.canManage && !this.canManageCurrentWorld) return [] as UploadTaskState[];
       const uploadScope = options?.scope ?? (this.isSystemAdmin ? 'common' : 'world');
       const uploadWorldId = options?.worldId ?? (uploadScope === 'world' ? this.currentWorldId : null);
       const uploadFolderId = normalizeFolderId(options?.folderId) ?? null;
@@ -3632,6 +3949,8 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       if (results[1]?.status === 'rejected') {
         console.warn('refresh selectable assets after upload failed', results[1].reason);
       }
+      // 返回本次任务（含服务端分配的 assetId），供音效板等调用方直接引用新素材。
+      return tasks;
     },
 
     async uploadSingleFile(

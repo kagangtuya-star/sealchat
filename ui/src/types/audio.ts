@@ -1,4 +1,10 @@
 export type AudioTrackType = 'music' | 'ambience' | 'sfx';
+/**
+ * 播放状态中的叠加层槽位。基础三轨之外的同步音轨以 `layer:` 前缀作为 `type`，
+ * 由音效板等快捷演出入口创建；旧客户端只识别基础三轨，会忽略这些条目。
+ */
+export type AudioLayerKey = `layer:${string}`;
+export type AudioTrackKey = AudioTrackType | AudioLayerKey;
 export type AudioAssetScope = 'common' | 'world';
 export type AudioLibraryMode = 'database' | 's3';
 
@@ -334,7 +340,7 @@ export interface AudioImportJobStatus {
 }
 
 export interface AudioTrackStatePayload {
-  type: AudioTrackType;
+  type: AudioTrackKey;
   assetId: string | null;
   volume: number;
   muted: boolean;

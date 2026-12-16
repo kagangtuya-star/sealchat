@@ -18,6 +18,7 @@ import UserPresencePopover from '../chat/components/UserPresencePopover.vue';
 import { useChannelSearchStore } from '@/stores/channelSearch';
 import { useChannelImagesStore } from '@/stores/channelImages';
 import AudioDrawer from '@/components/audio/AudioDrawer.vue';
+import SoundboardWindow from '@/features/soundboard/SoundboardWindow.vue';
 import { useAudioStudioStore } from '@/stores/audioStudio';
 import { useIFormStore } from '@/stores/iform';
 import { sortObserverRoleOptions } from '@/utils/observerRoleOptions';
@@ -1580,6 +1581,7 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
     @open-update-settings="openAdminUpdateSettings"
   />
   <AudioDrawer />
+  <SoundboardWindow />
 </template>
 
 <style scoped lang="scss">

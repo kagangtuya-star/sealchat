@@ -1,0 +1,255 @@
+/*
+ * 音效板共享控件样式（非 scoped，限定在 [data-sc-ui="soundboard"] 内）。
+ * 颜色全部来自主题变量：--sc-* 为平台主题变量，--sb-* 由窗口根据 Naive 主题注入，
+ * 界面自定义包可通过 --sc-soundboard-* 覆盖（见 UI 自定义包开发指南）。
+ */
+
+[data-sc-ui="soundboard"] .sb-flex {
+  flex: 1;
+  min-width: 0;
+}
+
+[data-sc-ui="soundboard"] .sb-mono {
+  font-family: var(--sc-code-font, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  color: var(--sc-text-secondary);
+}
+
+[data-sc-ui="soundboard"] .sb-hint {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--sc-text-secondary);
+}
+
+[data-sc-ui="soundboard"] .sb-hint.is-warn {
+  color: var(--sb-cue);
+}
+
+[data-sc-ui="soundboard"] .sb-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 72px;
+  padding: 12px;
+  font-size: 12px;
+  text-align: center;
+  color: var(--sc-text-secondary);
+}
+
+[data-sc-ui="soundboard"] .sb-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+[data-sc-ui="soundboard"] .sb-label {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--sc-text-secondary);
+}
+
+[data-sc-ui="soundboard"] .sb-label b {
+  font-weight: 600;
+  color: var(--sc-text-primary);
+}
+
+/* 小节标题栏：检查器 / 音源浏览器共用。 */
+[data-sc-ui="soundboard"] .sb-insp-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 34px;
+  padding: 0 6px 0 10px;
+  border-bottom: 1px solid var(--sc-border-mute);
+  flex: none;
+}
+
+[data-sc-ui="soundboard"] .sb-head-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--sc-text-primary);
+}
+
+/* 方形图标按钮。 */
+[data-sc-ui="soundboard"] .sb-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--sb-radius);
+  background: transparent;
+  color: var(--sc-text-secondary);
+  cursor: pointer;
+}
+
+[data-sc-ui="soundboard"] .sb-icon:hover:not(:disabled) {
+  border-color: var(--sc-border-mute);
+  background: var(--sc-bg-hover, transparent);
+  color: var(--sc-text-primary);
+}
+
+[data-sc-ui="soundboard"] .sb-icon.is-on {
+  border-color: var(--sb-accent);
+  color: var(--sb-accent);
+}
+
+[data-sc-ui="soundboard"] .sb-icon.is-danger:hover:not(:disabled) {
+  border-color: var(--sb-danger);
+  color: var(--sb-danger);
+}
+
+[data-sc-ui="soundboard"] .sb-icon:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* 文字按钮。 */
+[data-sc-ui="soundboard"] .sb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--sc-border-mute);
+  border-radius: var(--sb-radius);
+  background: var(--sc-bg-elevated);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sc-text-primary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+[data-sc-ui="soundboard"] .sb-btn:hover:not(:disabled) {
+  border-color: var(--sc-border-strong, var(--sc-text-secondary));
+  background: var(--sc-bg-hover, var(--sc-bg-elevated));
+}
+
+[data-sc-ui="soundboard"] .sb-btn.is-primary {
+  border-color: var(--sb-accent);
+  background: var(--sb-accent);
+  color: var(--sb-accent-text);
+}
+
+[data-sc-ui="soundboard"] .sb-btn.is-primary:hover:not(:disabled) {
+  border-color: var(--sb-accent);
+  background: color-mix(in srgb, var(--sb-accent) 86%, var(--sc-text-primary));
+}
+
+[data-sc-ui="soundboard"] .sb-btn.is-danger {
+  color: var(--sb-danger);
+}
+
+[data-sc-ui="soundboard"] .sb-btn.is-danger:hover:not(:disabled) {
+  border-color: var(--sb-danger);
+}
+
+[data-sc-ui="soundboard"] .sb-btn.is-on {
+  border-color: var(--sb-accent);
+  color: var(--sb-accent);
+}
+
+[data-sc-ui="soundboard"] .sb-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* 分段选择器：相邻方块共享边框。 */
+[data-sc-ui="soundboard"] .sb-seg {
+  display: flex;
+  min-width: 0;
+}
+
+[data-sc-ui="soundboard"] .sb-seg--wrap {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+[data-sc-ui="soundboard"] .sb-seg--grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+[data-sc-ui="soundboard"] .sb-seg__item {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--sc-border-mute);
+  background: var(--sc-bg-elevated);
+  font: inherit;
+  font-size: 12px;
+  color: var(--sc-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+[data-sc-ui="soundboard"] .sb-seg:not(.sb-seg--grid):not(.sb-seg--wrap) .sb-seg__item + .sb-seg__item {
+  margin-left: -1px;
+}
+
+[data-sc-ui="soundboard"] .sb-seg:not(.sb-seg--grid):not(.sb-seg--wrap) .sb-seg__item:first-child {
+  border-radius: var(--sb-radius) 0 0 var(--sb-radius);
+}
+
+[data-sc-ui="soundboard"] .sb-seg:not(.sb-seg--grid):not(.sb-seg--wrap) .sb-seg__item:last-child {
+  border-radius: 0 var(--sb-radius) var(--sb-radius) 0;
+}
+
+[data-sc-ui="soundboard"] .sb-seg--grid .sb-seg__item,
+[data-sc-ui="soundboard"] .sb-seg--wrap .sb-seg__item {
+  flex: none;
+  border-radius: var(--sb-radius);
+}
+
+[data-sc-ui="soundboard"] .sb-seg__item:hover {
+  color: var(--sc-text-primary);
+}
+
+[data-sc-ui="soundboard"] .sb-seg__item.is-on {
+  position: relative;
+  z-index: 1;
+  border-color: var(--sb-accent);
+  background: color-mix(in srgb, var(--sb-accent) 14%, var(--sc-bg-elevated));
+  color: var(--sc-text-primary);
+  font-weight: 600;
+}
+
+[data-sc-ui="soundboard"] .sb-icon:focus-visible,
+[data-sc-ui="soundboard"] .sb-btn:focus-visible,
+[data-sc-ui="soundboard"] .sb-seg__item:focus-visible {
+  outline: 2px solid var(--sb-accent);
+  outline-offset: 1px;
+}
+
+/* Naive 输入控件在音效板内收紧圆角，保持工业感。 */
+[data-sc-ui="soundboard"] .n-input,
+[data-sc-ui="soundboard"] .n-base-selection,
+[data-sc-ui="soundboard"] .n-input-number .n-input {
+  --n-border-radius: var(--sb-radius) !important;
+}
+
+[data-sc-ui="soundboard"] .n-slider {
+  --n-rail-height: 3px;
+  --n-handle-size: 12px;
+}
