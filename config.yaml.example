@@ -54,6 +54,15 @@
   webUrl: /
   websocket:
     outboundQueueSize: 256
+  qos:
+    enabled: false
+    bandwidthMbps: 10 # 实际可用出口带宽，单位 Mbps
+    httpRatio: 0.8
+    assetRatio: 0.6 # 占总出口的比例，包含在 HTTP 预算内
+    frameworkConcurrency: 16
+    apiConcurrency: 32
+    assetConcurrency: 12
+    assetConcurrencyPerUser: 3 # 未鉴权时按客户端 IP
   pageTitle: "海豹尬聊 SealChat"
   faviconAttachmentId: "" # 可选：平台管理-基本设置上传网页图标后会写入此处
   captcha:

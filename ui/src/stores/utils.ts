@@ -476,7 +476,7 @@ export const useUtilsStore = defineStore({
       });
     },
 
-    // 保存与重新探测会同步运行浏览器冒烟测试，超时放宽到 3 分钟。
+    // 保存与重新探测会同步运行浏览器测试，超时放宽到 3 分钟。
     async adminExportPDFUpdate(config: Record<string, unknown>) {
       const user = useUserStore();
       return api.put('api/v1/admin/export-pdf', { config }, {

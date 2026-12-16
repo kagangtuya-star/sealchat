@@ -20,6 +20,7 @@ const model = ref<ServerConfig>({
   pageTitle: '海豹尬聊 SealChat',
   pageDescription: '',
   faviconAttachmentId: '',
+  qos: { enabled: false, bandwidthMbps: 10 },
   chatHistoryPersistentDays: 0,
   messageSortBasis: 'typing_start',
   imageSizeLimit: 2 * 1024,
@@ -207,6 +208,7 @@ const ensurePerformanceProfilerDefaults = () => {
 onMounted(async () => {
   const resp = await utils.configGet();
   model.value = cloneDeep(resp.data);
+  model.value.qos ??= { enabled: false, bandwidthMbps: 10 };
   ensureAudioConfigDefaults();
   ensurePerformanceProfilerDefaults();
   if (model.value.messageSortBasis !== 'send_time' && model.value.messageSortBasis !== 'typing_start') {
@@ -230,6 +232,7 @@ const applyBasicSettingsToPayload = (payload: ServerConfig) => {
   payload.pageTitle = model.value.pageTitle;
   payload.pageDescription = normalizePageDescription(model.value.pageDescription);
   payload.faviconAttachmentId = (model.value.faviconAttachmentId || '').trim();
+  payload.qos = cloneDeep(model.value.qos);
   payload.chatHistoryPersistentDays = model.value.chatHistoryPersistentDays;
   payload.imageSizeLimit = model.value.imageSizeLimit;
   payload.imageCompress = model.value.imageCompress;
@@ -266,6 +269,10 @@ const applyBasicSettingsToPayload = (payload: ServerConfig) => {
 }
 
 const save = async () => {
+  if (!model.value.qos?.bandwidthMbps) {
+    message.error('请填写服务器出口带宽');
+    return;
+  }
   try {
     const resp = await utils.configGet();
     const payload = cloneDeep(resp.data as ServerConfig);
@@ -477,6 +484,15 @@ const sendSmtpTestEmail = async () => {
           <n-button :loading="faviconUploading" @click="triggerFaviconUpload">上传图标</n-button>
           <n-button quaternary :disabled="!faviconAttachmentId" @click="clearFavicon">恢复默认</n-button>
           <span class="text-xs text-gray-500">{{ faviconAttachmentId ? `附件ID: ${faviconAttachmentId}` : '当前使用默认图标' }}</span>
+        </div>
+      </n-form-item>
+      <n-form-item v-if="model.qos" label="聊天优先限流" feedback="填写服务器出口带宽，系统将在高负载时优先处理聊天流量。">
+        <div class="flex items-center gap-3 flex-wrap">
+          <n-switch v-model:value="model.qos.enabled" aria-label="聊天优先限流" />
+          <n-input-number v-model:value="model.qos.bandwidthMbps" :disabled="!model.qos.enabled"
+            :min="1" :max="100000" :precision="0" :clearable="false" placeholder="出口带宽" aria-label="出口带宽">
+            <template #suffix>Mbps</template>
+          </n-input-number>
         </div>
       </n-form-item>
       <n-form-item label="可翻阅聊天记录">

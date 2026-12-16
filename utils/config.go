@@ -531,6 +531,7 @@ type AppConfig struct {
 	PageTitle                 string                    `json:"pageTitle" yaml:"pageTitle"`
 	PageDescription           string                    `json:"pageDescription" yaml:"pageDescription"`
 	FaviconAttachmentID       string                    `json:"faviconAttachmentId" yaml:"faviconAttachmentId"`
+	QoS                       QoSConfig                 `json:"qos" yaml:"qos"`
 	ChatHistoryPersistentDays int64                     `json:"chatHistoryPersistentDays" yaml:"chatHistoryPersistentDays"`
 	MessageSortBasis          MessageSortBasis          `json:"messageSortBasis" yaml:"messageSortBasis"`
 	TypingOrderWindowMs       int64                     `json:"typingOrderWindowMs" yaml:"typingOrderWindowMs"`
@@ -644,6 +645,7 @@ func ReadConfig() *AppConfig {
 		RegisterOpen:              true,
 		WebUrl:                    "/",
 		PageTitle:                 defaultPageTitle,
+		QoS:                       DefaultQoSConfig(),
 		ChatHistoryPersistentDays: -1,
 		MessageSortBasis:          MessageSortBasisTypingStart,
 		TypingOrderWindowMs:       1000,
@@ -892,6 +894,10 @@ func ReadConfig() *AppConfig {
 		config.PageTitle = defaultPageTitle
 	}
 	config.PageDescription = NormalizePageDescription(config.PageDescription)
+	if err := config.QoS.Validate(); err != nil {
+		fmt.Printf("配置解析失败: %v\n", err)
+		os.Exit(-1)
+	}
 	config.MessageSortBasis = NormalizeMessageSortBasis(config.MessageSortBasis)
 	normalizedServeAt, serveAtChanged := NormalizeServeAt(config.ServeAt)
 	if serveAtChanged {
@@ -2062,6 +2068,12 @@ func WriteConfigChecked(config *AppConfig) error {
 		return fmt.Errorf("配置复制失败: %w", err)
 	}
 	if config != nil {
+		if config.QoS == (QoSConfig{}) {
+			config.QoS = DefaultQoSConfig()
+		}
+		if err := config.QoS.Validate(); err != nil {
+			return err
+		}
 		publicURL, err := NormalizeConnectPublicURL(config.ConnectPublicURL)
 		if err != nil {
 			return err
@@ -2115,6 +2127,8 @@ func WriteConfigChecked(config *AppConfig) error {
 		_ = candidateK.Set("pageTitle", config.PageTitle)
 		_ = candidateK.Set("pageDescription", config.PageDescription)
 		_ = candidateK.Set("faviconAttachmentId", config.FaviconAttachmentID)
+		_ = candidateK.Set("qos.enabled", config.QoS.Enabled)
+		_ = candidateK.Set("qos.bandwidthMbps", config.QoS.BandwidthMbps)
 		_ = candidateK.Set("chatHistoryPersistentDays", config.ChatHistoryPersistentDays)
 		_ = candidateK.Set("messageSortBasis", string(config.MessageSortBasis))
 		_ = candidateK.Set("imageSizeLimit", config.ImageSizeLimit)

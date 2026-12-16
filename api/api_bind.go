@@ -482,6 +482,8 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	app.Use(certificateHTTPRedirectMiddleware(config))
 	app.Use(recover.New())
 	app.Use(logger.New())
+	qos := newHTTPQoS(config.WebUrl, config.QoS)
+	app.Use(qos.middleware)
 	bindMCPRoutes(app, config.WebUrl)
 	app.Use(corsConfig)
 	app.Use(frontendCompressMiddleware(config.WebUrl))
@@ -553,7 +555,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1.Post("/webhook/channels/:channelId/messages", WebhookAuthMiddleware, WebhookMessages)
 	// 必须在 v1Auth.Use(SignCheckMiddleware) 之前注册。
 	// Fiber 同前缀 group middleware 会按注册顺序吞掉后续路由；若放在后面，playToken 请求会先被 SignCheckMiddleware 拦成 401。
-	v1.Get("/audio/stream/:id", OptionalSignCheckMiddleware, AudioAssetStream)
+	v1.Get("/audio/stream/:id", OptionalSignCheckMiddleware, qos.assetMiddleware, AudioAssetStream)
 	// 平台字体会被嵌入页直接拉取，必须在 v1Auth.Use(SignCheckMiddleware) 之前注册。
 	// 若放在后面，iframe / 外部嵌入场景会先被 SignCheckMiddleware 拦成 401。
 	v1.Get("/platform-fonts", PlatformFontListPublicHandler)
@@ -663,7 +665,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1Auth.Post("/channels/:channelId/channel-identity-avatar-reissue", ChannelIdentityAvatarReissue)
 	v1Auth.Post("/channels/:channelId/theater-appearance-assets", TheaterAppearanceAssetUpload)
 	v1Auth.Post("/channels/:channelId/theater-appearance-assets/import", TheaterAppearanceAssetImport)
-	v1Auth.Get("/channels/:channelId/theater-appearance-assets/:assetId", TheaterAppearanceAssetGet)
+	v1Auth.Get("/channels/:channelId/theater-appearance-assets/:assetId", qos.assetMiddleware, TheaterAppearanceAssetGet)
 	v1Auth.Delete("/channels/:channelId/theater-appearance-assets/:assetId", TheaterAppearanceAssetDelete)
 	v1Auth.Get("/channel-identity-variants", ChannelIdentityVariantList)
 	v1Auth.Get("/channel-identity-variants/:id", ChannelIdentityVariantGet)
@@ -766,8 +768,9 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	if uploadRoot == "" {
 		uploadRoot = "./data/upload"
 	}
+	v1Auth.Use("/attachments", qos.assetMiddleware)
 	v1Auth.Static("/attachments", uploadRoot)
-	v1Auth.Get("/gallery/thumbs/:filename", GalleryThumbServe)
+	v1Auth.Get("/gallery/thumbs/:filename", qos.assetMiddleware, GalleryThumbServe)
 
 	v1Auth.Get("/status", StatusAccessMiddleware, StatusLatest)
 	v1Auth.Get("/status/history", StatusAccessMiddleware, StatusHistory)
@@ -1136,6 +1139,9 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 		if err != nil {
 			return ctx.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": err.Error()})
 		}
+		if err := newConfig.QoS.Validate(); err != nil {
+			return ctx.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": err.Error()})
+		}
 		newConfig.ConnectPublicURL, err = utils.NormalizeConnectPublicURL(newConfig.ConnectPublicURL)
 		if err != nil {
 			return ctx.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": err.Error()})
@@ -1217,6 +1223,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 			})
 		}
 		appConfig = newConfig
+		qos.configure(newConfig.QoS)
 		if storageCandidate != nil {
 			service.ActivateStorageManager(storageCandidate)
 		}

@@ -27,6 +27,16 @@ SealChat 只对少数敏感值提供环境变量覆盖，不支持把任意 YAML
 
 正常启动且 `config.yaml` 存在时，业务数据库由文件中的 `dbUrl` 决定。配置文件缺失时，`SEALCHAT_DSN` 用于定位可能保存了配置历史的数据库，否则回退到 `./data/chat.db`。运维 CLI 的连接优先级是 `SEALCHAT_DSN`、`config.yaml` 的 `dbUrl`、默认 SQLite。
 
+## 聊天优先限流
+
+在「平台管理 → 基本管理 → 网页图标」下方启用聊天优先限流，填写该实例实际可用的出口带宽 `qos.bandwidthMbps`（整数 Mbps，1 到 100000）。默认关闭。管理页保存后立即应用于新请求，正在限速的下载也会在后续分块使用新带宽。已升级的 WebSocket 不参与 HTTP 限流。
+
+其余参数在 `config.yaml` 的 `qos` 段修改，重启生效。默认 `httpRatio: 0.8`、`assetRatio: 0.6`，两者均相对总出口，要求 `0.01 <= assetRatio < httpRatio < 1`。例如 10 Mbps 出口下，受控 HTTP 响应合计最多约 8 Mbps，其中素材最多约 6 Mbps。短时允许小幅突发。
+
+框架、普通请求、素材分别使用 `frameworkConcurrency`、`apiConcurrency`、`assetConcurrency`（默认 16、32、12）。素材另受 `assetConcurrencyPerUser`（默认 3）限制。并发值为 1 到 10000 的整数。每类最多排队其上限的四倍，框架和普通请求最多等 2 秒，素材最多等 6 秒，超时或队列已满时返回 HTTP 429。公开图片等未鉴权请求按客户端 IP 计数，反向代理部署请正确配置可信代理，避免所有访客共用一个名额池。
+
+预算按单个 SealChat 进程计算，不控制对象存储直链、代理缓存或其他进程的出口，也不限制上传。代理缓冲可能改变实际发往客户端的速率。仅文件中的参数不随数据库配置历史恢复，请单独备份配置文件。
+
 ## 数据库配置
 
 默认配置使用：

@@ -774,6 +774,7 @@ export interface ServerConfig {
   pageTitle?: string;
   pageDescription?: string;
   faviconAttachmentId?: string;
+  qos?: { enabled: boolean; bandwidthMbps: number };
   chatHistoryPersistentDays: number;
   messageSortBasis?: 'typing_start' | 'send_time';
   imageSizeLimit: number;

@@ -76,6 +76,8 @@ func sanitizeConfigForConfigGet(cfg *utils.AppConfig, isAdmin bool) utils.AppCon
 	ret := sanitizeConfigForClient(cfg)
 	if isAdmin {
 		ret.Certificate = sanitizeConfigForAdmin(cfg).Certificate
+	} else {
+		ret.QoS = utils.QoSConfig{}
 	}
 	return ret
 }
