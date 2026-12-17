@@ -2278,7 +2278,7 @@ const handleArchivePageSizeChange = (pageSize: number) => {
   color: var(--sc-text-secondary);
   font-size: 12px;
   line-height: 1.5;
-  white-space: normal;
+  white-space: pre-wrap;
   word-break: break-word;
 }
 
