@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "id": "sealchat-bubble",
-  "version": "2.2.1",
+  "version": "2.3.0",
   "name": "气泡",
   "license": "MIT",
-  "minRendererVersion": "1.3.0",
+  "minRendererVersion": "1.4.0",
   "tokens": {
     "ink": "#1f2329",
     "muted": "#7d838c",
@@ -17,7 +17,9 @@
     "avatarsize": 2.6,
     "gap": 0.8,
     "showAvatar": true,
-    "showTime": true
+    "showTime": true,
+    "channelMarker": "auto",
+    "channelTint": 12
   },
   "templates": {
     "msg": "<article class=\"bb bb-ic\"><div class=\"bb-av\" role=\"presentation\"><span class=\"bb-mono\" data-log-text=\"speaker.name\"></span><img class=\"bb-img\" data-log-bind-src=\"speaker.avatarUrl\" alt=\"\"></div><div class=\"bb-main\"><header class=\"bb-head\"><span class=\"bb-name\" data-log-text=\"speaker.name\"></span><span class=\"bb-whisper\" data-log-if=\"whisper.targets\"><span class=\"bb-whisper-k\">悄悄话</span><span class=\"bb-whisper-to\" data-log-text=\"whisper.targets\"></span></span><span class=\"bb-time\" data-log-if=\"createdAt\" data-log-text=\"createdAt\"></span></header><div class=\"bb-quote\" data-log-if=\"quote.text\"><span class=\"bb-quote-who\" data-log-text=\"quote.speaker\"></span><span class=\"bb-quote-text\" data-log-text=\"quote.text\"></span></div><div class=\"bb-bubble\" data-log-slot=\"body\"></div></div></article>",

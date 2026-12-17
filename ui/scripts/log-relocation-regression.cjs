@@ -15,7 +15,9 @@ function setup(t) {
   const names = new Set(['visualDestination', 'executeVisualMove', 'placeAt', 'onDrop', 'relocation', 'frameRelocation', 'relocateDialog', 'relocateScrollId',
     'cancelRelocate', 'startRelocate', 'relocateDestination', 'confirmRelocate', 'relocateSummary',
     'pickRelocateTarget', 'onFrameEvent', 'onGlobalKey', 'onEscape', 'windowOrder', 'ctxMenu', 'openContextMenu',
-    'batchDialog', 'closeBatchDialog', 'exitMulti', 'batchTarget', 'afterBatchMove']);
+    'batchDialog', 'closeBatchDialog', 'exitMulti', 'batchTarget', 'afterBatchMove',
+    'sectionMulti', 'multiReadonly', 'itemChannel', 'sameChannelOfIds', 'revealMovedInMergedSection',
+    'channelLegendEntries', 'channelFocus', 'channelFocusAnnouncement', 'setChannelFocus']);
   const statements = ast.statements.filter(node => {
     if (ts.isVariableStatement(node)) return node.declarationList.declarations.some(decl => names.has(decl.name.getText(ast)));
     return ts.isExpressionStatement(node) && /^(watch|onBeforeUnmount)\(/.test(node.getText(ast)) && node.getText(ast).includes('cancelRelocate');
@@ -28,8 +30,9 @@ function setup(t) {
     load: () => { win.loads++; }, loads: 0, markOwnWrite() {},
   };
   const context = {
+    ...loadChannels(), sourceChannelName: id => id,
     ref: vue.ref, computed: vue.computed, watch: vue.watch,
-    onBeforeUnmount: fn => cleanup.push(fn), buildTimer: null, themeObserver: null,
+    onBeforeUnmount: fn => cleanup.push(fn), buildTimer: null, themeObserver: null, historyOverlayObserver: null,
     window: { removeEventListener() {} }, onResizeEnd() {},
     sectionId: vue.ref('s1'), projectId: vue.ref('p1'), currentSection: vue.ref({ source: { channelId: 'ch1' } }),
     previewPublish: vue.ref(false), busy: vue.ref(false), win,
@@ -58,6 +61,12 @@ function setup(t) {
   }).outputText, context));
   t.after(() => scope.stop());
   return { ...context, ...context.hooks, requests, dialogs, notices, selected, drops, cleanup };
+}
+
+function loadChannels() {
+  const exports = {};
+  vm.runInNewContext(ts.transpileModule(read('views/log/logChannels.ts'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, { exports });
+  return exports;
 }
 
 function loadPlanner() {
@@ -217,4 +226,33 @@ test('iframe 设计状态同时标记源与其他原消息，发布模式与退�
     assert.equal(bodyClasses.size, 0);
     assert.ok(nodes.every(node => node.classes.size === 0));
   }
+});
+
+test('合并多频道片段：重定位只接受同频道目标，帧状态携带频道；跨频道启动被拒绝', async t => {
+  const h = setup(t);
+  const ch = { a: 'A', b: 'B', c: 'A' };
+  h.win.items.value = ['a', 'b', 'c'].map(id => ({ message: { id, channel: { id: ch[id] } }, version: 1, capabilities: { reorder: true } }));
+  h.querySection.value = { id: 's1', source: { channelId: 'A', channelIds: ['A', 'B'] } };
+  h.caps.value = { editDraft: true, supportsMultiChannelSources: true };
+  h.startRelocate(['c']);
+  assert.equal(h.relocation.value.active, true);
+  assert.equal(h.frameRelocation.value.channel, 'A');
+  h.onFrameEvent({ type: 'select', nodeId: 'b' });
+  assert.equal(h.dialogs.length, 0);
+  assert.match(h.notices.at(-1), /只能在同一频道的消息之间调整/);
+  h.onFrameEvent({ type: 'select', nodeId: 'a' });
+  assert.equal(h.dialogs.length, 1);
+  await h.dialogs[0].onPositiveClick();
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.requests[0][1].afterId, 'a');
+  h.cancelRelocate();
+  // 选择跨两个频道时不能进入重定位。
+  h.selection.multi.value = true;
+  h.startRelocate(['a', 'b']);
+  assert.equal(h.relocation.value.active, false);
+  // 旧服务端：多频道片段只读。
+  h.caps.value = { editDraft: true };
+  h.selection.multi.value = false;
+  h.startRelocate(['c']);
+  assert.equal(h.relocation.value.active, false);
 });

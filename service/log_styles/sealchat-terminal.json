@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "id": "sealchat-terminal",
-  "version": "2.2.1",
+  "version": "2.3.0",
   "name": "舰桥日志",
   "license": "MIT",
-  "minRendererVersion": "1.3.0",
+  "minRendererVersion": "1.4.0",
   "tokens": {
     "ink": "#cfeedd",
     "muted": "#6f9a83",
@@ -15,7 +15,9 @@
     "gap": 0.45,
     "face": "\"SFMono-Regular\", \"JetBrains Mono\", \"Noto Sans Mono CJK SC\", Consolas, monospace",
     "showTime": true,
-    "printLight": true
+    "printLight": true,
+    "channelMarker": "auto",
+    "channelTint": 16
   },
   "templates": {
     "msg": "<div class=\"tl tl-ic\"><div class=\"tl-gut\"><span class=\"tl-time\" data-log-if=\"createdAt\" data-log-text=\"createdAt\"></span></div><div class=\"tl-main\"><header class=\"tl-head\"><span class=\"tl-name\" data-log-text=\"speaker.name\"></span><span class=\"tl-pkt\" data-log-if=\"clue.kindLabel\">数据包 · <span data-log-text=\"clue.kindLabel\"></span></span><span class=\"tl-dm\" data-log-if=\"whisper.targets\"><span class=\"tl-dm-k\">密频</span><span class=\"tl-dm-to\" data-log-text=\"whisper.targets\"></span></span></header><div class=\"tl-ref\" data-log-if=\"quote.text\"><span class=\"tl-ref-who\" data-log-text=\"quote.speaker\"></span><span class=\"tl-ref-text\" data-log-text=\"quote.text\"></span></div><div class=\"tl-body\" data-log-slot=\"body\"></div></div></div>",

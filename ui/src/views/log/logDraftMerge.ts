@@ -3,6 +3,7 @@
 // 粒度按草稿结构划分：互不相关的字段、不同元素、不同消息的覆盖各自合并；
 // 同一处被双方改成不同的值才算冲突，此时不猜测，交还给原有的冲突处理。
 import type { LogDraft } from '@/types/log';
+import { pruneChannelMarks } from './logChannels';
 
 export type DraftMergeResult =
   | { ok: true; draft: LogDraft }
@@ -149,9 +150,10 @@ const MAPS: Record<string, (key: string) => string> = {
   imageWidths: () => '图片尺寸',
   messageTemplateOverrides: () => '消息模板覆盖',
   messageContentOverrides: () => '消息正文覆盖',
+  channelMarks: (k) => `频道标识 ${k.slice(0, 8)}`,
 };
 /** 可省略的映射：合并为空时删除字段，保持草稿与本地编辑习惯一致。 */
-const OPTIONAL_MAPS = new Set(['imageWidths', 'messageTemplateOverrides', 'messageContentOverrides']);
+const OPTIONAL_MAPS = new Set(['imageWidths', 'messageTemplateOverrides', 'messageContentOverrides', 'channelMarks']);
 
 export const mergeLogDrafts = (base: LogDraft, mine: LogDraft, theirs: LogDraft): DraftMergeResult => {
   const b = base as unknown as Obj;
@@ -202,6 +204,8 @@ export const mergeLogDrafts = (base: LogDraft, mine: LogDraft, theirs: LogDraft)
   }
 
   if (c.list.length) return { ok: false, conflicts: c.list };
+  // 合并后的片段可能不再使用某些频道：同步清理其频道标识，否则服务端会拒绝整份草稿。
+  pruneChannelMarks(out as unknown as LogDraft);
   // 本地没有改动时原样采用服务端版本（键顺序也一致），避免无意义的再次保存。
   if (sameJson(out, t)) return { ok: true, draft: clone(theirs) };
   return { ok: true, draft: out as unknown as LogDraft };

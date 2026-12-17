@@ -14,6 +14,8 @@ export interface LogCapabilities {
   /** 服务端支持协作在线状态、消息编辑锁与个人书签；旧版服务端缺少该字段。 */
   supportsCollaboration?: boolean;
   supportsReorderHistory?: boolean;
+  /** 服务端支持多频道合并来源（LogSourceSpec.channelIds）；缺失时多频道片段只读。 */
+  supportsMultiChannelSources?: boolean;
 }
 
 export type LogBookmarkVisibility = 'private' | 'shared';
@@ -61,7 +63,13 @@ export interface LogMessageCapabilities {
 }
 
 export interface LogSourceSpec {
+  /** 主频道；多频道来源时必须等于 channelIds[0]。 */
   channelId: string;
+  /**
+   * 多频道合并来源：去重的 2–8 个频道，顺序即同刻并列时的优先级。
+   * 缺失（或只有一个）时按单频道 [channelId] 处理；读取统一经 sectionChannels()。
+   */
+  channelIds?: string[];
   fromTime: string | null;
   /** 接续片段可使用排他起点，避免相邻时间范围重复或留出毫秒级空隙。 */
   fromExclusive?: boolean;
@@ -181,8 +189,15 @@ export interface LogProjectAsset {
 /** 当前 LOG 工程的显示覆盖；所有已填写条件同时满足，按数组顺序 first-match。 */
 export interface LogDisplayRule {
   id: string;
-  match: { messageType?: string; identityId?: string; userId?: string; variantId?: string };
+  match: { messageType?: string; identityId?: string; userId?: string; variantId?: string; channelId?: string };
   templateId: string;
+}
+
+/** 草稿级频道标识；label 为空时用频道原名，color 为空时用默认频道色。 */
+export interface LogChannelMark {
+  label?: string;
+  /** #RRGGBB */
+  color?: string;
 }
 
 export interface LogDraft {
@@ -206,6 +221,8 @@ export interface LogDraft {
   messageTemplateOverrides?: Record<string, string>;
   /** 兼容旧版工程正文，key 为原消息 id；编辑/校对现在写回原消息，成功后清理对应旧覆盖。 */
   messageContentOverrides?: Record<string, string>;
+  /** 频道标识覆盖，key 为草稿某片段使用的频道 ID；最多 64 项。 */
+  channelMarks?: Record<string, LogChannelMark>;
   /** 旧工程或扩展留下的回放元数据：仅透传保存，LOG 不解析其内容。 */
   replay?: unknown;
 }
@@ -378,6 +395,8 @@ export interface LogPublicMessageNode {
   plainText: string;
   createdAt: string | null;
   quoteNodeId: string | null;
+  /** 指向 LogPublicDocument.channels 的下标；旧快照没有。 */
+  channelIndex?: number;
   /** 由公开读取接口按引用目标的当前可见性填充；旧客户端忽略。 */
   quote?: LogQuotePresentation | null;
   /** 整条消息是站内嵌入（便签/线索）时的种类；正文已是展开内容。 */
@@ -408,7 +427,9 @@ export interface LogPublicDocument {
   releaseId: string;
   privacyVersion: number;
   /** 发布顺序；章节模式下 title 为所属章节标题。 */
-  sections: Array<{ id: string; title: string; chapterId?: string }>;
+  sections: Array<{ id: string; title: string; chapterId?: string; multiChannel?: boolean }>;
+  /** 频道表：消息节点以 channelIndex 引用；不含频道 ID。旧发布版缺省。 */
+  channels?: Array<{ label: string; color: string }>;
   /** 仅章节模式的发布版提供；旧发布版缺省时每个 section 即一章。 */
   chapters?: Array<{ id: string; title: string; sectionIds: string[] }>;
   page: LogPageSettings;

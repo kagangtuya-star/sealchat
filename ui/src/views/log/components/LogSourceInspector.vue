@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // 章节编排的检查器：编辑选中的章节或来源片段。单来源章节以“章节”的口吻呈现（标题 + 来源），
 // 多来源章节才出现片段名称、拆分与跨章移动。成员看到的是只读的来源摘要而不是禁用的表单。
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, h, onBeforeUnmount, ref, watch } from 'vue';
+import { NTag, type SelectRenderTag } from 'naive-ui';
 import { describeLogError, type LogSourceRangeCheck } from '@/services/log/logApi';
 import {
   ArrowsSplit,
@@ -12,8 +13,11 @@ import {
   Plus,
   Trash,
 } from '@vicons/tabler';
-import type { LogSection, LogSourceSpec } from '@/types/log';
-import { channelHue, chapterTitle, formatSourceRange, sectionLabel, sourceFlags, type LogChapterView } from '../logChapterOps';
+import type { LogChannelMark, LogDraft, LogSection, LogSourceSpec } from '@/types/log';
+import { chapterTitle, formatSourceRange, sectionLabel, sourceFlags, type LogChapterView } from '../logChapterOps';
+import { LOG_MAX_SECTION_CHANNELS, isMultiChannel, resolveChannelMark, sectionChannels, withSectionChannels } from '../logChannels';
+import LogChannelDots from './LogChannelDots.vue';
+import LogChannelMarksEditor from './LogChannelMarksEditor.vue';
 
 const props = defineProps<{
   chapter: LogChapterView;
@@ -32,6 +36,11 @@ const props = defineProps<{
   identityOptions: (s: LogSection) => Array<{ label: string; value: string }>;
   elementCount: (sectionId: string) => number;
   checkSourceRange: (sectionId: string) => Promise<LogSourceRangeCheck>;
+  /** 服务端支持多频道合并来源；否则频道只能单选，已有的多频道片段只读。 */
+  multiChannelSupported?: boolean;
+  channelMarks?: LogDraft['channelMarks'];
+  /** 可编辑草稿（频道标识属于草稿外观）。 */
+  canEditDraft?: boolean;
 }>();
 const emit = defineEmits<{
   (e: 'back'): void;
@@ -48,6 +57,7 @@ const emit = defineEmits<{
   (e: 'merge-previous', key: string): void;
   (e: 'remove-section', id: string): void;
   (e: 'remove-chapter', key: string): void;
+  (e: 'set-channel-mark', channelId: string, mark: LogChannelMark | null, mergeKey?: string): void;
 }>();
 
 const multi = computed(() => props.chapter.sections.length > 1);
@@ -61,7 +71,32 @@ const toMs = (iso: string | null) => (iso ? Date.parse(iso) : null);
 const fromMs = (ms: number | null) => (ms === null || !Number.isFinite(ms) ? null : new Date(ms).toISOString());
 const longTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '最早的消息');
 const patch = (p: Partial<LogSourceSpec>) => props.section && emit('patch-source', props.section.id, p);
-const onChannel = (id: string) => patch({ channelId: id, identityIds: [], fromExclusive: false });
+const onChannel = (id: string) => patch({ channelId: id, channelIds: undefined, identityIds: [], fromExclusive: false });
+const selectedChannels = computed(() => (props.section ? sectionChannels(props.section.source) : []));
+/** 多选频道：选择顺序即同刻并列时的优先级；回到单个频道时恢复旧格式（只有 channelId）。 */
+const onChannels = (ids: string[]) => {
+  const s = props.section;
+  if (!s || !ids.length) return;
+  const next = withSectionChannels(s.source, ids.slice(0, LOG_MAX_SECTION_CHANNELS));
+  const primaryChanged = next.channelId !== s.source.channelId;
+  patch({ channelId: next.channelId, channelIds: next.channelIds, ...(primaryChanged ? { identityIds: [], fromExclusive: false } : {}) });
+};
+const multiChannelOptions = computed(() => {
+  const full = selectedChannels.value.length >= LOG_MAX_SECTION_CHANNELS;
+  return props.channelOptions.map((o) => ({ ...o, disabled: full && !selectedChannels.value.includes(o.value) }));
+});
+const channelColor = (id: string) => resolveChannelMark({ channelMarks: props.channelMarks }, id, props.channelName).color;
+const renderChannelTag: SelectRenderTag = ({ option, handleClose }) => h(NTag, {
+  size: 'small',
+  closable: selectedChannels.value.length > 1,
+  onClose: (e: MouseEvent) => { e.stopPropagation(); handleClose(); },
+}, {
+  default: () => [
+    h('i', { class: 'log-insp__tag-dot', style: { background: channelColor(String(option.value)) }, 'aria-hidden': 'true' }),
+    String(option.label ?? option.value),
+  ],
+});
+const sectionLocked = computed(() => !!props.section && isMultiChannel(props.section.source) && !props.multiChannelSupported);
 const identityNames = (s: LogSection) => {
   const opts = props.identityOptions(s);
   return s.source.identityIds.map((id) => opts.find((o) => o.value === id)?.label || id);
@@ -142,10 +177,10 @@ onBeforeUnmount(() => { rangeSeq += 1; });
           @click="emit('select-section', s.id)"
         >
           <span class="log-insp__no">{{ i + 1 }}</span>
-          <i class="log-insp__dot" :style="{ '--hue': channelHue(s.source.channelId) }" aria-hidden="true" />
+          <LogChannelDots :channels="sectionChannels(s.source)" :channel-name="channelName" :marks="channelMarks" />
           <span class="log-insp__frag-main">
             <span class="log-insp__frag-name">{{ label(s) }}</span>
-            <span class="log-insp__frag-meta">{{ channelName(s.source.channelId) }} · {{ formatSourceRange(s.source) }}</span>
+            <span class="log-insp__frag-meta">{{ isMultiChannel(s.source) ? `合并 ${sectionChannels(s.source).length} 个频道` : channelName(s.source.channelId) }} · {{ formatSourceRange(s.source) }}</span>
           </span>
           <span v-if="s.id === currentSectionId" class="log-insp__current">编辑中</span>
         </button>
@@ -177,13 +212,26 @@ onBeforeUnmount(() => { rangeSeq += 1; });
 
         <section class="log-insp__group">
           <div class="log-insp__group-title">
-            <i class="log-insp__dot" :style="{ '--hue': channelHue(section.source.channelId) }" aria-hidden="true" />
+            <LogChannelDots :channels="selectedChannels" :channel-name="channelName" :marks="channelMarks" />
             来源
           </div>
-          <div v-if="canManage" class="log-insp__form">
+          <p v-if="sectionLocked" class="log-insp__help" role="note">当前服务端不支持多频道合并来源，此片段只读。</p>
+          <div v-if="canManage && !sectionLocked" class="log-insp__form">
             <label class="log-insp__field">
-              <span class="log-insp__label">频道</span>
+              <span class="log-insp__label">频道{{ multiChannelSupported ? `（可多选，最多 ${LOG_MAX_SECTION_CHANNELS} 个，选择顺序即同刻优先级）` : '' }}</span>
               <n-select
+                v-if="multiChannelSupported"
+                :value="selectedChannels"
+                multiple
+                filterable
+                :options="multiChannelOptions"
+                :loading="channelsLoading"
+                :render-tag="renderChannelTag"
+                :status="selectedChannels.every(channelKnown) || channelsLoading ? undefined : 'warning'"
+                @update:value="onChannels"
+              />
+              <n-select
+                v-else
                 :value="section.source.channelId"
                 filterable
                 :options="channelOptions"
@@ -191,6 +239,7 @@ onBeforeUnmount(() => { rangeSeq += 1; });
                 :status="channelKnown(section.source.channelId) || channelsLoading ? undefined : 'warning'"
                 @update:value="onChannel"
               />
+              <span v-if="selectedChannels.length > 1" class="log-insp__help">将按发送时间合并为一条时间线；频道内已调整的顺序保持不变</span>
             </label>
             <div class="log-insp__row2">
               <label class="log-insp__field">
@@ -244,7 +293,7 @@ onBeforeUnmount(() => { rangeSeq += 1; });
           </div>
           <dl v-else class="log-insp__facts">
             <dt>频道</dt>
-            <dd>{{ channelName(section.source.channelId) }}</dd>
+            <dd>{{ selectedChannels.map(channelName).join('、') }}</dd>
             <dt>时间</dt>
             <dd>{{ longTime(section.source.fromTime) }} → {{ longTime(section.source.toTime) }}</dd>
             <dt>角色</dt>
@@ -254,6 +303,18 @@ onBeforeUnmount(() => { rangeSeq += 1; });
               <span v-for="f in sourceFlags(section.source).slice(1)" :key="f.key" class="log-insp__flag" :class="{ 'is-notable': f.notable }">{{ f.text }}</span>
             </dd>
           </dl>
+        </section>
+
+        <section v-if="selectedChannels.length > 1" class="log-insp__group">
+          <div class="log-insp__group-title">频道</div>
+          <LogChannelMarksEditor
+            :channels="selectedChannels"
+            :marks="channelMarks"
+            :channel-name="channelName"
+            :disabled="!canEditDraft"
+            @set="(id, mark, key) => emit('set-channel-mark', id, mark, key)"
+          />
+          <p class="log-insp__help">名称与颜色用于工作台、成品与导出中的频道标识；留空使用频道原名。</p>
         </section>
 
         <section class="log-insp__group log-insp__actions">
@@ -522,12 +583,13 @@ onBeforeUnmount(() => { rangeSeq += 1; });
   font-variant-numeric: tabular-nums;
 }
 
-.log-insp__dot {
-  flex: none;
+.log-insp__tag-dot {
+  display: inline-block;
   width: 8px;
   height: 8px;
+  margin-right: 5px;
   border-radius: 50%;
-  background: hsl(var(--hue) 62% 52%);
+  vertical-align: 0;
 }
 
 .log-insp__frag-main {

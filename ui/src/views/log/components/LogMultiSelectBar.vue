@@ -11,12 +11,15 @@ const BATCH_LIMIT = 200;
 const props = defineProps<{
   /** 已选消息（按显示顺序）。 */
   messages: LogDesignMessage[];
+  mixedChannels: boolean;
   /** 当前来源片段已加载的消息数。 */
   total: number;
   hasElementTarget?: boolean;
   complete: boolean;
   atTop: boolean;
   atBottom: boolean;
+  /** 上移/下移不可用时的专用提示（合并多频道片段：只能在同频道内调整）。 */
+  edgeTip?: string;
   canManageSources: boolean;
   busy: boolean;
   rangeMode: boolean;
@@ -54,11 +57,11 @@ const reorderWhy = () => {
   return n ? `所选消息中有 ${n} 条无权调整顺序` : '';
 };
 const reasons = computed(() => ({
-  up: common() || reorderWhy() || (props.atTop ? '已到达本片段已加载范围的顶部' : ''),
-  down: common() || reorderWhy() || (props.atBottom ? (props.complete ? '已到达本片段底部' : '已到达已加载范围的底部，请先加载更多') : ''),
+  up: common() || reorderWhy() || (props.atTop ? props.edgeTip || '已到达本片段已加载范围的顶部' : ''),
+  down: common() || reorderWhy() || (props.atBottom ? props.edgeTip || (props.complete ? '已到达本片段底部' : '已到达已加载范围的底部，请先加载更多') : ''),
   relocate: common() || reorderWhy() || (count.value >= props.total && !props.hasElementTarget ? '没有可用的视觉落点' : ''),
   exclude: common() || (props.canManageSources ? '' : '仅世界管理者可以调整公开范围'),
-  remove: common() || (denied('remove') ? `所选消息中有 ${denied('remove')} 条无权删除` : ''),
+  remove: common() || (props.mixedChannels ? '只能批量删除同一频道的消息' : '') || (denied('remove') ? `所选消息中有 ${denied('remove')} 条无权删除` : ''),
 }));
 type ActionKey = keyof typeof reasons.value;
 const tip = (key: ActionKey, label: string) => (reasons.value[key] ? `${label}：${reasons.value[key]}` : label);

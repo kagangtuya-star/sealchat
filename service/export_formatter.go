@@ -56,6 +56,10 @@ type ExportMessage struct {
 	ContentHTML           string             `json:"content_html,omitempty"` // HTML 渲染结果，用于 HTML 导出
 	ContentRich           *AgentRichDocument `json:"-"`
 	WhisperTargets        []string           `json:"whisper_targets"`
+	// LOG merged-section exports only: the source channel and its resolved label/color.
+	LogChannelID string `json:"channel_id,omitempty"`
+	ChannelLabel string `json:"channel_name,omitempty"`
+	ChannelColor string `json:"-"`
 
 	WorldClues []WorldClueExportBlock `json:"-"`
 
@@ -84,6 +88,8 @@ type ExportPayload struct {
 	IncludeImages    bool                   `json:"include_images"`
 	IncludeDiceCmds  bool                   `json:"include_dice_commands"`
 	ExtraMeta        map[string]interface{} `json:"extra_meta,omitempty"`
+	// ChannelLabels shows each message's channel label/bar (LOG merged sections).
+	ChannelLabels bool `json:"-"`
 }
 
 type quickFormatRenderOptions struct {
@@ -117,6 +123,8 @@ type diceLogItem struct {
 	CommandID   string           `json:"commandId"`
 	CommandInfo *diceCommandInfo `json:"commandInfo"`
 	RawMsgID    string           `json:"rawMsgId"`
+	ChannelID   string           `json:"channel_id,omitempty"`
+	ChannelName string           `json:"channel_name,omitempty"`
 }
 
 type diceCommandInfo struct {
@@ -218,6 +226,11 @@ func buildExportPayload(job *model.MessageExportJobModel, channelName string, me
 			WorldClues:            worldClues,
 			WhisperTargets:        display.whisperTargetNames(msg),
 		})
+		if extra != nil && extra.logChannelMarks != nil {
+			mark := extra.logChannelMarks[msg.ChannelID]
+			last := &exportMessages[len(exportMessages)-1]
+			last.LogChannelID, last.ChannelLabel, last.ChannelColor = msg.ChannelID, mark.Label, mark.Color
+		}
 	}
 
 	var extraMeta map[string]interface{}
@@ -250,6 +263,7 @@ func buildExportPayload(job *model.MessageExportJobModel, channelName string, me
 		IncludeImages:    includeImages,
 		IncludeDiceCmds:  includeDiceCommand,
 		ExtraMeta:        extraMeta,
+		ChannelLabels:    extra != nil && extra.logChannelLabels,
 		Meta: map[string]bool{
 			"include_ooc":           job.IncludeOOC,
 			"include_archived":      job.IncludeArchived,
@@ -3026,6 +3040,8 @@ func buildDiceLogPayload(payload *ExportPayload) *diceLogPayload {
 			CommandID:   msg.ID,
 			CommandInfo: info,
 			RawMsgID:    msg.ID,
+			ChannelID:   msg.LogChannelID,
+			ChannelName: msg.ChannelLabel,
 		})
 	}
 	return &diceLogPayload{Version: diceLogVersion, Items: items}
@@ -3075,6 +3091,9 @@ func (textFormatter) Build(payload *ExportPayload) ([]byte, error) {
 			line = buildBBCodeTextLine(payload, &msg)
 		} else {
 			line = buildPlainTextLine(payload, &msg)
+		}
+		if payload.ChannelLabels && msg.ChannelLabel != "" {
+			line = "[" + msg.ChannelLabel + "] " + line
 		}
 		sb.WriteString(line + "\n")
 	}
@@ -3535,6 +3554,8 @@ var exportHTMLTemplate = htmltemplate.Must(htmltemplate.New("export_html").Funcs
     .timestamp.hidden { visibility: hidden; height: 0; margin: 0; }
     .ooc { border-left: 3px solid #eab308; }
     .whisper { border-left: 3px solid #6366f1; }
+    .message.channel-marked { border-left: 4px solid var(--log-channel-color, #94a3b8); }
+    .channel-label { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 999px; font-size: 0.78rem; line-height: 1.6; color: #1f2937; background: color-mix(in srgb, var(--log-channel-color, #94a3b8) 18%, #fff); }
     .content { margin-top: 4px; white-space: pre-wrap; line-height: 1.5; }
     .content p { margin: 0.5em 0; }
     .content ul, .content ol { margin: 0.5em 0; padding-left: 1.5em; }
@@ -3609,8 +3630,8 @@ var exportHTMLTemplate = htmltemplate.Must(htmltemplate.New("export_html").Funcs
     <div><strong>消息数量：</strong>{{.Count}}</div>
   </section>
   {{range .Messages}}
-    <article class="message {{if eq .IcMode "ooc"}}ooc{{end}} {{if .IsWhisper}}whisper{{end}}">
-      {{if not $.WithoutTimestamp}}<div class="timestamp">{{formatTime .CreatedAt}}</div>{{end}}
+    <article class="message {{if eq .IcMode "ooc"}}ooc{{end}} {{if .IsWhisper}}whisper{{end}}{{if and $.ChannelLabels .ChannelLabel}} channel-marked{{end}}"{{if and $.ChannelLabels .ChannelColor}} style="--log-channel-color: {{safeCSS .ChannelColor}}"{{end}}>
+      {{if and $.ChannelLabels .ChannelLabel}}<span class="channel-label">{{.ChannelLabel}}</span>{{end}}{{if not $.WithoutTimestamp}}<div class="timestamp">{{formatTime .CreatedAt}}</div>{{end}}
       <div class="content"><span class="sender">&lt;{{.SenderName}}&gt;</span>{{if and .IsWhisper .WhisperTargets}}<span class="whisper-meta">{{formatWhisperMeta .WhisperTargets}}</span>{{end}}{{if .ContentHTML}}{{safeHTML .ContentHTML}}{{else}}{{.Content}}{{end}}</div>
     </article>
   {{end}}

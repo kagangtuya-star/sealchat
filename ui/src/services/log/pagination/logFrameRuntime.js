@@ -12,7 +12,7 @@
   var port = null;
   var revision = 0;
   var assetUrls = new Map();
-  var current = { doc: null, design: false, canResizeImages: false, mode: 'paged', spread: false, selection: new Set(), relocation: null, multi: false, zoom: 1, collab: [] };
+  var current = { doc: null, design: false, canResizeImages: false, mode: 'paged', spread: false, selection: new Set(), relocation: null, multi: false, zoom: 1, collab: [], channelFocus: null };
   var root = document.getElementById('log-root');
   var pkgStyle = document.getElementById('log-package');
   var pageStyle = document.getElementById('log-page-rule');
@@ -43,6 +43,7 @@
       case 'relocate': current.relocation = msg.state || null; applyRelocation(); break;
       case 'multi': current.multi = msg.active === true; applyMulti(); break;
       case 'collab': current.collab = sanitizeCollab(msg.marks); applyCollab(); break;
+      case 'channelFocus': current.channelFocus = typeof msg.channel === 'string' && msg.channel ? msg.channel : null; applyChannelDim(); break;
       case 'scrollTo': scrollToNode(msg.nodeId, msg.flash !== false); break;
       case 'restoreAnchor': restoreAnchor(msg.anchor); reportViewport(); break;
       case 'proofMarks': setProofMarks(msg.nodes); break;
@@ -820,6 +821,7 @@
       requestAnimationFrame(function () { host.classList.add('log-laid-out'); });
       applySelection();
       applyRelocation();
+      applyChannelDim();
       applyMulti();
       applyCollab();
       restoreAnchor(anchor);
@@ -852,12 +854,30 @@
     var active = current.design && !!current.relocation;
     document.body.classList.toggle('log-relocating', active);
     var sources = new Set(active ? current.relocation.sourceMessageIds : []);
+    // 合并多频道的片段里只能放到同频道消息旁；其他频道的消息不作为目标。
+    var channel = active ? relocationChannel() : null;
     var nodes = root.querySelectorAll('.log-node');
     for (var i = 0; i < nodes.length; i++) {
       var message = nodes[i].getAttribute('data-log-kind') === 'message';
       var source = message && sources.has(nodes[i].getAttribute('data-log-node'));
+      var foreign = message && !!channel && nodes[i].getAttribute('data-log-channel') !== channel;
       nodes[i].classList.toggle('log-relocate-source', source);
-      nodes[i].classList.toggle('log-relocate-target', active && !source);
+      nodes[i].classList.toggle('log-relocate-target', active && !source && !foreign);
+    }
+    applyChannelDim();
+  }
+
+  function relocationChannel() {
+    var c = current.relocation && current.relocation.channel;
+    return typeof c === 'string' && c ? c : null;
+  }
+
+  // 频道淡化：拖放与重新定位时以被移动消息的频道为准，否则跟随外层图例的聚焦频道。
+  function applyChannelDim() {
+    var active = current.design ? ((drag && drag.channel) || relocationChannel() || current.channelFocus) : null;
+    var nodes = root.querySelectorAll('.log-node[data-log-channel]');
+    for (var i = 0; i < nodes.length; i++) {
+      nodes[i].classList.toggle('log-channel-dim', !!active && nodes[i].getAttribute('data-log-channel') !== active);
     }
   }
 
@@ -1169,7 +1189,8 @@
     indicator.className = 'log-drop-indicator';
     indicator.style.display = 'none';
     document.body.appendChild(indicator);
-    drag = { id: node.getAttribute('data-log-node'), handle: handle, indicator: indicator, target: null, side: 'after', timer: 0, pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+    drag = { id: node.getAttribute('data-log-node'), handle: handle, indicator: indicator, target: null, side: 'after', timer: 0, pointerId: e.pointerId, x: e.clientX, y: e.clientY,
+      channel: node.getAttribute('data-log-kind') === 'message' && node.hasAttribute('data-log-channel-multi') ? node.getAttribute('data-log-channel') : null };
     if (node.getAttribute('data-log-kind') === 'element') {
       var ordered = root.querySelectorAll('.log-node[data-log-node]');
       ['sectionStart', 'sectionEnd'].forEach(function (edge, index) {
@@ -1184,6 +1205,7 @@
     var all = root.querySelectorAll('[data-log-node="' + cssEscape(drag.id) + '"]');
     for (var i = 0; i < all.length; i++) all[i].classList.add('log-dragging');
     drag.timer = setInterval(autoScroll, 30);
+    applyChannelDim();
     post({ type: 'dragStart' });
   });
 
@@ -1214,6 +1236,10 @@
     var node = under && under.closest ? under.closest('.log-node[data-log-node]') : null;
     var zone = under && under.closest ? under.closest('.log-drop-edge') : null;
     if (!node || (!zone && node.getAttribute('data-log-node') === drag.id)) { drag.target = null; drag.indicator.style.display = 'none'; return; }
+    // 合并时间线只允许在同频道消息之间放下。
+    if (drag.channel && !zone && node.getAttribute('data-log-kind') === 'message' && node.getAttribute('data-log-channel') !== drag.channel) {
+      drag.target = null; drag.indicator.style.display = 'none'; return;
+    }
     var rects = node.getClientRects?.();
     var r = node.getBoundingClientRect();
     if (rects && rects.length > 1) {
@@ -1245,6 +1271,7 @@
     if (state.handle.hasPointerCapture(state.pointerId)) state.handle.releasePointerCapture(state.pointerId);
     var all = root.querySelectorAll('.log-dragging');
     for (var i = 0; i < all.length; i++) all[i].classList.remove('log-dragging');
+    applyChannelDim();
     if (commit && state.target) post({ type: 'drop', nodeId: state.id, targetId: state.target, side: state.side });
   }
   root.addEventListener('pointerup', function (e) {

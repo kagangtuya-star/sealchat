@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "id": "sealchat-dossier",
-  "version": "2.2.1",
+  "version": "2.3.0",
   "name": "调查档案",
   "license": "MIT",
-  "minRendererVersion": "1.3.0",
+  "minRendererVersion": "1.4.0",
   "tokens": {
     "ink": "#26241f",
     "muted": "#736d60",
@@ -15,7 +15,9 @@
     "gap": 0.7,
     "face": "\"FangSong\", \"STFangsong\", \"FangSong_GB2312\", \"Noto Serif CJK SC\", serif",
     "showAvatar": true,
-    "showTime": true
+    "showTime": true,
+    "channelMarker": "auto",
+    "channelTint": 12
   },
   "templates": {
     "msg": "<section class=\"dz\"><div class=\"dz-ph\" role=\"presentation\">无相片</div><img class=\"dz-photo\" data-log-bind-src=\"speaker.avatarUrl\" alt=\"\"><header class=\"dz-head\"><span class=\"dz-kind\">笔录</span><span class=\"dz-name\" data-log-text=\"speaker.name\"></span><span class=\"dz-to\" data-log-if=\"whisper.targets\"><span class=\"dz-to-k\">TO</span><span class=\"dz-to-v\" data-log-text=\"whisper.targets\"></span></span><span class=\"dz-exhibit\" data-log-if=\"clue.title\"><span class=\"dz-exhibit-k\">附证物</span><span class=\"dz-exhibit-v\" data-log-text=\"clue.title\"></span></span><span class=\"dz-time\" data-log-if=\"createdAt\" data-log-text=\"createdAt\"></span></header><div class=\"dz-body\"><div class=\"dz-ref\" data-log-if=\"quote.text\"><span class=\"dz-ref-k\">参见</span><span class=\"dz-ref-who\" data-log-text=\"quote.speaker\"></span><span class=\"dz-ref-text\" data-log-text=\"quote.text\"></span></div><div data-log-slot=\"body\"></div></div></section>",

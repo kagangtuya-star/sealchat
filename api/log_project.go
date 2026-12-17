@@ -278,31 +278,42 @@ func logMessagesGet(c *fiber.Ctx) error {
 		return logResponse(c, nil, err)
 	}
 	items := make([]fiber.Map, 0, len(window.Messages))
-	channel := window.Channel
-	channelData := channel.ToProtocolType()
-	rank := getChannelMemberRoleRank(channel, channel.ID, u.ID)
 	systemAdmin := pm.CanWithSystemRole(u.ID, pm.PermModAdmin)
-	reorderAll := canReorderAllMessages(u.ID, channel)
-	authors := []string{}
+	// Merged sections carry several channels; role ranks and reorder rights stay per channel.
+	type channelAccess struct {
+		data        *protocol.Channel
+		rank        int
+		reorderAll  bool
+		targetRanks map[string]int
+	}
+	authors := map[string][]string{}
 	seenAuthors := map[string]bool{}
 	for _, m := range window.Messages {
-		if !seenAuthors[m.UserID] {
-			authors = append(authors, m.UserID)
-			seenAuthors[m.UserID] = true
+		if key := m.ChannelID + "\x00" + m.UserID; !seenAuthors[key] {
+			authors[m.ChannelID] = append(authors[m.ChannelID], m.UserID)
+			seenAuthors[key] = true
 		}
 	}
-	targetRanks, err := service.ChannelMemberRoleRanks(channel, authors)
-	if err != nil {
-		return logResponse(c, nil, err)
+	access := map[string]*channelAccess{}
+	for id, channel := range window.Channels {
+		targetRanks, err := service.ChannelMemberRoleRanks(channel, authors[id])
+		if err != nil {
+			return logResponse(c, nil, err)
+		}
+		access[id] = &channelAccess{data: channel.ToProtocolType(), rank: getChannelMemberRoleRank(channel, channel.ID, u.ID), reorderAll: canReorderAllMessages(u.ID, channel), targetRanks: targetRanks}
 	}
 	for _, m := range window.Messages {
+		a := access[m.ChannelID]
+		if a == nil {
+			continue
+		}
 		own := m.UserID == u.ID
-		targetRank := targetRanks[m.UserID]
-		moderate := rank >= channelMemberRoleRankAdmin && rank > targetRank
+		targetRank := a.targetRanks[m.UserID]
+		moderate := a.rank >= channelMemberRoleRankAdmin && a.rank > targetRank
 		edit := !m.IsRevoked && !m.IsDeleted && (own || (window.World.AllowAdminEditMessages && moderate))
-		messageData := service.LogDesignMessageData(m, channelData)
+		messageData := service.LogDesignMessageData(m, a.data)
 		item := fiber.Map{"message": messageData, "version": m.Version, "capabilities": fiber.Map{
-			"edit": edit, "changeIdentity": edit, "reorder": !m.IsDeleted && (own || reorderAll), "revoke": !m.IsDeleted && !m.IsRevoked && own, "remove": !m.IsDeleted && (own || systemAdmin || moderate), "editAppearance": edit,
+			"edit": edit, "changeIdentity": edit, "reorder": !m.IsDeleted && (own || a.reorderAll), "revoke": !m.IsDeleted && !m.IsRevoked && own, "remove": !m.IsDeleted && (own || systemAdmin || moderate), "editAppearance": edit,
 		}}
 		if p := window.Presentations[m.ID]; p != nil {
 			item["presentation"] = p

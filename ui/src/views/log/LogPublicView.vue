@@ -14,7 +14,7 @@ import {
   isLogError,
   searchPublicLog,
 } from '@/services/log/logApi';
-import { buildFrameDocument, publicDocumentStyle, publicNodeToRender, type RenderNode, type TocEntry } from '@/services/log/logRenderer';
+import { buildFrameDocument, publicChannelMarks, publicDocumentStyle, publicNodeToRender, type RenderNode, type TocEntry } from '@/services/log/logRenderer';
 import type { FrameDocument, FrameEvent, FrameLayoutResult, FramePrintRange } from '@/services/log/pagination/logFrameHost';
 import type { LogPublicDocument, LogPublicNode, LogPublicSearchHit } from '@/types/log';
 import { useLogAssets } from './composables/useLogAssets';
@@ -237,14 +237,16 @@ const rebuild = () => {
     frame.value = null;
     return;
   }
-  const nodes: RenderNode[] = items.value.map(publicNodeToRender);
+  // 频道只以发布频道表的下标出现；旧快照没有频道表，渲染器据此不输出频道标识。
+  const multiSections = new Set(d.sections.filter((s) => s.multiChannel).map((s) => s.id));
+  const nodes: RenderNode[] = items.value.map((n) => publicNodeToRender(n, multiSections.has(n.sectionId)));
   const toc: TocEntry[] = [];
   if (nodes[0]) toc.push({ targetId: nodes[0].id, text: sectionTitle.value, level: 1 });
   for (const n of nodes) {
     if (n.kind === 'element' && n.type === 'heading') toc.push({ targetId: n.id, text: n.fields.text || '', level: n.level || 1 });
   }
   const bg = typeof d.page.backgroundAssetId === 'string' && /^[a-f0-9]{32}$/.test(d.page.backgroundAssetId) ? `pub:${d.page.backgroundAssetId}` : null;
-  const r = buildFrameDocument({ style: publicDocumentStyle(d), page: d.page, title: d.title, sectionTitle: sectionTitle.value, nodes, toc, backgroundToken: bg, messageImageLayout: d.messageImageLayout, templateSelection: { displayRules: d.displayRules } });
+  const r = buildFrameDocument({ style: publicDocumentStyle(d), page: d.page, title: d.title, sectionTitle: sectionTitle.value, nodes, toc, backgroundToken: bg, messageImageLayout: d.messageImageLayout, templateSelection: { displayRules: d.displayRules }, channels: publicChannelMarks(d.channels) });
   frame.value = { doc: r.doc, assetTokens: r.assetTokens };
 };
 watch([items, doc, sectionTitle], () => {

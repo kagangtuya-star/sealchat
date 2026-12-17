@@ -45,6 +45,7 @@ type ExportJobOptions struct {
 	SourceKind                string
 	LogProjectID              string
 	LogDraftVersion           int64
+	LogChannelLabels          *bool
 	Format                    string
 	DisplayName               string
 	IncludeOOC                bool
@@ -70,6 +71,7 @@ type exportExtraOptions struct {
 	SourceKind                string            `json:"source_kind,omitempty"`
 	LogProjectID              string            `json:"log_project_id,omitempty"`
 	LogDraftVersion           int64             `json:"log_draft_version,omitempty"`
+	LogChannelLabels          *bool             `json:"log_channel_labels,omitempty"` // nil = default on; only drafts with merged sections
 	DisplaySettings           map[string]any    `json:"display,omitempty"`
 	SliceLimit                int               `json:"slice_limit,omitempty"`
 	MaxConcurrency            int               `json:"max_concurrency,omitempty"`
@@ -84,6 +86,10 @@ type exportExtraOptions struct {
 	BatchFormat               string            `json:"batch_format,omitempty"`
 	VisibilityByChannel       map[string]bool   `json:"visibility_by_channel,omitempty"`
 	LogPDFWarnings            map[string]int    `json:"log_pdf_warnings,omitempty"`
+
+	// Resolved while loading a LOG export; never persisted.
+	logChannelMarks  map[string]LogChannelMark
+	logChannelLabels bool
 }
 
 // exportFormatPDF is only valid for LOG sources (background Chromium render);
@@ -683,6 +689,7 @@ func buildExportExtraOptions(opts *ExportJobOptions) (string, error) {
 		SourceKind:                opts.SourceKind,
 		LogProjectID:              opts.LogProjectID,
 		LogDraftVersion:           opts.LogDraftVersion,
+		LogChannelLabels:          opts.LogChannelLabels,
 		SliceLimit:                opts.SliceLimit,
 		MaxConcurrency:            opts.MaxConcurrency,
 		TextColorizeBBCode:        opts.TextColorizeBBCode,

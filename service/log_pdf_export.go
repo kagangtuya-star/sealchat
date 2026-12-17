@@ -153,11 +153,14 @@ func (s *logPDFSectionStream) fill() error {
 	if window.SourceVersion != s.expectVersion {
 		return logError("SOURCE_CHANGED", "来源或排版范围已变化，请重新导出")
 	}
-	channelData := window.Channel.ToProtocolType()
+	channelData := map[string]*protocol.Channel{}
+	for id, channel := range window.Channels {
+		channelData[id] = channel.ToProtocolType()
+	}
 	for _, m := range window.Messages {
 		s.buf = append(s.buf, logPDFStreamItem{
 			item: logPDFItem{
-				Message: LogDesignMessageData(m, channelData),
+				Message: LogDesignMessageData(m, channelData[m.ChannelID]),
 				Version: m.Version,
 				// Print output never shows design controls; capabilities stay closed.
 				Capabilities: map[string]bool{"edit": false, "changeIdentity": false, "reorder": false, "revoke": false, "remove": false, "editAppearance": false},
@@ -292,7 +295,7 @@ func planLogPDFJob(ctx context.Context, p *model.LogProjectModel, d *LogDraft, u
 		if err := ctx.Err(); err != nil {
 			return nil, nil, nil, err
 		}
-		version, err := logSourceVersion(s.Source.ChannelID)
+		version, err := logSectionSourceVersion(s)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -325,7 +328,19 @@ func planLogPDFJob(ctx context.Context, p *model.LogProjectModel, d *LogDraft, u
 				UserID           string
 				SenderIdentityID string
 			}
-			if err := logSourceQuery(p, s, userID).Select("id, user_id, sender_identity_id").
+			if logSectionIsMultiChannel(s) {
+				merged, err := logSectionMergedRows(p, s, userID, "user_id, sender_identity_id")
+				if err != nil {
+					return nil, nil, nil, err
+				}
+				for _, m := range merged {
+					rows = append(rows, struct {
+						ID               string
+						UserID           string
+						SenderIdentityID string
+					}{m.ID, m.UserID, m.SenderIdentityID})
+				}
+			} else if err := logSourceQuery(p, s, userID).Select("id, user_id, sender_identity_id").
 				Order("display_order ASC, created_at ASC, id ASC").Find(&rows).Error; err != nil {
 				return nil, nil, nil, err
 			}
@@ -393,7 +408,15 @@ func planLogPDFJob(ctx context.Context, p *model.LogProjectModel, d *LogDraft, u
 			continue
 		}
 		var rows []struct{ ID string }
-		if err := logSourceQuery(p, s, userID).Select("id").Order("display_order ASC, created_at ASC, id ASC").Find(&rows).Error; err != nil {
+		if logSectionIsMultiChannel(s) {
+			merged, err := logSectionMergedRows(p, s, userID, "")
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			for _, m := range merged {
+				rows = append(rows, struct{ ID string }{m.ID})
+			}
+		} else if err := logSourceQuery(p, s, userID).Select("id").Order("display_order ASC, created_at ASC, id ASC").Find(&rows).Error; err != nil {
 			return nil, nil, nil, err
 		}
 		ids := make([]string, len(rows))
@@ -715,20 +738,13 @@ func validateLogPDFSnapshot(ctx context.Context, projectID string, draftVersion 
 }
 
 func validateLogPDFSources(ctx context.Context, inputs map[string]logPDFSectionPlanInput) error {
-	versions := map[string]int64{}
 	for _, in := range inputs {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		channelID := in.section.Source.ChannelID
-		version, ok := versions[channelID]
-		if !ok {
-			var err error
-			version, err = logSourceVersion(channelID)
-			if err != nil {
-				return err
-			}
-			versions[channelID] = version
+		version, err := logSectionSourceVersion(in.section)
+		if err != nil {
+			return err
 		}
 		if version != in.version {
 			return logError("SOURCE_CHANGED", "来源或排版范围已变化，请重新导出")

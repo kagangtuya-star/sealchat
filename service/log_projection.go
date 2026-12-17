@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -119,7 +120,7 @@ func logApplyContentOverride(display *messageDisplayResolver, m *model.MessageMo
 	return &next
 }
 
-func logBuildMessage(ctx context.Context, r *model.LogReleaseModel, display *messageDisplayResolver, section, id string, m *model.MessageModel, ordinal int64, imageWidths map[string]float64, showQuoteContent bool, templateOverride string) error {
+func logBuildMessage(ctx context.Context, r *model.LogReleaseModel, display *messageDisplayResolver, section, id string, m *model.MessageModel, ordinal int64, imageWidths map[string]float64, showQuoteContent bool, templateOverride string, channelIndex int) error {
 	body := logMessageBodyOf(display, m)
 	sourceImageIndex, publicImageIndex := 0, 0
 	resolvedWidths := map[string]float64{}
@@ -170,6 +171,8 @@ func logBuildMessage(ctx context.Context, r *model.LogReleaseModel, display *mes
 	if templateOverride != "" {
 		node["templateOverride"] = templateOverride
 	}
+	// Channels are published as an index into metadata.channels, never as channel IDs.
+	node["channelIndex"] = channelIndex
 	if len(resolvedWidths) > 0 {
 		node["imageWidths"] = resolvedWidths
 	}
@@ -236,14 +239,20 @@ func logBuildPublicMetadata(r *model.LogReleaseModel, d *LogDraft, projectKeys m
 	for _, c := range d.Chapters {
 		chapterTitles[c.ID] = c.Title
 	}
-	sections := []map[string]string{}
+	sections := []map[string]any{}
 	chapters := []map[string]any{}
 	for _, s := range d.Sections {
+		entry := map[string]any{"id": s.ID, "title": s.Title}
+		if s.ChapterID != "" {
+			entry["title"], entry["chapterId"] = chapterTitles[s.ChapterID], s.ChapterID
+		}
+		if logSectionIsMultiChannel(s) {
+			entry["multiChannel"] = true
+		}
+		sections = append(sections, entry)
 		if s.ChapterID == "" {
-			sections = append(sections, map[string]string{"id": s.ID, "title": s.Title})
 			continue
 		}
-		sections = append(sections, map[string]string{"id": s.ID, "title": chapterTitles[s.ChapterID], "chapterId": s.ChapterID})
 		if n := len(chapters); n > 0 && chapters[n-1]["id"] == s.ChapterID {
 			chapters[n-1]["sectionIds"] = append(chapters[n-1]["sectionIds"].([]string), s.ID)
 			continue
@@ -303,11 +312,18 @@ func logBuildPublicMetadata(r *model.LogReleaseModel, d *LogDraft, projectKeys m
 		style = map[string]any{"schemaVersion": 1, "version": p.Version, "name": p.Name, "license": p.License, "minRendererVersion": p.MinRendererVersion, "tokens": tokens, "templates": p.Templates, "css": cssText, "rules": rules, "settingsSchema": p.SettingsSchema, "assets": assets}
 	}
 	out := map[string]any{"schemaVersion": 1, "title": d.Title, "releaseId": r.ID, "sections": sections, "page": page, "style": style}
+	channelTable, channelIndex, err := logPublicChannelTable(d)
+	if err != nil {
+		return nil, err
+	}
+	if len(channelTable) > 0 {
+		out["channels"] = channelTable
+	}
 	if d.MessageImageLayout != "" {
 		out["messageImageLayout"] = d.MessageImageLayout
 	}
 	if len(d.DisplayRules) > 0 {
-		out["displayRules"] = logPublicDisplayRules(r.ID, d.DisplayRules)
+		out["displayRules"] = logPublicDisplayRules(r.ID, d.DisplayRules, channelIndex)
 	}
 	if len(chapters) > 0 {
 		out["chapters"] = chapters
@@ -317,7 +333,7 @@ func logBuildPublicMetadata(r *model.LogReleaseModel, d *LogDraft, projectKeys m
 
 // Project display rules use the same safe mapping as public nodes. Selection stays
 // in the shared frontend renderer; no second template resolver is maintained here.
-func logPublicDisplayRules(release string, rules []LogDisplayRule) []LogDisplayRule {
+func logPublicDisplayRules(release string, rules []LogDisplayRule, channelIndex map[string]int) []LogDisplayRule {
 	out := make([]LogDisplayRule, 0, len(rules))
 	for _, rule := range rules {
 		rule.ID = logPublicKey(release, "displayRule", rule.ID)
@@ -329,6 +345,13 @@ func logPublicDisplayRules(release string, rules []LogDisplayRule) []LogDisplayR
 		}
 		if rule.Match.VariantID != "" {
 			rule.Match.VariantID = logPublicKey(release, "variant", rule.Match.VariantID)
+		}
+		if id := rule.Match.ChannelID; id != "" {
+			if index, ok := channelIndex[id]; ok {
+				rule.Match.ChannelID = logPublicChannelKey(index)
+			} else {
+				rule.Match.ChannelID = logPublicKey(release, "channel", id)
+			}
 		}
 		out = append(out, rule)
 	}
@@ -398,4 +421,30 @@ func logPublicCSS(release string, p *LogStylePackage) string {
 }
 func logResolvePublicURLs(raw, slug string) string {
 	return strings.ReplaceAll(raw, "/__log_asset/", "/api/v1/public/log/"+url.PathEscape(slug)+"/assets/")
+}
+
+// logPublicChannelKey is how public readers name a channel: its channel table index.
+func logPublicChannelKey(index int) string { return "channel:" + strconv.Itoa(index) }
+
+// logPublicChannelTable lists the draft's channels in publish order as {label, color}.
+// Snapshots never carry channel IDs; nodes and display rules use the table index.
+func logPublicChannelTable(d *LogDraft) ([]map[string]string, map[string]int, error) {
+	labels, err := logChannelLabels(d)
+	if err != nil {
+		return nil, nil, err
+	}
+	ordered := append([]LogSection(nil), d.Sections...)
+	sort.SliceStable(ordered, func(i, k int) bool { return ordered[i].Order < ordered[k].Order })
+	table := []map[string]string{}
+	index := map[string]int{}
+	for _, s := range ordered {
+		for _, id := range logSectionChannels(s) {
+			if _, ok := index[id]; ok {
+				continue
+			}
+			index[id] = len(table)
+			table = append(table, map[string]string{"label": labels[id].Label, "color": labels[id].Color})
+		}
+	}
+	return table, index, nil
 }

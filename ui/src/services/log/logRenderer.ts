@@ -59,6 +59,10 @@ export interface RenderMessageNode {
   whisper: { targets: LogWhisperTarget[] } | null;
   quote: LogQuotePresentation | null;
   imageWidths?: Record<string, number>;
+  /** 来源频道键：设计态为频道 ID，公开态为 channel:<下标>；旧快照缺省。 */
+  channelKey?: string;
+  /** 所在片段合并了多个频道（auto 频道标识只在此时显示）。 */
+  channelMulti?: boolean;
 }
 
 export interface RenderElementNode {
@@ -122,10 +126,20 @@ export const designStyleFromPackage = (pkg: LogStylePackage, themeTokens: Record
   };
 };
 
+// 渲染器层 token：不依赖样式包声明，任何样式包都可使用（服务端 validLogRendererToken 同规则）。
+export const LOG_CHANNEL_MARKERS = ['auto', 'sidebar', 'tint', 'tag', 'none'] as const;
+export type LogChannelMarker = typeof LOG_CHANNEL_MARKERS[number];
+export const LOG_CHANNEL_TINT_DEFAULT = 12;
+export const LOG_CHANNEL_TINT_MAX = 30;
+const isRendererToken = (k: string, v: unknown): v is LogTokenValue =>
+  (k === 'channelMarker' && typeof v === 'string' && (LOG_CHANNEL_MARKERS as readonly string[]).includes(v)) ||
+  (k === 'channelTint' && typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= LOG_CHANNEL_TINT_MAX);
+
 const pickKnownTokens = (base: Record<string, LogTokenValue>, overrides: Record<string, LogTokenValue>) => {
   const out: Record<string, LogTokenValue> = {};
   for (const [k, v] of Object.entries(overrides || {})) {
-    if (k in base && typeof base[k] === typeof v && isSafeTokenValue(v)) out[k] = v;
+    if (isRendererToken(k, v)) out[k] = v;
+    else if (k in base && typeof base[k] === typeof v && isSafeTokenValue(v)) out[k] = v;
   }
   return out;
 };
@@ -202,10 +216,10 @@ export const whisperMergeKey = (whisper: RenderMessageNode['whisper']) =>
 
 /** 引用属于单条消息，带引用的消息总是另起一组，合并不会隐藏引用。 */
 export const canMergeMessageNodes = (prev: RenderMessageNode | null, node: RenderMessageNode) =>
-  !!prev && !node.quote && prev.speakerKey === node.speakerKey && prev.variantKey === node.variantKey && prev.messageType === node.messageType &&
+  !!prev && !node.quote && (prev.channelKey || '') === (node.channelKey || '') && prev.speakerKey === node.speakerKey && prev.variantKey === node.variantKey && prev.messageType === node.messageType &&
   prev.speakerName === node.speakerName && whisperMergeKey(prev.whisper) === whisperMergeKey(node.whisper);
 
-export const designMessageToNode = (item: LogDesignMessage): RenderMessageNode => {
+export const designMessageToNode = (item: LogDesignMessage, channelMulti = false): RenderMessageNode => {
   const m = item.message;
   const presented = item.presentation?.embed;
   // 只有服务端展开的站内嵌入替换正文；普通消息始终走聊天现有 TipTap 渲染，
@@ -237,6 +251,8 @@ export const designMessageToNode = (item: LogDesignMessage): RenderMessageNode =
     clues: presented ? cluesOf(String(presented.kind || ''), presented.clues) : [],
     whisper: whisperOf(item.presentation?.whisper),
     quote: quoteOf(item.presentation?.quote),
+    channelKey: m.channel?.id || undefined,
+    channelMulti,
   };
 };
 
@@ -297,6 +313,18 @@ export const designElementToNode = (e: LogElement): RenderElementNode => {
   };
 };
 
+/** 公开文档频道键；显示规则中的 match.channelId 使用同一形式。 */
+export const publicChannelKey = (index: number) => `channel:${index}`;
+
+/** 公开文档频道表 → 频道键映射；旧快照没有频道表时返回空映射（不显示频道标识）。 */
+export const publicChannelMarks = (channels: Array<{ label: string; color: string }> | undefined): Record<string, LogChannelPresentation> => {
+  const out: Record<string, LogChannelPresentation> = {};
+  (channels || []).forEach((c, i) => {
+    if (c && typeof c.label === 'string') out[publicChannelKey(i)] = { label: c.label, color: typeof c.color === 'string' ? c.color : '' };
+  });
+  return out;
+};
+
 const PUBLIC_IMG = /^\/api\/v1\/public\/log\/[a-z0-9]{4,64}\/assets\/([a-f0-9]{32})$/;
 
 /** 公开正文中的资源路径转换为 pub 令牌；其他图片一律替换为占位。 */
@@ -319,7 +347,8 @@ export const publicHtmlToBody = (html: string): { html: string; assets: string[]
   return { html: box.innerHTML, assets };
 };
 
-export const publicNodeToRender = (node: LogPublicNode): RenderNode => {
+/** multiChannel：节点所在片段在发布文档中标记为合并多频道。 */
+export const publicNodeToRender = (node: LogPublicNode, multiChannel = false): RenderNode => {
   if (node.kind === 'message') {
     const body = publicHtmlToBody(node.bodyHtml);
     const avatar = node.speaker.avatarAssetKey ? `pub:${node.speaker.avatarAssetKey}` : null;
@@ -346,6 +375,8 @@ export const publicNodeToRender = (node: LogPublicNode): RenderNode => {
       clues: cluesOf(typeof node.embed === 'string' ? node.embed : null, node.clues),
       whisper: whisperOf(node.whisper),
       quote: quoteOf(node.quote),
+      channelKey: typeof node.channelIndex === 'number' && Number.isInteger(node.channelIndex) && node.channelIndex >= 0 ? publicChannelKey(node.channelIndex) : undefined,
+      channelMulti: multiChannel,
     };
   }
   const content = node.content || {};
@@ -373,6 +404,9 @@ export const publicNodeToRender = (node: LogPublicNode): RenderNode => {
 
 export interface TocEntry { targetId: string; text: string; level: number }
 
+/** 频道显示名与颜色（#RRGGBB），由调用方按 channelMarks 或公开频道表解析。 */
+export interface LogChannelPresentation { label: string; color: string }
+
 export interface BuildOptions {
   style: RenderStyle | null;
   page: LogPageSettings;
@@ -386,6 +420,8 @@ export interface BuildOptions {
   imageWidths?: Record<string, number>;
   templateSelection?: Pick<LogDraft, 'displayRules' | 'messageTemplateOverrides'>;
   messageImageLayout?: LogDraft['messageImageLayout'];
+  /** 频道键 → 显示名与颜色；缺省时不输出频道标识。 */
+  channels?: Record<string, LogChannelPresentation>;
 }
 
 export interface BuildResult {
@@ -396,7 +432,8 @@ export interface BuildResult {
 }
 
 const matchesDisplayRule = (match: LogDisplayRule['match'], n: RenderMessageNode): boolean =>
-  !!(match.messageType || match.identityId || match.userId || match.variantId) &&
+  !!(match.messageType || match.identityId || match.userId || match.variantId || match.channelId) &&
+  (!match.channelId || match.channelId === n.channelKey) &&
   (!match.messageType || match.messageType === n.messageType) &&
   (!match.identityId || match.identityId === n.identityKey) &&
   (!match.userId || match.userId === n.userKey) &&
@@ -485,6 +522,8 @@ export const buildFrameDocument = (opts: BuildOptions): BuildResult => {
   const merge = opts.page.mergeNeighbors;
   let prev: RenderMessageNode | null = null;
   let prevTemplateId: string | null = null;
+  // 频道切换后的第一条消息带频道名；元素不打断频道连续性。
+  let prevChannel: string | undefined;
   const messageTemplates = new Set(library ? messageTemplateIds(library) : []);
 
   for (const node of opts.nodes) {
@@ -528,13 +567,25 @@ export const buildFrameDocument = (opts: BuildOptions): BuildResult => {
       if (node.clues.length) attrs['data-log-clue-kind'] = clueTemplateFields(node.clues)['clue.kind'];
       if (merged) attrs['data-log-merged'] = '1';
       if (node.movable) attrs['data-log-movable'] = '1';
+      const vars: Record<string, string> = node.speakerColor ? { '--log-speaker-color': node.speakerColor } : {};
+      const channel = node.channelKey ? opts.channels?.[node.channelKey] : undefined;
+      if (node.channelKey && channel) {
+        attrs['data-log-channel'] = node.channelKey.startsWith('channel:') ? node.channelKey.slice(8) : node.channelKey;
+        if (HEX.test(channel.color)) vars['--log-channel-color'] = channel.color.slice(0, 7);
+        if (node.channelMulti) attrs['data-log-channel-multi'] = '1';
+        if (node.channelKey !== prevChannel) {
+          attrs['data-log-channel-start'] = '1';
+          html = `<span class="log-channel-label">${escapeHtml(channel.label)}</span>` + html;
+        }
+      }
+      prevChannel = node.channelKey;
       blocks.push({
         id: node.id,
         kind: 'message',
         html,
         classes: merged ? ['log-merged'] : [],
         attrs,
-        vars: node.speakerColor ? { '--log-speaker-color': node.speakerColor } : {},
+        vars,
         breakBefore: false,
         breakAfter: false,
       });
@@ -593,7 +644,11 @@ export const buildFrameDocument = (opts: BuildOptions): BuildResult => {
     '--log-line-height': String(opts.page.lineHeight),
   };
   const rootAttrs: Record<string, string> = {};
-  for (const [k, v] of Object.entries(opts.style?.tokens || {})) {
+  const tokens = opts.style?.tokens || {};
+  rootAttrs['data-log-channelmarker'] = isRendererToken('channelMarker', tokens.channelMarker) ? String(tokens.channelMarker) : 'auto';
+  rootVars['--log-channeltint'] = String(isRendererToken('channelTint', tokens.channelTint) ? tokens.channelTint : LOG_CHANNEL_TINT_DEFAULT);
+  for (const [k, v] of Object.entries(tokens)) {
+    if (k === 'channelMarker' || k === 'channelTint') continue;
     if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(k) || !isSafeTokenValue(v)) continue;
     if (typeof v === 'boolean') rootAttrs[`data-log-${k.toLowerCase()}`] = v ? 'true' : 'false';
     else rootVars[`--log-${k}`] = String(v);
@@ -698,6 +753,8 @@ export const composeDesignSection = (
   nodeCache: Map<string, DesignNodeCacheEntry>,
   /** 草稿中的工程正文（messageContentOverrides）；只替换渲染用正文，不改原消息对象。 */
   contentOverrides?: Record<string, string>,
+  /** 片段合并了多个频道。 */
+  multiChannel = false,
 ): SectionComposition => {
   const nodes: RenderNode[] = [];
   const anchorStates = new Map<string, AnchorState>();
@@ -716,11 +773,11 @@ export const composeDesignSection = (
       const source = messages[index];
       const override = contentOverrides?.[source.message.id];
       const item = override === undefined || override === source.message.content ? source : { ...source, message: { ...source.message, content: override } };
-      const cacheKey = `${item.version}:${item.capabilities.reorder ? 1 : 0}`;
+      const cacheKey = `${item.version}:${item.capabilities.reorder ? 1 : 0}:${multiChannel ? 1 : 0}`;
       let cached = nodeCache.get(item.message.id);
       // 展示投影（便签/线索内容、引用）可在原消息版本不变时变化；重载后按对象身份失效。
       if (!cached || cached.key !== cacheKey || cached.presentation !== item.presentation || cached.content !== item.message.content) {
-        cached = { key: cacheKey, presentation: item.presentation, content: item.message.content, node: designMessageToNode(item) };
+        cached = { key: cacheKey, presentation: item.presentation, content: item.message.content, node: designMessageToNode(item, multiChannel) };
         nodeCache.set(item.message.id, cached);
       }
       nodes.push(cached.node);

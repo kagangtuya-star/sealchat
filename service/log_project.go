@@ -38,6 +38,8 @@ type LogCapabilities struct {
 	// SupportsCollaboration declares presence, message edit locks and per-user bookmarks.
 	SupportsCollaboration  bool `json:"supportsCollaboration"`
 	SupportsReorderHistory bool `json:"supportsReorderHistory"`
+	// SupportsMultiChannelSources: sections may merge channelIds into one timeline.
+	SupportsMultiChannelSources bool `json:"supportsMultiChannelSources"`
 }
 type LogManagement struct {
 	LayoutSlug string `json:"layoutSlug"`
@@ -112,22 +114,26 @@ func logWorldAccess(worldID, userID string, management bool) (*model.WorldModel,
 
 func logCheckSources(project *model.LogProjectModel, userID string) error {
 	var draft struct {
-		Sections []struct {
-			Source struct {
-				ChannelID string `json:"channelId"`
-			} `json:"source"`
-		} `json:"sections"`
+		Sections []LogSection `json:"sections"`
 	}
 	if err := json.Unmarshal([]byte(project.DraftJSON), &draft); err != nil {
 		return err
 	}
 	seen := map[string]bool{}
+	ids := []string{}
 	for _, section := range draft.Sections {
-		id := section.Source.ChannelID
-		if seen[id] {
-			continue
+		channels := logSectionChannels(section)
+		if len(channels) == 0 {
+			channels = []string{""}
 		}
-		seen[id] = true
+		for _, id := range channels {
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+	for _, id := range ids {
 		var channel model.ChannelModel
 		if err := model.GetDB().Where("id = ? AND world_id = ? AND status = ? AND is_private = ?", id, project.WorldID, model.ChannelStatusActive, false).Take(&channel).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -144,7 +150,7 @@ func logCheckSources(project *model.LogProjectModel, userID string) error {
 
 func logProjectContext(p *model.LogProjectModel, w *model.WorldModel, admin bool) (*LogProjectContext, error) {
 	result := &LogProjectContext{ProjectID: p.ID, WorldID: p.WorldID, Enabled: p.Enabled, DraftVersion: p.DraftVersion, Draft: json.RawMessage(p.DraftJSON), Capabilities: LogCapabilities{
-		EditDraft: true, ManageSources: admin, ManageLinks: admin, Publish: admin, EditOwnMessages: true, EditOthersMessages: admin && w.AllowAdminEditMessages, BulkAppearance: true, SupportsContentOverrides: true, SupportsCollaboration: true, SupportsReorderHistory: true,
+		EditDraft: true, ManageSources: admin, ManageLinks: admin, Publish: admin, EditOwnMessages: true, EditOthersMessages: admin && w.AllowAdminEditMessages, BulkAppearance: true, SupportsContentOverrides: true, SupportsCollaboration: true, SupportsReorderHistory: true, SupportsMultiChannelSources: true,
 	}}
 	if p.ActiveReleaseID != "" {
 		id := p.ActiveReleaseID

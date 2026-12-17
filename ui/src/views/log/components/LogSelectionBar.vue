@@ -30,6 +30,8 @@ const props = defineProps<{
   busy: boolean;
   isFirst: boolean;
   isLast: boolean;
+  /** 上移/下移不可用时的专用提示（合并多频道片段：只能在同频道内调整）。 */
+  edgeTip?: string;
   relocatingCount?: number;
   templateIds: string[];
   templateOverrides: Record<string, string>;
@@ -119,10 +121,10 @@ const onMore = (key: string) => {
         <n-icon :component="Palette" size="16" />
       </button>
       <span class="log-ctx__sep" />
-      <button type="button" class="log-ctx__btn" :disabled="busy || !caps?.reorder || isFirst" :title="tip('上移', caps?.reorder, reorderWhy)" aria-label="上移" @click="emit('move', -1)">
+      <button type="button" class="log-ctx__btn" :disabled="busy || !caps?.reorder || isFirst" :title="caps?.reorder && isFirst && edgeTip ? `上移：${edgeTip}` : tip('上移', caps?.reorder, reorderWhy)" aria-label="上移" @click="emit('move', -1)">
         <n-icon :component="ArrowUp" size="16" />
       </button>
-      <button type="button" class="log-ctx__btn" :disabled="busy || !caps?.reorder || isLast" :title="tip('下移', caps?.reorder, reorderWhy)" aria-label="下移" @click="emit('move', 1)">
+      <button type="button" class="log-ctx__btn" :disabled="busy || !caps?.reorder || isLast" :title="caps?.reorder && isLast && edgeTip ? `下移：${edgeTip}` : tip('下移', caps?.reorder, reorderWhy)" aria-label="下移" @click="emit('move', 1)">
         <n-icon :component="ArrowDown" size="16" />
       </button>
       <button type="button" class="log-ctx__btn has-text" :disabled="busy || !caps?.reorder" :title="tip('重定位', caps?.reorder, reorderWhy)" @click="emit('relocate')">

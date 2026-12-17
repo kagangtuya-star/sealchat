@@ -85,6 +85,7 @@ import { planBatchStep } from '../logBatchOps';
 import { planElementDrop, planMessageDrop, type DraftPlacement, type FailedElementMove, type LogDropPlan } from '../logDropOps';
 import type { LogImageRef } from '../logAssetRefs';
 import { chapterTitle, chapterViews, sectionLabel } from '../logChapterOps';
+import { CROSS_CHANNEL_TIP, channelLegend, draftUsesMultiChannel, isMultiChannel, resolveChannelMark, sectionChannels, sectionHasChannel, singleChannelOf } from '../logChannels';
 import LogPreviewFrame from './LogPreviewFrame.vue';
 import LogSelectionBar from './LogSelectionBar.vue';
 import LogMultiSelectBar from './LogMultiSelectBar.vue';
@@ -155,7 +156,7 @@ const visualTitle = computed(() => currentChapter.value?.title || '');
 // 只有出现多来源章节时才需要频道名来区分片段；读取失败时退回频道 id。
 const channelNames = shallowRef<Map<string, string>>(new Map());
 let channelNamesRequested = false;
-watch(() => chapters.value.some((c) => c.sections.length > 1), async (needed) => {
+watch(() => chapters.value.some((c) => c.sections.length > 1) || draftUsesMultiChannel(draft.value), async (needed) => {
   if (!needed || channelNamesRequested) return;
   channelNamesRequested = true;
   try {
@@ -394,7 +395,17 @@ const nodeCache = new Map<string, DesignNodeCacheEntry>();
 const composition = computed(() => {
   const sec = querySection.value;
   if (!sec) return null;
-  return composeDesignSection(sec.id, visualTitle.value, win.items.value, draft.value.elements, win.complete.value, nodeCache, draft.value.messageContentOverrides);
+  return composeDesignSection(sec.id, visualTitle.value, win.items.value, draft.value.elements, win.complete.value, nodeCache, draft.value.messageContentOverrides, isMultiChannel(sec.source));
+});
+/** 当前片段的频道显示名与颜色（channelMarks 覆盖，否则频道原名与默认色），交给渲染器输出频道标识。 */
+const frameChannels = computed(() => {
+  const sec = querySection.value;
+  const out: Record<string, { label: string; color: string }> = {};
+  for (const id of sec ? sectionChannels(sec.source) : []) {
+    const mark = resolveChannelMark(draft.value, id, sourceChannelName);
+    out[id] = { label: mark.label, color: mark.color };
+  }
+  return out;
 });
 const orderedIds = computed(() => composition.value?.nodes.map((n) => n.id) || []);
 
@@ -434,6 +445,7 @@ const rebuild = (force = false) => {
     imageWidths: d.imageWidths,
     messageImageLayout: d.messageImageLayout,
     templateSelection: d,
+    channels: frameChannels.value,
   });
   result.doc.sectionComplete = win.complete.value;
   const json = JSON.stringify(result.doc);
@@ -444,7 +456,7 @@ const rebuild = (force = false) => {
   lastDocJson = json;
   frame.value = { doc: result.doc, assetTokens: result.assetTokens, issues: result.issues, revision: ++frameRevision };
 };
-watch([composition, activePkg, () => draft.value.page, () => draft.value.themeTokens, () => draft.value.title, () => draft.value.imageWidths, () => draft.value.messageImageLayout, () => draft.value.displayRules, () => draft.value.messageTemplateOverrides], () => {
+watch([composition, activePkg, () => draft.value.page, () => draft.value.themeTokens, () => draft.value.title, () => draft.value.imageWidths, () => draft.value.messageImageLayout, () => draft.value.displayRules, () => draft.value.messageTemplateOverrides, frameChannels], () => {
   if (buildTimer) clearTimeout(buildTimer);
   buildTimer = setTimeout(() => {
     buildTimer = null;
@@ -745,25 +757,47 @@ const collabTitle = computed(() => collab.others.value.map((p) => `${presenceNam
 // ---- 原消息命令 ----
 const busy = ref(false);
 const sourceChannelId = computed(() => querySection.value?.source.channelId || '');
+/** 当前片段合并了多个频道：命令按消息自身的频道发送，排序只在同频道内进行。 */
+const sectionMulti = computed(() => !!querySection.value && isMultiChannel(querySection.value.source));
+/** 旧服务端不认识 channelIds：多频道片段只读，不发送排序命令。 */
+const multiReadonly = computed(() => sectionMulti.value && !caps.value.supportsMultiChannelSources);
+const itemChannel = (item: LogDesignMessage) => item.message.channel?.id || sourceChannelId.value;
+// 撤销链：单频道片段按频道串联（与旧行为一致）；合并片段按“片段 + 频道”串联。
+// 链头保存服务端回执；版本比较以片段的来源版本为准（合并片段是不透明的散列，只比较相等）。
 const sourceHeads = new Map<string, LogReorderHistoryReceipt>();
-watch(draftCtl.historyEpoch, () => sourceHeads.clear(), { flush: 'sync' });
-watch([win.sourceVersion, sourceChannelId, busy, draftCtl.historyBusy], ([version, channel, pending, replaying]) => {
-  const head = sourceHeads.get(channel);
-  // 失败的消息窗口刷新可能仍显示自己的旧版本，只有更新的来源版本才是外部修改。
-  if (head && version !== null && !pending && !replaying && version > head.source_version) draftCtl.clearHistory();
+const sectionVersions = new Map<string, number>();
+const historyHeadKey = (sec: LogSection, channel: string) => isMultiChannel(sec.source) ? `${sec.id}\u0001${channel}` : channel;
+const historyVersionKey = (sec: LogSection, channel: string) => isMultiChannel(sec.source) ? `section\u0001${sec.id}` : channel;
+watch(draftCtl.historyEpoch, () => {
+  sourceHeads.clear();
+  sectionVersions.clear();
+}, { flush: 'sync' });
+watch([win.sourceVersion, () => querySection.value, busy, draftCtl.historyBusy], ([version, sec, pending, replaying]) => {
+  if (!sec) return;
+  const known = sectionVersions.get(historyVersionKey(sec, sec.source.channelId));
+  // 失败的消息窗口刷新可能仍显示自己的旧版本，只有更新的来源版本才是外部修改；
+  // 合并片段的版本是散列，任何不同都视为外部修改。
+  if (known !== undefined && version !== null && !pending && !replaying
+    && (isMultiChannel(sec.source) ? version !== known : version > known)) draftCtl.clearHistory();
 });
 const commitReorderHistory = (
   pid: string, sec: LogSection, placements: DraftPlacement[],
   send: (payload: LogMessageReorderDraft) => Promise<{ draft_version?: number; history?: LogReorderHistoryReceipt }>,
-  afterCommit: () => void, visualStep = false,
+  afterCommit: () => void, visualStep = false, channel = sec.source.channelId,
 ) => {
-  const channel = sec.source.channelId;
+  const headKey = historyHeadKey(sec, channel);
+  const versionKey = historyVersionKey(sec, channel);
+  const remember = (receipt: LogReorderHistoryReceipt) => {
+    sourceHeads.set(headKey, receipt);
+    sectionVersions.set(versionKey, receipt.source_version);
+  };
   return draftCtl.placeElements(placements, async expectedVersion => {
     const messagePlacements = placements.filter((placement): placement is LogElementPlacement => placement.anchor.kind === 'message');
     if (messagePlacements.length !== placements.length) throw new Error('消息移动的元素落点无效');
     const sourceVersion = win.sourceVersion.value;
-    const head = sourceHeads.get(channel);
-    if (!sourceVersion || (head && head.source_version !== sourceVersion)) {
+    const head = sourceHeads.get(headKey);
+    const known = sectionVersions.get(versionKey);
+    if (!sourceVersion || (known !== undefined && known !== sourceVersion)) {
       throw new Error('来源消息版本已变化，请刷新后重试');
     }
     const result = await send({ projectId: pid, sectionId: sec.id, expectedVersion, placements: messagePlacements, visualStep,
@@ -775,13 +809,13 @@ const commitReorderHistory = (
     return { draftVersion: result.draft_version, history: result.history };
   }, afterCommit, 'command', (result) => {
     let token = result.history.token;
-    sourceHeads.set(channel, result.history);
+    remember(result.history);
     if (!result.history.changed) return;
     let attempt: { expectedVersion: number; sourceHead: string; clientOpId: string } | undefined;
     return async () => {
       const epoch = draftCtl.historyEpoch.value;
       await draftCtl.placeElements([], async expectedVersion => {
-        const head = sourceHeads.get(channel);
+        const head = sourceHeads.get(headKey);
         if (projectId.value !== pid || !caps.value.editDraft || !head) throw new Error('工程、权限或来源已变化，无法恢复排序');
         if (attempt?.expectedVersion !== expectedVersion || attempt.sourceHead !== head.token) {
           attempt = { expectedVersion, sourceHead: head.token, clientOpId: newClientOpId('reorder-restore') };
@@ -794,27 +828,28 @@ const commitReorderHistory = (
             && projectId.value === pid && epoch === draftCtl.historyEpoch.value) {
             draftCtl.clearHistory();
             // Other sources are loaded afresh when selected.
-            if (sourceChannelId.value === channel) win.scheduleReload(0, true);
+            if (querySection.value && sectionHasChannel(querySection.value.source, channel)) win.scheduleReload(0, true);
           }
           throw error;
         }
       }, undefined, 'replay').then(restored => {
         if (projectId.value !== pid || epoch !== draftCtl.historyEpoch.value) return;
         token = restored.history.token;
-        sourceHeads.set(channel, restored.history);
+        remember(restored.history);
         attempt = undefined;
       });
       await win.load({ preserveWindow: true });
     };
   });
 };
-const target = (item: LogDesignMessage) => ({ channelId: sourceChannelId.value, messageId: item.message.id, expectedVersion: item.version });
+const target = (item: LogDesignMessage) => ({ channelId: itemChannel(item), messageId: item.message.id, expectedVersion: item.version });
 const utils = useUtilsStore();
 const jumpToSource = (messageId: string) => {
   if (busy.value) return;
   const worldId = props.context.worldId;
-  const channelId = sourceChannelId.value;
-  if (!worldId || !channelId || !messageId || !win.byId(messageId)) {
+  const source = win.byId(messageId);
+  const channelId = source ? itemChannel(source) : '';
+  if (!worldId || !channelId || !messageId || !source) {
     toast.warning('无法生成源消息链接：消息或来源信息缺失');
     return;
   }
@@ -837,6 +872,8 @@ const runCommand = async (label: string, fn: () => Promise<unknown>, after: () =
   } catch (error) {
     if (isLogError(error, 'VERSION_CONFLICT') && draftCtl.status.value === 'conflict') {
       toast.warning(draftCtl.lastError.value);
+    } else if (isLogError(error, 'CROSS_CHANNEL_REORDER')) {
+      toast.warning(CROSS_CHANNEL_TIP);
     } else if (isLogError(error, 'VERSION_CONFLICT') || isLogError(error, 'SOURCE_CHANGED')) {
       toast.warning('消息已在别处被修改，已重新加载最新内容');
       win.scheduleReload(0, true);
@@ -860,13 +897,31 @@ const visualDestination = (ids: string[], target: VisualTarget) => {
   if (!nodes.some(n => n.id === target.id && n.kind === target.kind)) return;
   const plan = planMessageDrop(nodes, draft.value.elements, sec.id, ids, target.id, target.side);
   if (!plan || (plan.placements.length && (!caps.value.editDraft || draftCtl.status.value === 'conflict'))) return;
+  const channel = isMultiChannel(sec.source) ? sameChannelOfIds(ids) : undefined;
+  if (channel === null || multiReadonly.value) return;
   // Visible neighbors may straddle filtered-out messages. Name the target side;
   // the database resolves its real opposite neighbor.
   const anchor = target.kind === 'element' ? draft.value.elements.find(e => `el-${e.id}` === target.id)?.anchor : null;
   const after = anchor ? anchor.kind === 'sectionEnd' || (anchor.kind === 'message' && anchor.side === 'after') : target.side === 'after';
   if (after && plan.afterId) delete plan.beforeId;
   else if (plan.beforeId) delete plan.afterId;
+  if (channel) {
+    // 合并时间线：只能放到同频道消息旁；消息位置由服务端按发送时间重新合并，元素不随之改锚。
+    const neighbor = plan.afterId || plan.beforeId;
+    const neighborItem = neighbor ? win.byId(neighbor) : undefined;
+    if (!neighborItem || itemChannel(neighborItem) !== channel) return;
+    plan.placements = [];
+  }
   return plan;
+};
+/** 一组消息共同的频道；混合频道返回 null。 */
+const sameChannelOfIds = (ids: string[]) => singleChannelOf(ids.map((id) => {
+  const it = win.byId(id);
+  return it ? itemChannel(it) : null;
+}));
+/** 合并片段中移动后的落位由服务端合并决定：重载后滚动到被移动的消息并闪烁提示。 */
+const revealMovedInMergedSection = (ids: string[]) => {
+  if (sectionMulti.value && ids[0]) relocateScrollId = ids[0];
 };
 const executeVisualMove = (items: LogDesignMessage[], plan: LogDropPlan, destination: VisualTarget, done?: () => void) => {
   const sec = querySection.value!;
@@ -877,6 +932,7 @@ const executeVisualMove = (items: LogDesignMessage[], plan: LogDropPlan, destina
   const commandTarget = target(items[0]);
   const batchInput = batchTarget(items);
   const ids = items.map(it => it.message.id);
+  const merged = isMultiChannel(sec.source);
   const source = JSON.stringify(sec.source);
   const current = () => projectId.value === pid && querySection.value?.id === sec.id && JSON.stringify(currentSection.value?.source) === source;
   if (caps.value.supportsReorderHistory) {
@@ -885,9 +941,10 @@ const executeVisualMove = (items: LogDesignMessage[], plan: LogDropPlan, destina
         || JSON.stringify(visualDestination(ids, destination)) !== JSON.stringify(plan)) throw new Error('来源、权限或落点已变化，请重新选择');
       return single ? reorderLogMessage(commandTarget, plan, payload) : relocateMessagesBatch(batchInput, batch, payload);
     }, () => {
-      if (current() && (plan.beforeId || plan.afterId)) win.placeLocal(ids, plan);
-    }), async () => {
+      if (current() && !merged && (plan.beforeId || plan.afterId)) win.placeLocal(ids, plan);
+    }, false, commandTarget.channelId), async () => {
       if (!current()) return;
+      revealMovedInMergedSection(ids);
       await afterBatchMove(items, !!(plan.beforeId || plan.afterId));
       done?.();
     });
@@ -899,10 +956,11 @@ const executeVisualMove = (items: LogDesignMessage[], plan: LogDropPlan, destina
     return single ? (await reorderLogMessage(commandTarget, plan, payload)).draft_version
       : (await relocateMessagesBatch(batchInput, batch, payload)).draft_version!;
   }, () => {
-    if (current() && (plan.beforeId || plan.afterId)) win.placeLocal(ids, plan);
+    if (current() && !merged && (plan.beforeId || plan.afterId)) win.placeLocal(ids, plan);
   }) : single ? reorderMessage(commandTarget, plan) : relocateMessagesBatch(batchInput, batch);
   return runCommand('移动', send, () => {
     if (projectId.value !== pid || querySection.value?.id !== sec.id) return;
+    revealMovedInMergedSection(ids);
     afterBatchMove(items, !!(plan.beforeId || plan.afterId));
     done?.();
   });
@@ -948,6 +1006,7 @@ const onDrop = (nodeId: string, targetId: string, side: 'before' | 'after') => {
   const destination = { id: targetId, kind: node.kind, side };
   const plan = visualDestination([nodeId], destination);
   if (plan) return executeVisualMove([item], plan, destination);
+  if (sectionMulti.value) toast.info(CROSS_CHANNEL_TIP);
 };
 
 interface LogRelocateState {
@@ -956,7 +1015,10 @@ interface LogRelocateState {
   target: VisualTarget | null;
 }
 const relocation = ref<LogRelocateState>({ active: false, sourceMessageIds: [], target: null });
-const frameRelocation = computed(() => relocation.value.active ? { sourceMessageIds: relocation.value.sourceMessageIds.slice() } : null);
+const frameRelocation = computed(() => relocation.value.active ? {
+  sourceMessageIds: relocation.value.sourceMessageIds.slice(),
+  channel: sectionMulti.value ? sameChannelOfIds(relocation.value.sourceMessageIds) : null,
+} : null);
 let relocateDialog: ReturnType<typeof dialog.warning> | null = null;
 let relocateScrollId: string | null = null;
 const cancelRelocate = () => {
@@ -968,7 +1030,11 @@ const cancelRelocate = () => {
 const startRelocate = (ids: string[]) => {
   const multi = selection.multi.value;
   if (busy.value || previewPublish.value || !ids.length || (!multi && ids.length !== 1) || ids.length > 200) return;
-  if (ids.some((id) => !win.byId(id)?.capabilities.reorder)) return;
+  if (ids.some((id) => !win.byId(id)?.capabilities.reorder) || multiReadonly.value) return;
+  if (sectionMulti.value && !sameChannelOfIds(ids)) {
+    toast.info(CROSS_CHANNEL_TIP);
+    return;
+  }
   cancelRelocate();
   if (!multi) selection.select(ids[0]);
   const picked = new Set(ids);
@@ -1013,7 +1079,7 @@ const pickRelocateTarget = (targetId: string | null, side: 'before' | 'after' = 
   if (!node) return;
   const target: VisualTarget = { id: targetId, kind: node.kind, side: node.kind === 'message' ? 'after' : side };
   const destination = relocateDestination(target);
-  if (!destination) { toast.info('无法移到此位置，请选择其他落点'); return; }
+  if (!destination) { toast.info(sectionMulti.value ? CROSS_CHANNEL_TIP : '无法移到此位置，请选择其他落点'); return; }
   const expectedPlan = JSON.stringify(destination.plan);
   relocation.value.target = target;
   const sources = relocation.value.sourceMessageIds;
@@ -1052,18 +1118,48 @@ watch([win.items, orderedIds, () => caps.value.editDraft], () => {
 // ---- 多选模式：工作台局部瞬时状态；批量命令按整个选中集合一次提交，不做部分执行 ----
 const multiMode = computed(() => selection.multi.value);
 const selectedSet = computed(() => new Set(selection.messageIds.value));
-const multiAtTop = computed(() => {
-  const plan = planBatchStep(windowOrder.value, selectedSet.value, -1, {
-    nodes: composition.value?.nodes || [], elements: draft.value.elements, sectionId: querySection.value?.id || '',
+/**
+ * 一步上移/下移的计划。合并片段：选中消息必须同属一个频道，只在该频道的顺序内跨过一条同频道消息
+ * （其他频道的消息与元素都被跳过，元素不改锚）；没有同频道邻居时返回 null。
+ */
+const stepPlan = (dir: -1 | 1) => {
+  const sec = querySection.value;
+  if (sec && isMultiChannel(sec.source)) {
+    const channel = singleChannelOf(selectedMessages.value.map(itemChannel));
+    if (!channel || multiReadonly.value) return null;
+    const order = win.items.value.filter((it) => itemChannel(it) === channel).map((it) => it.message.id);
+    return planBatchStep(order, selectedSet.value, dir);
+  }
+  return planBatchStep(windowOrder.value, selectedSet.value, dir, {
+    nodes: composition.value?.nodes || [], elements: draft.value.elements, sectionId: sec?.id || '',
   });
+};
+const stepBlocked = (dir: -1 | 1) => {
+  const plan = stepPlan(dir);
   return !plan || (!!plan.placements?.length && (!caps.value.editDraft || draftCtl.paused.value || draftCtl.status.value === 'conflict'));
+};
+const multiAtTop = computed(() => stepBlocked(-1));
+/** 合并片段里上移/下移不可用时的统一提示。 */
+const stepEdgeTip = computed(() => sectionMulti.value ? CROSS_CHANNEL_TIP : '');
+
+// ---- 合并片段的频道图例：已加载消息数；点击聚焦一个频道（其他频道淡化），Esc 清除 ----
+const channelLegendEntries = computed(() => {
+  const sec = querySection.value;
+  if (!sec || !isMultiChannel(sec.source)) return [];
+  return channelLegend(sectionChannels(sec.source), win.items.value.map(itemChannel), (id) => resolveChannelMark(draft.value, id, sourceChannelName));
 });
-const multiAtBottom = computed(() => {
-  const plan = planBatchStep(windowOrder.value, selectedSet.value, 1, {
-    nodes: composition.value?.nodes || [], elements: draft.value.elements, sectionId: querySection.value?.id || '',
-  });
-  return !plan || (!!plan.placements?.length && (!caps.value.editDraft || draftCtl.paused.value || draftCtl.status.value === 'conflict'));
+const channelFocus = ref<string | null>(null);
+const channelFocusAnnouncement = ref('');
+const setChannelFocus = (id: string | null) => {
+  channelFocus.value = id;
+  const entry = id ? channelLegendEntries.value.find((e) => e.id === id) : null;
+  channelFocusAnnouncement.value = entry ? `仅突出显示 ${entry.label} 频道` : '已取消频道突出显示';
+};
+watch(() => querySection.value?.id + JSON.stringify(querySection.value?.source.channelIds || []), () => {
+  channelFocus.value = null;
+  channelFocusAnnouncement.value = '';
 });
+const multiAtBottom = computed(() => stepBlocked(1));
 let batchDialog: ReturnType<typeof dialog.warning> | null = null;
 const closeBatchDialog = () => {
   batchDialog?.destroy();
@@ -1091,9 +1187,10 @@ const exitMulti = () => {
 };
 
 const batchTarget = (items: LogDesignMessage[]) => ({
-  channelId: sourceChannelId.value,
+  channelId: items[0] ? itemChannel(items[0]) : sourceChannelId.value,
   items: items.map((it) => ({ messageId: it.message.id, expectedVersion: it.version })),
 });
+const mixedChannels = computed(() => selectedMessages.value.length > 1 && !singleChannelOf(selectedMessages.value.map(itemChannel)));
 const afterBatchMove = (items: LogDesignMessage[], messageOrderChanged = true) => {
   // 纯元素落点以重载结果为准，不从客户端猜测消息版本。
   if (messageOrderChanged) items.forEach((it) => win.markOwnWrite(it.message.id, it.version + 1));
@@ -1106,10 +1203,8 @@ const moveMulti = (dir: -1 | 1) => {
   const items = selectedMessages.value.slice();
   const sec = querySection.value;
   if (busy.value || previewPublish.value || !sec || !canBatch(items, 'reorder')) return;
-  const selected = new Set(items.map(it => it.message.id));
-  const replan = () => planBatchStep(windowOrder.value, selected, dir, {
-    nodes: composition.value?.nodes || [], elements: draft.value.elements, sectionId: sec.id,
-  });
+  const merged = isMultiChannel(sec.source);
+  const replan = () => stepPlan(dir);
   const plan = replan();
   if (!plan || (plan.placements?.length && (!caps.value.editDraft || draftCtl.paused.value || draftCtl.status.value === 'conflict'))) return;
   const pid = projectId.value;
@@ -1118,7 +1213,7 @@ const moveMulti = (dir: -1 | 1) => {
   const input = batchTarget(items);
   const placements = plan.placements;
   const applyLocal = () => {
-    if (!current()) return;
+    if (!current() || merged) return;
     for (const group of plan.groups) {
       if (group.targetMessageId) win.placeLocal(group.messageIds, plan.placement === 'before'
         ? { beforeId: group.targetMessageId } : { afterId: group.targetMessageId });
@@ -1130,8 +1225,10 @@ const moveMulti = (dir: -1 | 1) => {
         || items.some(it => !win.byId(it.message.id)?.capabilities.reorder)
         || JSON.stringify(replan()) !== JSON.stringify(plan)) throw new Error('来源、权限或落点已变化，请重新选择');
       return relocateMessagesBatch(input, plan, payload);
-    }, applyLocal, true), () => {
-      if (current()) return afterBatchMove(items, plan.groups.some(group => !!group.targetMessageId));
+    }, applyLocal, true, input.channelId), () => {
+      if (!current()) return;
+      revealMovedInMergedSection(items.map(it => it.message.id));
+      return afterBatchMove(items, plan.groups.some(group => !!group.targetMessageId));
     });
   }
   const send = () => placements?.length ? draftCtl.placeElements(placements, async expectedVersion => {
@@ -1141,7 +1238,9 @@ const moveMulti = (dir: -1 | 1) => {
     return (await relocateMessagesBatch(input, plan, { projectId: pid, sectionId: sec.id, expectedVersion, placements, visualStep: true })).draft_version!;
   }, applyLocal) : relocateMessagesBatch(input, plan);
   return runCommand('移动', send, () => {
-    if (current()) return afterBatchMove(items, plan.groups.some(group => !!group.targetMessageId));
+    if (!current()) return;
+    revealMovedInMergedSection(items.map(it => it.message.id));
+    return afterBatchMove(items, plan.groups.some(group => !!group.targetMessageId));
   });
 };
 
@@ -1159,13 +1258,14 @@ const excludeMulti = () => {
 
 const removeMulti = () => {
   const items = selectedMessages.value.slice();
-  if (busy.value || !canBatch(items, 'remove')) return;
+  if (busy.value || mixedChannels.value || !canBatch(items, 'remove')) return;
+  const input = batchTarget(items);
   openBatchDialog('error', {
     title: '删除聊天原消息',
     content: `将从聊天记录中删除选中的 ${items.length} 条原消息。这不只是从 LOG 移除：频道中的这些消息也会被删除，且无法在这里恢复。若只想不在 LOG 中显示，请改用“排除”。`,
     positiveText: `删除 ${items.length} 条原消息`,
     negativeText: '取消',
-    onPositiveClick: () => runCommand('删除', () => removeMessagesBatch(batchTarget(items)), () => {
+    onPositiveClick: () => runCommand('删除', () => removeMessagesBatch(input), () => {
       items.forEach((it) => win.removeLocal(it.message.id));
       selection.clear();
       win.scheduleReload(300, true);
@@ -1439,6 +1539,7 @@ const onEscape = () => {
   else if (relocation.value.active) cancelRelocate();
   else if (batchDialog || editorShow.value || insertShow.value) return;
   else if (proofreadPanelRef.value?.escape()) return;
+  else if (channelFocus.value) setChannelFocus(null);
   else if (selection.multi.value) exitMulti();
   else selection.clear();
 };
@@ -2070,6 +2171,7 @@ onBeforeUnmount(() => {
           :relocation="frameRelocation"
           :collab-marks="collabMarks"
           :multi="multiMode"
+          :channel-focus="channelFocus"
           :selection="selection.selected.value"
           :history="historyAvailability"
           :proof-marks="previewPublish ? null : proofMarks"
@@ -2091,11 +2193,13 @@ onBeforeUnmount(() => {
               v-if="multiMode"
               key="multi"
               :messages="selectedMessages"
+              :mixed-channels="mixedChannels"
               :total="win.items.value.length"
               :has-element-target="composition?.nodes.some(n => n.kind === 'element')"
               :complete="win.complete.value"
               :at-top="multiAtTop"
               :at-bottom="multiAtBottom"
+              :edge-tip="stepEdgeTip"
               :can-manage-sources="caps.manageSources"
               :can-edit-draft="caps.editDraft"
               :template-ids="messageTemplates"
@@ -2124,6 +2228,7 @@ onBeforeUnmount(() => {
               :busy="busy"
               :is-first="multiAtTop"
               :is-last="multiAtBottom"
+              :edge-tip="stepEdgeTip"
               :relocating-count="relocation.active ? relocation.sourceMessageIds.length : 0"
               :template-ids="messageTemplates"
               :template-overrides="draft.messageTemplateOverrides || {}"
@@ -2167,6 +2272,24 @@ onBeforeUnmount(() => {
             <span>{{ presenceName(p) }} 正在编辑<span class="log-wb__editing-location">{{ sectionLocation(p.sectionId) || '未选择章节' }}</span></span>
           </button>
           <button v-if="editingPeers.length > 3" type="button" class="log-wb__editing-person" @click="openPanel('bookmarks')">另有 {{ editingPeers.length - 3 }} 位设计者正在编辑</button>
+        </div>
+
+        <div v-if="channelLegendEntries.length && !previewPublish" class="log-wb__float log-wb__legend" role="group" aria-label="频道图例：点击只突出显示该频道">
+          <button
+            v-for="entry in channelLegendEntries"
+            :key="entry.id"
+            type="button"
+            class="log-wb__legend-item"
+            :class="{ 'is-on': channelFocus === entry.id, 'is-dim': !!channelFocus && channelFocus !== entry.id }"
+            :aria-pressed="channelFocus === entry.id"
+            :title="channelFocus === entry.id ? `取消突出显示（Esc）` : `只突出显示 ${entry.label}`"
+            @click="setChannelFocus(channelFocus === entry.id ? null : entry.id)"
+          >
+            <i class="log-wb__legend-dot" :style="{ background: entry.color }" aria-hidden="true" />
+            <span class="log-wb__legend-label">{{ entry.label }}</span>
+            <span class="log-wb__legend-count" :aria-label="`已加载 ${entry.count} 条`">{{ entry.count }}</span>
+          </button>
+          <span class="log-wb__sr-only" aria-live="polite">{{ channelFocusAnnouncement }}</span>
         </div>
 
         <div v-if="sections.length" class="log-wb__float log-wb__float--zoom" role="group" aria-label="缩放">
@@ -2261,6 +2384,7 @@ onBeforeUnmount(() => {
               :can-edit="caps.editDraft"
               :library="styleLibrary"
               :bind="bindStyle"
+              :channel-name="sourceChannelName"
               @preview="(p: LogStylePackage | null) => (libraryPreview = p)"
               @open-studio="openStudio"
             />
@@ -2398,7 +2522,7 @@ onBeforeUnmount(() => {
       :position="editorPosition"
       :project-id="projectId"
       :section-id="querySection?.id || ''"
-      :channel-id="sourceChannelId"
+      :channel-id="editorItem ? itemChannel(editorItem) : sourceChannelId"
       :can-edit-draft="caps.editDraft"
       :content-override="editorContentOverride"
       @saved="onEditorSaved"
@@ -2435,6 +2559,8 @@ onBeforeUnmount(() => {
       :check-source-range="checkSourceRange"
       :world-id="context.worldId"
       :can-manage="caps.manageSources"
+      :multi-channel-supported="!!caps.supportsMultiChannelSources"
+      :can-edit-draft="caps.editDraft"
       :current-section-id="sectionId || null"
       @select="(id: string) => (sectionId = id)"
     />
@@ -2956,6 +3082,51 @@ onBeforeUnmount(() => {
 
 .log-wb__float--top > * {
   pointer-events: auto;
+}
+
+.log-wb__legend {
+  left: 12px;
+  bottom: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: calc(100% - 220px);
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--log-wb-chrome);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.14), 0 0 0 1px var(--log-wb-line);
+}
+
+.log-wb__legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 20px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.log-wb__legend-item:hover { background: color-mix(in srgb, var(--log-wb-accent) 8%, transparent); }
+.log-wb__legend-item:focus-visible { outline: 2px solid var(--log-wb-accent); outline-offset: 1px; }
+.log-wb__legend-item.is-on { background: color-mix(in srgb, var(--log-wb-accent) 14%, transparent); font-weight: 600; }
+.log-wb__legend-item.is-dim { opacity: 0.55; }
+.log-wb__legend-dot { flex: 0 0 auto; width: 9px; height: 9px; border-radius: 50%; }
+.log-wb__legend-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.log-wb__legend-count { font-variant-numeric: tabular-nums; color: var(--log-wb-muted); }
+
+.log-wb__sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
 }
 
 .log-wb__float--studio {

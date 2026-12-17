@@ -52,7 +52,7 @@ func PrepareLogMessagesReorder(userID, channelID string, messageIDs []string, in
 	if err != nil {
 		return nil, err
 	}
-	if section.Source.ChannelID != channelID {
+	if !logSectionHasChannel(section, channelID) {
 		return nil, logError("PERMISSION_DENIED", "消息不属于当前来源片段")
 	}
 	if input.History != nil && len(input.Placements) == 0 {

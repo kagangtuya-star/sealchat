@@ -432,8 +432,8 @@ func TestLogDisplayRulesDraftValidation(t *testing.T) {
 			}
 		})
 	}
-	projected := logPublicDisplayRules("r1", d.DisplayRules)
-	if d.DisplayRules[0] != rule || projected[0].Match.UserID == rule.Match.UserID || projected[0].Match.UserID == logPublicKey("r1", "identity", "user") || projected[0].Match.UserID == logPublicDisplayRules("r2", d.DisplayRules)[0].Match.UserID {
+	projected := logPublicDisplayRules("r1", d.DisplayRules, nil)
+	if d.DisplayRules[0] != rule || projected[0].Match.UserID == rule.Match.UserID || projected[0].Match.UserID == logPublicKey("r1", "identity", "user") || projected[0].Match.UserID == logPublicDisplayRules("r2", d.DisplayRules, nil)[0].Match.UserID {
 		t.Fatal("public rule mapping violates domain/release privacy or mutated the draft")
 	}
 }

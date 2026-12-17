@@ -43,7 +43,15 @@ func ApplyWhisperVisibilityFilterWithReadAll(q *gorm.DB, userID string, canReadA
 	if q == nil || canReadAll {
 		return q
 	}
-	return q.Where(`(is_whisper = ? OR user_id = ? OR whisper_to = ? OR EXISTS (
+	return q.Where(whisperVisibilitySQL, whisperVisibilityArgs(userID)...)
+}
+
+// whisperVisibilitySQL is the single whisper read rule; callers that must combine it
+// per channel (multi-channel LOG sources) embed this fragment instead of re-deriving it.
+const whisperVisibilitySQL = `(is_whisper = ? OR user_id = ? OR whisper_to = ? OR EXISTS (
 		SELECT 1 FROM message_whisper_recipients r WHERE r.message_id = messages.id AND r.user_id = ?
-	))`, false, userID, userID, userID)
+	))`
+
+func whisperVisibilityArgs(userID string) []any {
+	return []any{false, userID, userID, userID}
 }

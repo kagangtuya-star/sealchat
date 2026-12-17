@@ -3,7 +3,7 @@
 import DOMPurify from 'dompurify';
 import { markLogImages } from './logImageLayout';
 
-export const LOG_RENDERER_VERSION = '1.3.0';
+export const LOG_RENDERER_VERSION = '1.4.0';
 
 const ALLOWED_TAGS = new Set([
   'div', 'span', 'p', 'section', 'article', 'header', 'footer', 'main', 'aside', 'figure', 'figcaption', 'img',

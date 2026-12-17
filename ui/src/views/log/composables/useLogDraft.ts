@@ -8,6 +8,7 @@ import type { LogDraft } from '@/types/log';
 import type { DraftPlacement } from '../logDropOps';
 import { cloneJson } from '../logDraftOps';
 import { mergeLogDrafts, sameJson } from '../logDraftMerge';
+import { pruneChannelMarks, validateChannelMarks } from '../logChannels';
 
 export type DraftSaveStatus = 'saved' | 'dirty' | 'saving' | 'error' | 'conflict';
 
@@ -131,6 +132,8 @@ export const useLogDraft = (projectId: Ref<string>, initial: { draftVersion: num
     const before = draft.value;
     const working = cloneJson(before);
     mutate(working);
+    // 删除片段或减少频道后，失效的频道标识随同一次修改清理，否则服务端会拒绝整份草稿。
+    pruneChannelMarks(working);
     const next = cloneJson(working);
     if (sameJson(before, next)) return true;
     // 旧版正文覆盖清理属于正文流程；此边界也保护回放中的旧快照。
@@ -230,6 +233,12 @@ export const useLogDraft = (projectId: Ref<string>, initial: { draftVersion: num
     if (new Blob([snapshot]).size > MAX_DRAFT_BYTES) {
       status.value = 'error';
       lastError.value = '草稿超过 2MB，无法保存；请减少元素或长文本';
+      return Promise.resolve();
+    }
+    const marksError = validateChannelMarks(draft.value);
+    if (marksError) {
+      status.value = 'error';
+      lastError.value = marksError;
       return Promise.resolve();
     }
     const expected = draftVersion.value;

@@ -66,16 +66,12 @@ func UpdateLogExclusionsWithPlacements(projectID, sectionID, userID string, inpu
 		}
 		selected[id] = true
 	}
-	readAll := CanUserReadAllWhispersInChannel(userID, s.Source.ChannelID)
+	readAll := logSectionReadAll(userID, s)
 	result := &LogExclusionResult{DraftVersion: p.DraftVersion + 1, Placements: []LogElementPlacement{}, Undo: []LogExclusionRestore{}, ChangedMessageIDs: []string{}}
 	err = model.GetDB().Transaction(func(tx *gorm.DB) error {
-		// Serialize with source writers (whose DB triggers advance this row), then
+		// Serialize with source writers (whose DB triggers advance these rows), then
 		// take the project CAS. All neighbor reads use the same transaction.
-		version := model.LogChannelVersionModel{ChannelID: s.Source.ChannelID}
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&version).Error; err != nil {
-			return err
-		}
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("channel_id = ?", s.Source.ChannelID).Take(&version).Error; err != nil {
+		if err := lockLogSectionSources(tx, s); err != nil {
 			return err
 		}
 		r := tx.Model(&model.LogProjectModel{}).Where("id = ? AND enabled = ? AND draft_version = ?", p.ID, true, input.ExpectedVersion).UpdateColumn("draft_version", gorm.Expr("draft_version + 1"))
@@ -86,7 +82,7 @@ func UpdateLogExclusionsWithPlacements(projectID, sectionID, userID string, inpu
 			return logConflict(p.DraftVersion)
 		}
 		var count int64
-		q := ApplyWhisperVisibilityFilterWithReadAll(tx.Model(&model.MessageModel{}).Where("channel_id = ? AND id IN ?", s.Source.ChannelID, input.MessageIDs), userID, readAll)
+		q := logSectionChannelScope(tx.Model(&model.MessageModel{}).Where("id IN ?", input.MessageIDs), s, userID, readAll)
 		if err := q.Count(&count).Error; err != nil {
 			return err
 		}
@@ -132,7 +128,11 @@ func UpdateLogExclusionsWithPlacements(projectID, sectionID, userID string, inpu
 			return logSourceVisibilityQueryDB(tx, p, s, userID, readAll, includeExcluded).Where("created_at <= ?", s.Source.ToTime)
 		}
 		if *input.Excluded {
-			result.Placements, err = logExcludedElementPlacements(sectionID, elements, selected, source)
+			neighbors := logChannelExclusionNeighbors(source)
+			if logSectionIsMultiChannel(s) {
+				neighbors = logMergedExclusionNeighbors(tx, p, s, userID, readAll, input.MessageIDs)
+			}
+			result.Placements, err = logExcludedElementPlacements(sectionID, elements, selected, neighbors)
 			if err == nil && len(input.Restore) != 0 {
 				var restored []LogElementPlacement
 				restored, err = logRestoredElementPlacements(sectionID, elements, input.Restore, source(false))
@@ -203,9 +203,124 @@ func UpdateLogExclusionsWithPlacements(projectID, sectionID, userID string, inpu
 	return result, nil
 }
 
+// logExclusionNeighbors resolves, for each excluded anchor message, the anchor its
+// elements move to, plus a comparator over every involved message's visual order.
+type logExclusionNeighbors func(sectionID string, ids []string) (map[string]LogAnchor, func(a, b string) bool, error)
+
 // Only query ordering keys for affected anchors and their nearest surviving
-// neighbors. The result is independent of the client's pagination window.
-func logExcludedElementPlacements(sectionID string, elements []LogElement, selected map[string]bool, source func(bool) *gorm.DB) ([]LogElementPlacement, error) {
+// neighbors in one channel. The result is independent of the client's pagination window.
+func logChannelExclusionNeighbors(source func(bool) *gorm.DB) logExclusionNeighbors {
+	return func(sectionID string, ids []string) (map[string]LogAnchor, func(a, b string) bool, error) {
+		var anchors []model.MessageModel
+		if err := source(true).Select("id, display_order, created_at").Where("id IN ?", ids).Find(&anchors).Error; err != nil {
+			return nil, nil, err
+		}
+		positions := map[string]model.MessageModel{}
+		targets := map[string]LogAnchor{}
+		for _, m := range anchors {
+			positions[m.ID] = m
+			destination := LogAnchor{SectionID: sectionID, Kind: "sectionStart"}
+			var neighbor model.MessageModel
+			q := logOrderAfter(source(false), m.DisplayOrder, m.CreatedAt, m.ID, true)
+			err := q.Select("id, display_order, created_at").Order("display_order, created_at, id").Take(&neighbor).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				err = logOrderAfter(source(false), m.DisplayOrder, m.CreatedAt, m.ID, false).Select("id, display_order, created_at").Order("display_order DESC, created_at DESC, id DESC").Take(&neighbor).Error
+				destination.Side = "after"
+			} else {
+				destination.Side = "before"
+			}
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, nil, err
+			}
+			if err == nil {
+				positions[neighbor.ID] = neighbor
+				destination.Kind, destination.MessageID = "message", neighbor.ID
+			} else {
+				destination.Side = ""
+			}
+			targets[m.ID] = destination
+		}
+		less := func(a, b string) bool {
+			x, y := positions[a], positions[b]
+			if x.DisplayOrder != y.DisplayOrder {
+				return x.DisplayOrder < y.DisplayOrder
+			}
+			if !x.CreatedAt.Equal(y.CreatedAt) {
+				return x.CreatedAt.Before(y.CreatedAt)
+			}
+			return x.ID < y.ID
+		}
+		return targets, less, nil
+	}
+}
+
+// A merged section has no comparable rank across channels, so the visual order
+// before this exclusion (retained messages plus the ones being excluded) is
+// rebuilt with the shared merge stream and neighbors are taken from it.
+func logMergedExclusionNeighbors(tx *gorm.DB, p *model.LogProjectModel, s LogSection, userID string, readAll map[string]bool, selectedIDs []string) logExclusionNeighbors {
+	return func(sectionID string, ids []string) (map[string]LogAnchor, func(a, b string) bool, error) {
+		selected := make(map[string]bool, len(selectedIDs))
+		for _, id := range selectedIDs {
+			selected[id] = true
+		}
+		stream := newLogMergeStream(logSectionChannels(s), func(channel string) *gorm.DB {
+			return logChannelSourceQueryDB(tx, p, s, channel, userID, readAll[channel], true).
+				Where("created_at <= ?", s.Source.ToTime).
+				Where("(id IN ? OR NOT EXISTS (SELECT 1 FROM log_message_exclusions e WHERE e.project_id = ? AND e.section_id = ? AND e.message_id = messages.id))", selectedIDs, p.ID, s.ID).
+				Select("id, channel_id, display_order, created_at")
+		}, 1000, nil)
+		order := []string{}
+		rank := map[string]int{}
+		for {
+			m, err := stream.Next()
+			if err != nil {
+				return nil, nil, err
+			}
+			if m == nil {
+				break
+			}
+			rank[m.ID] = len(order)
+			order = append(order, m.ID)
+		}
+		targets := map[string]LogAnchor{}
+		for _, id := range ids {
+			i, ok := rank[id]
+			if !ok {
+				continue
+			}
+			destination := LogAnchor{SectionID: sectionID, Kind: "sectionStart"}
+			for k := i + 1; k < len(order); k++ {
+				if !selected[order[k]] {
+					destination = LogAnchor{SectionID: sectionID, Kind: "message", MessageID: order[k], Side: "before"}
+					break
+				}
+			}
+			if destination.Kind == "sectionStart" {
+				for k := i - 1; k >= 0; k-- {
+					if !selected[order[k]] {
+						destination = LogAnchor{SectionID: sectionID, Kind: "message", MessageID: order[k], Side: "after"}
+						break
+					}
+				}
+			}
+			targets[id] = destination
+		}
+		less := func(a, b string) bool {
+			x, xok := rank[a]
+			y, yok := rank[b]
+			if xok != yok {
+				return xok
+			}
+			if x != y {
+				return x < y
+			}
+			return a < b
+		}
+		return targets, less, nil
+	}
+}
+
+func logExcludedElementPlacements(sectionID string, elements []LogElement, selected map[string]bool, neighbors logExclusionNeighbors) ([]LogElementPlacement, error) {
 	ids := []string{}
 	seen := map[string]bool{}
 	for _, e := range elements {
@@ -218,34 +333,9 @@ func logExcludedElementPlacements(sectionID string, elements []LogElement, selec
 	if len(ids) == 0 {
 		return placements, nil
 	}
-	var anchors []model.MessageModel
-	if err := source(true).Select("id, display_order, created_at").Where("id IN ?", ids).Find(&anchors).Error; err != nil {
+	targets, less, err := neighbors(sectionID, ids)
+	if err != nil {
 		return nil, err
-	}
-	positions := map[string]model.MessageModel{}
-	targets := map[string]LogAnchor{}
-	for _, m := range anchors {
-		positions[m.ID] = m
-		destination := LogAnchor{SectionID: sectionID, Kind: "sectionStart"}
-		var neighbor model.MessageModel
-		q := logOrderAfter(source(false), m.DisplayOrder, m.CreatedAt, m.ID, true)
-		err := q.Select("id, display_order, created_at").Order("display_order, created_at, id").Take(&neighbor).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			err = logOrderAfter(source(false), m.DisplayOrder, m.CreatedAt, m.ID, false).Select("id, display_order, created_at").Order("display_order DESC, created_at DESC, id DESC").Take(&neighbor).Error
-			destination.Side = "after"
-		} else {
-			destination.Side = "before"
-		}
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, err
-		}
-		if err == nil {
-			positions[neighbor.ID] = neighbor
-			destination.Kind, destination.MessageID = "message", neighbor.ID
-		} else {
-			destination.Side = ""
-		}
-		targets[m.ID] = destination
 	}
 	groups := map[LogAnchor][]LogElement{}
 	for _, target := range targets {
@@ -271,14 +361,7 @@ func logExcludedElementPlacements(sectionID string, elements []LogElement, selec
 					return a.Anchor.Kind == "sectionStart"
 				}
 				if a.Anchor.MessageID != b.Anchor.MessageID {
-					x, y := positions[a.Anchor.MessageID], positions[b.Anchor.MessageID]
-					if x.DisplayOrder != y.DisplayOrder {
-						return x.DisplayOrder < y.DisplayOrder
-					}
-					if !x.CreatedAt.Equal(y.CreatedAt) {
-						return x.CreatedAt.Before(y.CreatedAt)
-					}
-					return x.ID < y.ID
+					return less(a.Anchor.MessageID, b.Anchor.MessageID)
 				}
 				return a.Anchor.Side == "before"
 			}

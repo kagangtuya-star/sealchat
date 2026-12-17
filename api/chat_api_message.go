@@ -3870,6 +3870,9 @@ func messageReorder(ctx *ChatContext, data *messageReorderRequest, logDraft *ser
 		if data.ExpectedVersion == nil {
 			return nil, fmt.Errorf("INVALID_INPUT: 缺少消息版本")
 		}
+		if err := service.CheckLogReorderTargetsSameChannel(data.ChannelID, data.BeforeID, data.AfterID); err != nil {
+			return nil, err
+		}
 		draftCommit, err = service.PrepareLogMessageReorder(ctx.User.ID, data.ChannelID, data.MessageID, *logDraft)
 		if err != nil {
 			return nil, err
@@ -4260,6 +4263,13 @@ func apiMessageRelocateBatch(ctx *ChatContext, data *messageRelocateBatchRequest
 	anchorOnly := lo.EveryBy(groups, func(group messageRelocateGroup) bool { return group.TargetMessageID == "" })
 	if len(ids) > 200 {
 		return nil, fmt.Errorf("TOO_LARGE: 每次最多移动 200 条消息")
+	}
+	if data.LogDraft != nil {
+		// Merged LOG sections only reorder inside one channel; say so before generic lookups fail.
+		targets := lo.Map(groups, func(group messageRelocateGroup, _ int) string { return group.TargetMessageID })
+		if err := service.CheckLogReorderTargetsSameChannel(channelID, append(targets, ids...)...); err != nil {
+			return nil, err
+		}
 	}
 	if err := service.ValidateMessageExpectedVersions(ids, data.ExpectedVersions); err != nil {
 		return nil, err

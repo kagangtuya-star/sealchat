@@ -35,3 +35,21 @@ log_draft: { projectId, sectionId, expectedVersion, placements: [{ elementId, an
 后台 PDF（含分段 PDF 压缩包）仍可下载。若成品发生锚定组拆页，完成态的 `GET /api/v1/chat/export/:taskId` 通过可选的 `log_pdf_warnings` 返回按上述原因统计的组数；目录回填后的重新渲染替换首轮统计。导出对话框会在完成态显示这些提示。
 
 新发布快照的消息锚定元素包含可选 `anchorNodeId`，只引用本次发布生成的公开消息节点 ID，不包含聊天消息 ID。章节端点不带该字段；旧快照没有可靠的锚点信息，保留原分页，重新发布后可使用同页规则。
+
+## 多频道来源
+
+一个片段可以把最多 8 个频道合并为一条时间线。`LogSourceSpec.channelIds` 是可选数组：去重，1～8 项，`channelIds[0]` 必须等于 `channelId`；每个频道都要通过原有的公开、可读和同世界检查。省略时视为 `[channelId]`；只剩一个频道时，前端和服务端都回到只有 `channelId` 的旧格式，所以单频道草稿的字节内容不变。服务端只通过 `logSectionChannels` 读取频道列表，前端只通过 `sectionChannels` 读取。支持该能力的服务端在工程能力中返回 `supportsMultiChannelSources: true`；缺少该能力时，前端把多频道片段视为只读，不发送排序、重定位或来源修改。
+
+合并顺序：同一频道内仍按 `(display_order, created_at, id)`，频道内调整过的顺序原样保留；不同频道之间依次比较 `created_at`、频道在 `channelIds` 中的位置、`id`。悄悄话可见性按频道分别判定后合并。分页时服务端对每个频道取 `limit+1` 条，在内存中归并，游标记录每个频道已消费的位置（`channels`）；单频道片段的游标格式不变，也不接受带 `channels` 的游标。合并片段的 `sourceVersion` 是全部频道版本的散列，只能比较是否相等，不能比较大小。定位到某条消息的目标窗口按合并顺序取前后各 20 条。截止时间后的计数与“延长至最新消息”对所有频道求和；任一来源频道变化都会发出 `log-project-source-changed`。发布、公开页、PDF、校对和标准导出共用同一个归并迭代器，顺序与工作台一致。
+
+排序只在同一频道内进行。`message.reorder.log` / `message.relocate.batch` 的目标若落到另一个频道，返回 `CROSS_CHANNEL_REORDER`（“只能在同一频道的消息之间调整”）。工作台的上移、下移跳过其他频道，按同频道的相邻消息计算；没有同频道邻居时按钮禁用，提示同一文案。合并片段的最终位置由服务端归并决定，工作台提交后重新加载窗口，再滚动到被移动的消息并闪烁 1.2 秒；不会为此改写元素锚点。排除消息时，元素锚点的上下邻居按合并顺序查找。涉及多个频道的写操作按频道 ID 顺序锁定 `log_channel_versions` 行。
+
+排序历史：`sourceHead` 链按“片段 + 频道”分别维护，链头记录本频道的版本；请求里的 `history.sourceVersion` 和回执中的 `source_version` 仍是片段版本（合并片段为散列）。因此在同一合并片段里交替移动两个频道的消息，各自的撤销链都不会失效；外部修改改变片段版本后，历史照旧清空。单频道片段的片段版本就是频道版本，行为不变。
+
+`LogDraft.channelMarks` 是按来源频道 ID 存放的显示覆盖：`{ label?, color? }`，`label` 去掉首尾空白后最多 40 个字符且不含控制字符，`color` 为 `#RRGGBB`。最多 64 项，键必须是草稿某个片段正在使用的频道；空标识和不再使用的频道在前端每次修改与三方合并后自动清理。前后端的校验规则和错误文案一致，标识计入 2MB 草稿上限。未设置时，名称使用频道原名，颜色由频道 ID 计算（`hsl(hue 62% 52%)`，前后端同一公式）。显示规则 `match.channelId` 可按来源频道匹配。
+
+发布快照新增频道表 `channels: [{label, color}]`，消息节点用 `channelIndex` 引用表中的下标；快照不含频道 ID 或消息 ID。只有合并片段的节点带 `channelIndex`，对应片段带 `multiChannel: true`。旧快照没有频道表，公开页不显示频道标识，重新发布后可用。
+
+标准导出新增 `channelLabels`（布尔，默认开启，只对含合并片段的草稿生效）：txt 在每条消息前加 `[频道名]`，docx 和 html 在消息左侧显示频道色条和名称；json 始终包含 `channel_id`、`channel_name`。开启“合并相邻消息”时，频道切换处重新开始合并。
+
+当前不支持跨频道手动微调合并顺序，也没有 `mergeTimeOverrides` 一类字段。
