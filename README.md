@@ -19,7 +19,7 @@
 
 SealChat 以“世界 → 频道 → 消息”组织长期跑团、文字演绎和角色协作。参与者可以在不同频道使用独立身份与角色外观，并通过世界和频道权限控制主持人、玩家、观众及 Bot 的访问边界。
 
-平台覆盖实时聊天、IC/OOC、骰子、角色卡、素材管理、搜索和导出，也提供嵌入页、Bridge 与 Webhook 等扩展入口。它同样适合同人社区及其他需要多角色协作的自托管场景。
+从开团前布置小剧场，到团中同步线索和音效，再到团后回放演出、协作排版 LOG，都可以在同一个世界里完成。世界管理员还可以安装频道应用，把聊天、人物卡和自定义工具排进同一个工作台。
 
 服务端使用 Go，前端使用 Vue 3 与 Vite。前端产物可嵌入服务端发行包；项目提供 Docker 镜像和单体发行包，默认使用 SQLite，也支持 PostgreSQL 与 MySQL。
 
@@ -40,13 +40,24 @@ SealChat 以“世界 → 频道 → 消息”组织长期跑团、文字演绎�
 - 频道身份、角色切换、共享身份与独立角色外观
 - 人物卡模板、快照、角色徽标与角色状态展示
 - 主持、玩家、观众和 Bot 等不同协作边界
+- 世界消息统计与每日趋势，支持转移世界所有权
+
+### 频道应用与布局频道
+
+- 一种具有完整网页端与内置后端的前端应用程序框架，可以实现VTT、线索板、3D场景甚至小游戏等丰富功能
+- 世界管理员可从链接安装频道应用，审核权限后启用，并在世界应用库检查更新、升级或回滚版本
+- 布局频道可组合聊天、人物卡、频道应用等面板，分别设计桌面和移动端布局；支持保存多套设计、全员切换与个人自选
+- 应用可选用 Goja 后端处理多人协作，使用受管附件和定向事件；经授权后，不同应用实例还可调用方法、订阅事件或共享数据
+- 使用 [@sealchat/cli](https://www.npmjs.com/package/@sealchat/cli) 创建、测试、打包和部署应用。运行 `npx @sealchat/cli init my-ws --with-app demo --template backend` 即可创建带示例应用的工作区，详见[频道应用开发与发布](doc/README.md#频道应用与布局频道)
 
 ### 跑团与聊天
 
 - WebSocket 实时聊天、IC/OOC、悄悄话、消息历史与跨频道提醒
 - 骰子指令、骰子宏、富文本、文字演出效果与角色化发言
 - 全文搜索与消息筛选，以及转发、多选、复制为图片等消息工具
-- 附件、图库、表情、世界术语、便签和音频工作台
+- 从消息进入讨论区，在右侧分屏继续讨论；悄悄话支持长按轮盘切换或多选接收人
+- 附件、图库、表情、世界术语和便签；音频工作台提供 DJ 模式音效板，可跨世界复制音效板和独立声音资源
+- 多人协作排版 LOG，支持合并多个频道的时间线、按频道区分样式、添加私有或共享书签和跳转到源消息
 - 聊天归档与图文导出，支持 HTML、DOCX 等跑团记录方式
 
 ### 线索与调查
@@ -61,7 +72,10 @@ SealChat 以“世界 → 频道 → 消息”组织长期跑团、文字演绎�
 - 场景叠加、预设、CCFOLIA 导入，以及可发布给玩家的场景浏览能力。CCFOLIA 导入为非官方兼容功能，与 CCFOLIA Inc. 无隶属或合作关系。
 - 角色立绘、对话演出、多人驻场、全局对话框与人物数据浮层
 - 组件点击动作、随机表、线索联动与序列器编排，可组合自动演出流程
-- 图片与网页组件可应用轻量视觉效果；支持标准、画中画和移动端小剧场
+- 图片与网页组件可应用轻量视觉效果；支持标准、画中画和移动端小剧场，浮层可切换为仅对话框演出
+- 使用 S3 素材浏览器管理远程文件，拖拽素材即可导入小剧场
+- 录制并回访小剧场，回放多轨音频与特效，按对话书签定位或分享回放
+- 世界级特效和序列可在当前频道手动播放或按关键词触发
 
 ### AI 与语音
 
@@ -71,11 +85,12 @@ SealChat 以“世界 → 频道 → 消息”组织长期跑团、文字演绎�
 
 ### 扩展、分屏与集成
 
-- Channel Embed API：为频道开发具备受控能力的 iForm / iframe 应用
+- Channel Embed API：让 iForm / iframe 订阅宿主事件，按授权访问便签、线索箱和世界内通知
+- SealChat Connect：让受信任的外部网站使用 SealChat 登录或绑定已有账号
 - Internal Surface：让人物卡、便签、线索和频道组件以浮窗、分屏或独立窗口运行，并可与小剧场流转
 - SealChat Bridge 与 Webhook API：嵌入完整频道页，或与外部系统同步消息
 - MCP：通过个人 API Key 和细粒度 scopes 向外部 Agent 提供受控数据读取、写入与综合搜索能力
-- Agent Skills：提供面向 AI Coding Agent 的官方技能包，辅助设计原创 UI 主题包、小剧场房间与 LOG 排版样式
+- Agent Skills：通过 MCP 跑团助手检索记录、整理战报和控制演出，或让 Coding Agent 开发频道应用、设计 UI 主题、小剧场房间与 LOG 排版样式
 - Bot、自动化以及频道摘要主动推送或拉取
 
 ### 自托管
@@ -109,9 +124,10 @@ docker compose up -d
 | 修改配置、存储、SMTP、PDF 或 S3 | [配置指南](doc/configuration.md) |
 | 备份、恢复或执行管理员操作 | [运维指南](doc/administration.md) |
 | 从源码构建或参与开发 | [开发指南](doc/development.md) |
-| 开发频道嵌入应用 | [Channel Embed API](doc/channel-embed-api-developer-guide.md) |
+| 开发、联调或发布频道应用 | [频道应用与布局频道](doc/README.md#频道应用与布局频道) · [CLI（npm）](https://www.npmjs.com/package/@sealchat/cli) |
+| 开发 iForm 或第三方 iframe | [Channel Embed API](doc/channel-embed-api-developer-guide.md) |
 | 开发角色卡或 UI/LOG 扩展 | [开发与扩展文档索引](doc/README.md#扩展与二次开发) |
-| 用 AI Agent 设计 UI 主题、小剧场或 LOG 样式 | [Agent Skills 目录](doc/skills/README.md) |
+| 用 AI Agent 回顾跑团记录或设计扩展 | [MCP 跑团助手](doc/skills/sealchat-mcp/SKILL.md) · [Agent Skills 目录](doc/skills/README.md) |
 | 通过 MCP / Agent 接入 SealChat | [Agent、MCP 与自动化文档](doc/README.md#agentmcp-与自动化) |
 | 查阅架构设计、TTS 与其他专题资料 | [完整文档索引](doc/README.md) |
 
