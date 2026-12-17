@@ -127,7 +127,7 @@ npm run pack
 
 ## 后台预算与部署配置
 
-默认源码上限为 5 MiB，连续 JavaScript 执行预算为 800 ms，初始化 2000 ms，单次调用总超时 30000 ms。完整配置及单位见仓库根目录 `config.yaml.example` 的 `channelApp` 区域。省略、非正数或无效数值独立回退到默认值，修改配置后重启服务器。导入验证、私有源码读取、编译和执行共享有效限制，storage 配额及权限规则不受影响。
+默认源码上限为 5 MiB，连续 JavaScript 执行基础预算为 2000 ms，每个 VM 另有 3000 ms 突发额度，初始化 2000 ms，单次调用总超时 30000 ms。完整配置及单位见仓库根目录 `config.yaml.example` 的 `channelApp` 区域。省略、非正数或无效数值独立回退到默认值，修改配置后重启服务器。导入验证、私有源码读取、编译和执行共享有效限制，storage 配额及权限规则不受影响。
 
 离线 CLI 无法获知服务器的配置。部署提高限制时，用一个 JSON 文件将相同数值同步到 `build`、`pack`、`dev` 和 `check-backend`，例如 `limits.json`：
 

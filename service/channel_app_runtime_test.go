@@ -151,6 +151,35 @@ func channelAppCode(err error) string {
 	return ""
 }
 
+func TestChannelAppFaultRecovery(t *testing.T) {
+	now := time.Now()
+	var fault channelAppFault
+	for _, seconds := range []int{2, 4, 8, 16, 30, 30} {
+		fault = fault.next("g1", now)
+		next := now.Add(time.Duration(seconds) * time.Second)
+		err := fault.recoveryError("g1", next.Add(-time.Microsecond))
+		if err == nil || err.Code != channelapp.CodeRuntimeBusy || err.Details.(map[string]any)["retryAfterMs"] != int64(1) {
+			t.Fatalf("missing retry delay: %+v", err)
+		}
+		if fault.recoveryError("g1", next) != nil || fault.recoveryError("g2", now) != nil {
+			t.Fatal("cooldown blocked an expired or replaced generation")
+		}
+		now = next
+	}
+	if fault.next("g1", now.Add(time.Minute)).delay != channelAppFaultBackoff {
+		t.Fatal("stable runtime did not reset the fault count")
+	}
+	m := newChannelAppRuntimeManager()
+	defer m.cancel()
+	entry := &channelAppRuntimeEntry{instanceID: "i", generation: "g1", err: errors.New("start failed")}
+	m.entries["i"] = entry
+	m.forget(entry)
+	m.forget(entry)
+	if m.faults["i"].delay != channelAppFaultBackoff || m.entries["i"] != nil {
+		t.Fatal("duplicate fault notification")
+	}
+}
+
 func TestChannelAppWorkerValidationAtImport(t *testing.T) {
 	cases := []struct {
 		name, worker, contains string

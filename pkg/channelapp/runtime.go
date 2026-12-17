@@ -106,6 +106,7 @@ type Runtime struct {
 	current       *Execution
 	trackStack    []*Execution
 	inSlice       bool
+	burst         sliceBurst
 	sliceTimer    *time.Timer
 	initializing  bool
 	faultErr      *Error

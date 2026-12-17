@@ -248,6 +248,26 @@ func (r *Runtime) executionWithParent(parent context.Context, kind ExecutionKind
 	return exec
 }
 
+// Only time outside JS replenishes the reserve. Consecutive expensive slices
+// cannot each claim a fresh burst, even when issued by different sessions.
+type sliceBurst struct {
+	spent time.Duration
+	end   time.Time
+}
+
+func (b *sliceBurst) available(now time.Time, capacity time.Duration) time.Duration {
+	if !b.end.IsZero() {
+		b.spent = max(0, b.spent-now.Sub(b.end)/4)
+	}
+	return capacity - b.spent
+}
+
+func (b *sliceBurst) charge(start, end time.Time, limits Limits) {
+	extra := max(0, end.Sub(start)-limits.SliceBudget)
+	b.spent += min(extra, limits.SliceBurst-b.spent)
+	b.end = end
+}
+
 // slice runs fn as one continuous JS execution under budget. Promise jobs
 // queued by fn run before it returns, each resumed with its own execution.
 func (r *Runtime) slice(exec *Execution, budget time.Duration, fn func() error) (err error) {
@@ -256,6 +276,11 @@ func (r *Runtime) slice(exec *Execution, budget time.Duration, fn func() error) 
 		r.current = exec
 		defer func() { r.current = previous }()
 		return fn()
+	}
+	started := time.Now()
+	if !r.initializing && r.limits.SliceBurst > 0 {
+		budget += r.burst.available(started, r.limits.SliceBurst)
+		defer func() { r.burst.charge(started, time.Now(), r.limits) }()
 	}
 	if exec != nil {
 		budget = min(budget, time.Until(exec.info.Deadline))

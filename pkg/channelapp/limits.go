@@ -7,10 +7,11 @@ const DefaultMaxSourceBytes = 5 << 20
 // Limits are per-runtime budgets. Defaults follow the design document and
 // are configuration defaults, not performance guarantees.
 type Limits struct {
-	// SliceBudget bounds one continuous JS execution slice (handler call,
-	// promise continuation batch, timer callback). Exceeding it interrupts
-	// the VM, which is then discarded.
+	// SliceBudget is the base allowance for each continuous JS execution.
 	SliceBudget time.Duration
+	// SliceBurst is shared by all slices on the VM, excluding initialization.
+	// A deployment specifying only SliceBudget keeps its old hard limit.
+	SliceBurst time.Duration
 	// InitBudget bounds module initialization.
 	InitBudget time.Duration
 	// CallTimeout is the wall-clock budget of one execution including queue
@@ -36,7 +37,8 @@ type Limits struct {
 
 func DefaultLimits() Limits {
 	return Limits{
-		SliceBudget:      800 * time.Millisecond,
+		SliceBudget:      2 * time.Second,
+		SliceBurst:       3 * time.Second,
 		InitBudget:       2 * time.Second,
 		CallTimeout:      30 * time.Second,
 		QueueSize:        512,
@@ -57,6 +59,12 @@ func (l Limits) Normalized() Limits {
 	d := DefaultLimits()
 	if l.SliceBudget <= 0 {
 		l.SliceBudget = d.SliceBudget
+		if l.SliceBurst <= 0 {
+			l.SliceBurst = d.SliceBurst
+		}
+	}
+	if l.SliceBurst < 0 || l.SliceBurst > time.Duration(1<<63-1)-l.SliceBudget {
+		l.SliceBurst = 0
 	}
 	if l.InitBudget <= 0 {
 		l.InitBudget = d.InitBudget

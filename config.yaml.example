@@ -252,7 +252,8 @@ channelApp:
   maxActiveRuntimes: 128        # 全进程同时运行的后台实例上限
   maxRuntimesPerWorld: 32       # 单个世界同时运行的后台实例上限
   maxSourceBytes: 5242880       # 5 MiB；导入、私有归档读取及 Goja 编译使用同一源码上限
-  sliceBudgetMs: 800           # 单次连续 JS 片段，含该片段的 Promise 续体；超时丢弃 VM
+  sliceBudgetMs: 2000          # 连续 JS 片段的基础预算，包含 Promise 续体
+  sliceBurstMs: 3000           # 每个 VM 共享的额外预算，每空闲 4 ms 恢复 1 ms。仅配置基础预算时不启用突发
   initBudgetMs: 2000           # 模块初始化预算（导入校验与运行实例一致）
   callTimeoutMs: 30000         # 每次调用从入队到完成的总时长，含排队、await 和宿主 I/O
   queueSize: 512               # 每个实例等待执行的调用数

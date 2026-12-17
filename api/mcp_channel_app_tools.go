@@ -200,6 +200,7 @@ func mcpChannelAppRuntimeLimits() map[string]any {
 	l := service.ChannelAppRuntimeLimits()
 	return map[string]any{
 		"maxSourceBytes": l.MaxSourceBytes, "sliceBudgetMs": l.SliceBudget.Milliseconds(), "initBudgetMs": l.InitBudget.Milliseconds(),
+		"sliceBurstMs":  l.SliceBurst.Milliseconds(),
 		"callTimeoutMs": l.CallTimeout.Milliseconds(), "queueSize": l.QueueSize, "maxPending": l.MaxPending, "maxHostIO": l.MaxHostIO,
 		"maxTimers": l.MaxTimers, "maxSockets": l.MaxSockets, "socketQueue": l.SocketQueue, "maxPayloadBytes": l.MaxPayloadBytes,
 		"maxCallStackSize": l.MaxCallStackSize, "maxLogBytes": l.MaxLogBytes,

@@ -30,10 +30,37 @@ const (
 	channelAppDefaultMaxActive   = 128
 	channelAppDefaultMaxPerWorld = 32
 	channelAppDefaultIdle        = 5 * time.Minute
-	channelAppFaultBackoff       = 10 * time.Second
+	channelAppFaultBackoff       = 2 * time.Second
+	channelAppFaultWindow        = time.Minute
 	channelAppProgramCacheMax    = 64
 	channelAppEventWorkers       = 32
 )
+
+type channelAppFault struct {
+	generation string
+	at         time.Time
+	delay      time.Duration
+}
+
+func (f channelAppFault) next(generation string, now time.Time) channelAppFault {
+	delay := channelAppFaultBackoff
+	if f.generation == generation && now.Sub(f.at) < channelAppFaultWindow {
+		delay = 2 * f.delay
+		if delay > 30*time.Second {
+			delay = 30 * time.Second
+		}
+	}
+	return channelAppFault{generation: generation, at: now, delay: delay}
+}
+
+func (f channelAppFault) recoveryError(generation string, now time.Time) *channelapp.Error {
+	left := f.delay - now.Sub(f.at)
+	if generation != f.generation || left <= 0 {
+		return nil
+	}
+	return &channelapp.Error{Code: channelapp.CodeRuntimeBusy, Message: "runtime is recovering from a fault",
+		Details: map[string]any{"retryAfterMs": (left + time.Millisecond - 1).Milliseconds()}}
+}
 
 type channelAppRuntimeEntry struct {
 	packageHash string
@@ -59,7 +86,7 @@ type channelAppRuntimeManager struct {
 	started  bool
 	closed   bool
 	entries  map[string]*channelAppRuntimeEntry
-	faults   map[string]time.Time
+	faults   map[string]channelAppFault
 	programs map[string]*channelapp.Program
 	order    []string
 	compile  chan struct{}
@@ -76,7 +103,7 @@ func newChannelAppRuntimeManager() *channelAppRuntimeManager {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &channelAppRuntimeManager{
 		ctx: ctx, cancel: cancel, config: normalizeChannelAppRuntimeConfig(ChannelAppRuntimeConfig{}),
-		entries: map[string]*channelAppRuntimeEntry{}, faults: map[string]time.Time{}, programs: map[string]*channelapp.Program{},
+		entries: map[string]*channelAppRuntimeEntry{}, faults: map[string]channelAppFault{}, programs: map[string]*channelapp.Program{},
 		compile: make(chan struct{}, 2), events: make(chan struct{}, channelAppEventWorkers),
 		shutdownDone: make(chan struct{}),
 	}
@@ -227,6 +254,11 @@ func (m *channelAppRuntimeManager) reaper() {
 		}
 		m.mu.Lock()
 		idle := m.config.IdleTimeout
+		for id, fault := range m.faults {
+			if time.Since(fault.at) >= channelAppFaultWindow {
+				delete(m.faults, id)
+			}
+		}
 		var expired []*channelAppRuntimeEntry
 		for id, entry := range m.entries {
 			select {
@@ -338,9 +370,9 @@ func (m *channelAppRuntimeManager) runtimeFor(resolved *ResolvedChannelApp, resi
 			continue
 		}
 		if entry == nil {
-			if faultedAt, ok := m.faults[instanceID]; ok && time.Since(faultedAt) < channelAppFaultBackoff {
+			if failure := m.faults[instanceID].recoveryError(resolved.Generation, time.Now()); failure != nil {
 				m.mu.Unlock()
-				return nil, channelapp.NewError(channelapp.CodeRuntimeBusy, "runtime is recovering from a fault")
+				return nil, failure
 			}
 			worldCount := 0
 			for _, other := range m.entries {
@@ -397,12 +429,7 @@ func (m *channelAppRuntimeManager) start(entry *channelAppRuntimeEntry, resolved
 		typed := channelapp.AsError(err)
 		entry.err = typed
 		log.Printf("channel-app: start instance=%s generation=%s failed: %s", entry.instanceID, entry.generation, typed.Code)
-		m.mu.Lock()
-		if m.entries[entry.instanceID] == entry {
-			delete(m.entries, entry.instanceID)
-		}
-		m.faults[entry.instanceID] = time.Now()
-		m.mu.Unlock()
+		m.forget(entry)
 		return
 	}
 	runtime := entry.runtime
@@ -413,9 +440,6 @@ func (m *channelAppRuntimeManager) start(entry *channelAppRuntimeEntry, resolved
 		revokeChannelAppExternalChanged(func(a *ChannelAppExternalAccess) bool { return a.runtime == runtime }, "runtime stopped")
 		if runtime.State() == channelapp.StateFaulted {
 			log.Printf("channel-app: instance=%s generation=%s faulted: %v", entry.instanceID, entry.generation, runtime.Err())
-			m.mu.Lock()
-			m.faults[entry.instanceID] = time.Now()
-			m.mu.Unlock()
 		}
 		m.forget(entry)
 	}()
@@ -424,6 +448,11 @@ func (m *channelAppRuntimeManager) start(entry *channelAppRuntimeEntry, resolved
 func (m *channelAppRuntimeManager) forget(entry *channelAppRuntimeEntry) {
 	m.mu.Lock()
 	if m.entries[entry.instanceID] == entry {
+		// Both the watcher and an arriving call may observe Done first. Publish
+		// the cooldown atomically with removal, exactly once for this generation.
+		if entry.err != nil || entry.runtime.State() == channelapp.StateFaulted {
+			m.faults[entry.instanceID] = m.faults[entry.instanceID].next(entry.generation, time.Now())
+		}
 		delete(m.entries, entry.instanceID)
 	}
 	m.mu.Unlock()

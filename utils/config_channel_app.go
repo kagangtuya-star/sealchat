@@ -25,6 +25,10 @@ func NormalizeChannelAppConfig(cfg ChannelAppConfig) ChannelAppConfig {
 		MaxTimers: d.MaxTimers, MaxSockets: d.MaxSockets, SocketQueue: d.SocketQueue,
 		MaxPayloadBytes: d.MaxPayloadBytes, MaxCallStackSize: d.MaxCallStackSize, MaxLogBytes: d.MaxLogBytes,
 	}
+	// A configured slice without an explicit reserve remains a hard cap.
+	if cfg.SliceBudgetMs <= 0 || cfg.SliceBudgetMs > 1<<31-60001 {
+		defaults.SliceBurstMs = int(d.SliceBurst / time.Millisecond)
+	}
 	value, fallback := reflect.ValueOf(&cfg).Elem(), reflect.ValueOf(defaults)
 	for i := 0; i < value.NumField(); i++ {
 		field := value.Field(i)
@@ -49,6 +53,7 @@ func (cfg ChannelAppConfig) RuntimeLimits() channelapp.Limits {
 	cfg = NormalizeChannelAppConfig(cfg)
 	return channelapp.Limits{
 		MaxSourceBytes: cfg.MaxSourceBytes, SliceBudget: time.Duration(cfg.SliceBudgetMs) * time.Millisecond,
+		SliceBurst: time.Duration(cfg.SliceBurstMs) * time.Millisecond,
 		InitBudget: time.Duration(cfg.InitBudgetMs) * time.Millisecond, CallTimeout: time.Duration(cfg.CallTimeoutMs) * time.Millisecond,
 		QueueSize: cfg.QueueSize, MaxPending: cfg.MaxPending, MaxHostIO: cfg.MaxHostIO,
 		MaxTimers: cfg.MaxTimers, MaxSockets: cfg.MaxSockets, SocketQueue: cfg.SocketQueue,
@@ -59,7 +64,7 @@ func (cfg ChannelAppConfig) RuntimeLimits() channelapp.Limits {
 // Sanitize numeric YAML values before the whole AppConfig is unmarshaled:
 // malformed worker budgets must not prevent an otherwise valid server starting.
 func normalizeChannelAppConfigValues(source *koanf.Koanf) {
-	cfg := NormalizeChannelAppConfig(ChannelAppConfig{})
+	var cfg ChannelAppConfig
 	value := reflect.ValueOf(&cfg).Elem()
 	for i := 0; i < value.NumField(); i++ {
 		field := value.Field(i)

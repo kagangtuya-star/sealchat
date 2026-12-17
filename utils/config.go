@@ -317,6 +317,7 @@ type ChannelAppConfig struct {
 	NetworkAllow        []string `json:"-" yaml:"networkAllow"`
 	MaxSourceBytes      int      `json:"-" yaml:"maxSourceBytes"`
 	SliceBudgetMs       int      `json:"-" yaml:"sliceBudgetMs"`
+	SliceBurstMs        int      `json:"-" yaml:"sliceBurstMs"`
 	InitBudgetMs        int      `json:"-" yaml:"initBudgetMs"`
 	CallTimeoutMs       int      `json:"-" yaml:"callTimeoutMs"`
 	QueueSize           int      `json:"-" yaml:"queueSize"`
@@ -878,8 +879,10 @@ func ReadConfig() *AppConfig {
 	if isNotExist {
 		WriteConfig(nil)
 	} else {
+		// Preserve the distinction between an omitted budget and a legacy
+		// explicit hard cap before merging in the default burst allowance.
+		normalizeChannelAppConfigValues(fileConfig)
 		lo.Must0(k.Merge(fileConfig))
-		normalizeChannelAppConfigValues(k)
 		if err := k.Unmarshal("", &config); err != nil {
 			fmt.Printf("配置解析失败: %v\n", err)
 			os.Exit(-1)
