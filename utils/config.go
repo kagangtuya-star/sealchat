@@ -92,6 +92,17 @@ type TheaterMediaConfig struct {
 	ProbeTimeoutSeconds     int   `json:"probeTimeoutSeconds" yaml:"probeTimeoutSeconds"`
 	TranscodeTimeoutSeconds int   `json:"transcodeTimeoutSeconds" yaml:"transcodeTimeoutSeconds"`
 	KeepOriginal            bool  `json:"keepOriginal" yaml:"keepOriginal"`
+	// S3Library reuses storage.s3 credentials; it only grants a browsable prefix.
+	S3Library TheaterS3LibraryConfig `json:"s3Library" yaml:"s3Library"`
+}
+
+// TheaterS3LibraryConfig exposes one authorized bucket prefix as a theater
+// material source. Scope "world" isolates every world below <prefix><worldId>/;
+// "shared" lets every authorized world browse the prefix itself.
+type TheaterS3LibraryConfig struct {
+	Enabled bool   `json:"enabled" yaml:"enabled"`
+	Prefix  string `json:"prefix" yaml:"prefix"`
+	Scope   string `json:"scope" yaml:"scope"`
 }
 
 type StorageMode string
@@ -700,6 +711,7 @@ func ReadConfig() *AppConfig {
 			ProbeTimeoutSeconds:     30,
 			TranscodeTimeoutSeconds: 900,
 			KeepOriginal:            true,
+			S3Library:               TheaterS3LibraryConfig{Prefix: "theater-library/", Scope: "world"},
 		},
 		Export: ExportConfig{
 			StorageDir:            defaultExportStorageDir,
@@ -2314,6 +2326,11 @@ func WriteConfigChecked(config *AppConfig) error {
 		_ = candidateK.Set("backup.path", config.Backup.Path)
 		_ = candidateK.Set("backup.s3Enabled", config.Backup.S3Enabled)
 		_ = candidateK.Set("backup.s3Prefix", config.Backup.S3Prefix)
+
+		// 小剧场 S3 素材源（复用 storage.s3 连接）
+		_ = candidateK.Set("theaterMedia.s3Library.enabled", config.TheaterMedia.S3Library.Enabled)
+		_ = candidateK.Set("theaterMedia.s3Library.prefix", config.TheaterMedia.S3Library.Prefix)
+		_ = candidateK.Set("theaterMedia.s3Library.scope", config.TheaterMedia.S3Library.Scope)
 
 		// 登录会话配置
 		_ = candidateK.Set("authSession.maxAgeDays", config.AuthSession.MaxAgeDays)

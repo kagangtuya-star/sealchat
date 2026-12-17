@@ -78,6 +78,8 @@ func sanitizeConfigForConfigGet(cfg *utils.AppConfig, isAdmin bool) utils.AppCon
 		ret.Certificate = sanitizeConfigForAdmin(cfg).Certificate
 	} else {
 		ret.QoS = utils.QoSConfig{}
+		// Bucket layout is administrator-only; clients read effective access via the theater API.
+		ret.TheaterMedia.S3Library.Prefix = ""
 	}
 	return ret
 }

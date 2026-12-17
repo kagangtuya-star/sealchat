@@ -19713,6 +19713,7 @@ onBeforeUnmount(() => {
     :base="identityForm.theaterPresentation"
     :patch="identityVariantForm.theaterPresentation"
     :controller-template="theaterPresentationControllerTemplate"
+    :world-id="chat.curChannel?.worldId || chat.currentWorldId"
     :channel-id="chat.curChannel?.id || ''"
     :identity-id="editingIdentity?.id || ''"
     :variant-id="theaterPresentationEditorMode === 'variant' ? (editingIdentityVariant?.id || '') : ''"

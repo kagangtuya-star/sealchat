@@ -665,6 +665,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1Auth.Post("/channels/:channelId/channel-identity-avatar-reissue", ChannelIdentityAvatarReissue)
 	v1Auth.Post("/channels/:channelId/theater-appearance-assets", TheaterAppearanceAssetUpload)
 	v1Auth.Post("/channels/:channelId/theater-appearance-assets/import", TheaterAppearanceAssetImport)
+	v1Auth.Post("/channels/:channelId/theater-appearance-assets/import-s3", TheaterAppearanceAssetImportS3)
 	v1Auth.Get("/channels/:channelId/theater-appearance-assets/:assetId", qos.assetMiddleware, TheaterAppearanceAssetGet)
 	v1Auth.Delete("/channels/:channelId/theater-appearance-assets/:assetId", TheaterAppearanceAssetDelete)
 	v1Auth.Get("/channel-identity-variants", ChannelIdentityVariantList)
@@ -1152,6 +1153,10 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 			newConfig.Export.PDF = appConfig.Export.PDF
 		}
 		if err := utils.ValidateSpeechConfig(newConfig.AI.Speech); err != nil {
+			return ctx.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": err.Error()})
+		}
+		newConfig.TheaterMedia.S3Library, err = service.NormalizeTheaterS3LibraryConfig(newConfig.TheaterMedia.S3Library, newConfig.Storage, newConfig.Backup)
+		if err != nil {
 			return ctx.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": err.Error()})
 		}
 		newConfig.MCP = utils.NormalizeMCPConfig(newConfig.MCP)

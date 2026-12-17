@@ -1,7 +1,7 @@
 <script setup lang="tsx">
 import { useUtilsStore } from '@/stores/utils'
 import { api } from '@/stores/_config'
-import type { AdminStorageStatus, BackupConfig, BackupInfo, S3StorageConfig, SQLiteConfig, ServerConfig, ServerStorageConfig } from '@/types'
+import type { AdminStorageStatus, BackupConfig, BackupInfo, S3StorageConfig, SQLiteConfig, ServerConfig, ServerStorageConfig, TheaterS3LibraryServerConfig } from '@/types'
 import { cloneDeep } from 'lodash-es'
 import { NButton, NTag, useMessage } from 'naive-ui'
 import dayjs from 'dayjs'
@@ -16,6 +16,7 @@ type StorageOptimizationModel = {
   backup: BackupConfig
   sqlite: SQLiteConfig
   storage: ServerStorageConfig & { s3: S3StorageConfig }
+  theaterS3Library: TheaterS3LibraryServerConfig
 }
 
 type MessageVisibleCharCountRepairState = {
@@ -66,10 +67,22 @@ const normalizeSQLiteConfig = (value?: SQLiteConfig | null): SQLiteConfig => ({
       : 168,
 })
 
+const normalizeTheaterS3LibraryConfig = (value?: Partial<TheaterS3LibraryServerConfig> | null): TheaterS3LibraryServerConfig => ({
+  enabled: value?.enabled ?? false,
+  prefix: value?.prefix ?? 'theater-library/',
+  scope: value?.scope === 'shared' ? 'shared' : 'world',
+})
+
+const theaterS3LibraryScopeOptions = [
+  { value: 'world', label: '按世界隔离（<前缀>/<世界ID>/）' },
+  { value: 'shared', label: '全站共享（仅系统管理员可写）' },
+]
+
 const model = ref<StorageOptimizationModel>({
   backup: defaultBackupConfig(),
   sqlite: defaultSQLiteConfig(),
   storage: { s3: {} },
+  theaterS3Library: normalizeTheaterS3LibraryConfig(),
 })
 const originalSnapshot = ref('')
 const isModified = computed(() => JSON.stringify(model.value) !== originalSnapshot.value)
@@ -201,6 +214,7 @@ const applyConfig = (config?: ServerConfig | null) => {
       ...storage,
       s3: { ...storage.s3, accessKey: '', secretKey: '', sessionToken: '' },
     },
+    theaterS3Library: normalizeTheaterS3LibraryConfig(config?.theaterMedia?.s3Library),
   }
   originalSnapshot.value = JSON.stringify(model.value)
 }
@@ -234,6 +248,12 @@ const save = async () => {
       const value = model.value.storage.s3[key]
       if (value !== original.storage.s3[key]) {
         Object.assign(payload.storage.s3, { [key]: value })
+      }
+    }
+    if (JSON.stringify(model.value.theaterS3Library) !== JSON.stringify(original.theaterS3Library)) {
+      payload.theaterMedia = {
+        ...(payload.theaterMedia || {}),
+        s3Library: { ...model.value.theaterS3Library, prefix: model.value.theaterS3Library.prefix.trim() },
       }
     }
     const saveResp = await utils.configSet(payload, { timeout: 120000 })
@@ -787,6 +807,19 @@ onMounted(async () => {
               <span v-if="option.key === 'theaterEnabled' && s3Config.theaterEnabled == null" class="s3-inherit-label">（继承附件/音频）</span>
             </n-checkbox>
           </div>
+          <div class="s3-config-heading">小剧场 S3 素材源</div>
+          <div class="s3-module-options">
+            <n-checkbox :checked="model.theaterS3Library.enabled" @update:checked="model.theaterS3Library.enabled = $event">允许在小剧场浏览并导入 S3 素材</n-checkbox>
+          </div>
+          <div class="s3-config-grid">
+            <n-form-item label="素材源前缀">
+              <n-input v-model:value="model.theaterS3Library.prefix" placeholder="theater-library/" :disabled="!model.theaterS3Library.enabled" />
+            </n-form-item>
+            <n-form-item label="可见范围">
+              <n-select v-model:value="model.theaterS3Library.scope" :options="theaterS3LibraryScopeOptions" :disabled="!model.theaterS3Library.enabled" />
+            </n-form-item>
+          </div>
+          <span class="s3-hint">复用上方 S3 连接，与音频工作台开关相互独立；需要小剧场资源上传权限才能浏览。前缀不能与附件、音频、字体、备份等 SealChat 托管目录重叠，导入后的资源与 S3 原文件互不影响。</span>
           <div class="s3-test-row">
             <n-button size="small" :loading="embedProbing" @click="probeEmbedAssets">探测频道应用 CDN 直读</n-button>
             <n-text v-if="embedProbe" :type="embedProbe.gatewayInUse ? 'warning' : 'success'">{{ embedProbe.message }}<template v-if="embedProbe.cdn?.reason">（{{ embedProbe.cdn.reason }}）</template></n-text>
