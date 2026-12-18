@@ -156,6 +156,9 @@ const saveCurrentTab = async () => {
         <admin-settings-storage-optimization ref="storageOptimizationSettingsRef" />
       </n-tab-pane>
       <n-tab-pane name="audio" tab="音频素材管理" />
+      <n-tab-pane name="channel-embed-tools" tab="频道应用">
+        <AdminSettingsChannelEmbedTools />
+      </n-tab-pane>
       <n-tab-pane name="ai" tab="AI功能管理">
         <AdminSettingsAI
           ref="aiSettingsRef"
@@ -167,9 +170,6 @@ const saveCurrentTab = async () => {
       <n-tab-pane name="connect" tab="外站登录"><AdminConnectSites @changed="emit('connect-sites-changed')" /></n-tab-pane>
       <n-tab-pane name="ai-speech" tab="AI语音配置">
         <AdminSpeechSettings ref="speechSettingsRef" />
-      </n-tab-pane>
-      <n-tab-pane name="channel-embed-tools" tab="频道嵌入工具">
-        <AdminSettingsChannelEmbedTools />
       </n-tab-pane>
       <n-tab-pane name="character-card-templates" tab="人物卡模板">
         <AdminSettingsCharacterCardTemplates />
