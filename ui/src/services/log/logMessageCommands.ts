@@ -71,6 +71,22 @@ export const updateMessageContent = async (t: MessageTarget, content: string) =>
   return result?.message || null;
 };
 
+export type LogIcMode = 'ic' | 'ooc';
+export const logIcMode = (message: LogProtocolMessage): LogIcMode =>
+  message.icMode?.toLowerCase() === 'ooc' ? 'ooc' : 'ic';
+
+/** 只回传原消息正文，不能把工程正文覆盖写入聊天记录。 */
+export const updateMessageMode = async (t: MessageTarget, message: LogProtocolMessage, mode: LogIcMode) => {
+  const result = await send<{ message?: LogProtocolMessage }>('message.update', {
+    ...base(t, 'mode'), content: message.content, ic_mode: mode,
+  });
+  const saved = result?.message;
+  if (saved?.id !== t.messageId || typeof saved.version !== 'number' || saved.icMode !== mode) {
+    throw new LogDomainError('COMMAND_FAILED', '未收到场内外切换结果，请重新加载后确认');
+  }
+  return { ...saved, version: saved.version };
+};
+
 /** 切换角色/差分；正文原样回传，避免空正文被拒或被改写。 */
 export const updateMessageIdentity = async (t: MessageTarget, content: string, identityId: string, variantId: string | null, ownerUserId?: string) => {
   const result = await send<{ message?: LogProtocolMessage }>('message.update', {

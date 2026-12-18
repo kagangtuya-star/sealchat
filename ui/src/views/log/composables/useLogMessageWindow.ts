@@ -169,6 +169,10 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
     const prev = items.value[idx];
     const version = typeof message.version === 'number' ? message.version : prev.version + 1;
     if (version < prev.version) return;
+    if (section.value?.source.includeOoc === false && message.icMode?.toLowerCase() === 'ooc') {
+      removeLocal(message.id);
+      return;
+    }
     const next = items.value.slice();
     // 嵌入展开由服务端按原文投影：原文变化后旧展开作废，可能成为嵌入（站内链接含 #/）时重载取新投影。
     const contentChanged = typeof message.content === 'string' && message.content !== prev.message.content;

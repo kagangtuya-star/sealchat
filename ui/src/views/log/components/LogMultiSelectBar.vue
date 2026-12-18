@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 多选模式工具条：批量能力按整个选中集合计算（任一条不可操作即整体禁用并说明原因），不做部分执行。
+// 多选模式工具条：批量能力按整个选中集合计算（任一条不可操作即整体禁用并说明原因）。
 // 不可用的按钮保持可聚焦（aria-disabled），悬停或聚焦即可看到原因。
 import { computed } from 'vue';
 import { ArrowDown, ArrowUp, ArrowsVertical, Ban, Checks, Focus2, ListCheck, Trash, X } from '@vicons/tabler';
@@ -38,12 +38,13 @@ const emit = defineEmits<{
   'cancel-relocate': [];
   exclude: [];
   remove: [];
+  mode: [mode: 'ic' | 'ooc'];
   exit: [];
   template: [templateId: string];
 }>();
 
 const count = computed(() => props.messages.length);
-const denied = (key: 'reorder' | 'remove') => props.messages.filter((m) => !m.capabilities[key]).length;
+const denied = (key: 'reorder' | 'remove' | 'edit') => props.messages.filter((m) => !m.capabilities[key]).length;
 
 /** 返回不可用原因；空字符串表示可用。顺序：忙碌 → 未选择 → 数量上限 → 权限 → 位置。 */
 const common = () => {
@@ -57,6 +58,7 @@ const reorderWhy = () => {
   return n ? `所选消息中有 ${n} 条无权调整顺序` : '';
 };
 const reasons = computed(() => ({
+  mode: common() || (denied('edit') ? `所选消息中有 ${denied('edit')} 条无权编辑` : ''),
   up: common() || reorderWhy() || (props.atTop ? props.edgeTip || '已到达本片段已加载范围的顶部' : ''),
   down: common() || reorderWhy() || (props.atBottom ? props.edgeTip || (props.complete ? '已到达本片段底部' : '已到达已加载范围的底部，请先加载更多') : ''),
   relocate: common() || reorderWhy() || (count.value >= props.total && !props.hasElementTarget ? '没有可用的视觉落点' : ''),
@@ -97,6 +99,10 @@ const hint = computed(() => {
         </button>
       </template>
       <template v-else>
+        <n-dropdown trigger="click" :disabled="!!reasons.mode" :options="[{ label: '转为场内', key: 'ic' }, { label: '转为场外', key: 'ooc' }]"
+          @select="(mode: 'ic' | 'ooc') => run('mode', () => emit('mode', mode))">
+          <button type="button" class="log-multi__btn has-text" :aria-disabled="!!reasons.mode" :title="tip('mode', '切换原消息场内外')">场内外</button>
+        </n-dropdown>
         <LogMessageTemplateSelect class="log-multi__format" :template-ids="templateIds" :values="messages.map((m) => templateOverrides[m.message.id])" :disabled="!!common() || !canEditDraft" @change="(id) => emit('template', id)" />
         <button
           type="button"

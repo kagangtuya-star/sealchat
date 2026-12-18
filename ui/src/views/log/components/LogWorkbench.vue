@@ -48,6 +48,9 @@ import {
 import {
   listWorldChannels,
   newClientOpId,
+  logIcMode,
+  updateMessageMode,
+  type LogIcMode,
   relocateMessagesBatch,
   removeMessage,
   removeMessagesBatch,
@@ -1115,7 +1118,7 @@ watch([win.items, orderedIds, () => caps.value.editDraft], () => {
   else if (relocation.value.target && !relocateDestination(relocation.value.target) && !busy.value) cancelRelocate();
 });
 
-// ---- 多选模式：工作台局部瞬时状态；批量命令按整个选中集合一次提交，不做部分执行 ----
+// ---- 多选模式：工作台局部瞬时状态 ----
 const multiMode = computed(() => selection.multi.value);
 const selectedSet = computed(() => new Set(selection.messageIds.value));
 /**
@@ -1196,7 +1199,45 @@ const afterBatchMove = (items: LogDesignMessage[], messageOrderChanged = true) =
   if (messageOrderChanged) items.forEach((it) => win.markOwnWrite(it.message.id, it.version + 1));
   return win.load({ preserveWindow: true });
 };
-const canBatch = (items: LogDesignMessage[], key: 'reorder' | 'remove') => items.length > 0 && items.length <= 200 && items.every((it) => it.capabilities[key]);
+const canBatch = (items: LogDesignMessage[], key: 'reorder' | 'remove' | 'edit') => items.length > 0 && items.length <= 200 && items.every((it) => it.capabilities[key]);
+
+let modeDisposed = false;
+const switchMultiMode = (mode: LogIcMode) => {
+  const items = selectedMessages.value;
+  if (busy.value || previewPublish.value || multiReadonly.value || !canBatch(items, 'edit')) return;
+  const pending = items.filter(it => logIcMode(it.message) !== mode).map(it => ({ input: target(it), message: it.message }));
+  const label = mode === 'ic' ? '场内' : '场外';
+  if (!pending.length) return toast.info(`所选消息均为${label}`);
+  const project = projectId.value;
+  const section = querySection.value?.id;
+  const active = () => !modeDisposed && project === projectId.value && section === querySection.value?.id;
+  openBatchDialog('warning', {
+    title: `转为${label}`,
+    content: `将逐条修改 ${pending.length} 条聊天原消息。遇到错误时停止，已保存的修改会保留。`,
+    positiveText: `转为${label}`,
+    negativeText: '取消',
+    onPositiveClick: () => runCommand('切换场内外', async () => {
+      let saved = 0;
+      try {
+        for (const { input, message } of pending) {
+          if (!active()) return;
+          const result = await updateMessageMode(input, message, mode);
+          if (!active()) return;
+          onEditorSaved(result, result.version);
+          saved++;
+        }
+      } catch (error) {
+        if (active()) {
+          toast.warning(`已确认保存 ${saved}/${pending.length} 条，操作已停止`);
+          win.scheduleReload(0, true);
+          throw error;
+        }
+      }
+    }, () => {
+      if (active()) toast.success(`已将 ${pending.length} 条消息转为${label}`);
+    }),
+  });
+};
 
 /** 整体上移/下移一个可见节点；消息排名与必要的元素改锚在同一事务中提交。 */
 const moveMulti = (dir: -1 | 1) => {
@@ -1937,6 +1978,7 @@ onMounted(() => {
 const goWorld = () => router.push({ name: 'world-detail', params: { worldId: props.context.worldId } });
 
 onBeforeUnmount(() => {
+  modeDisposed = true;
   cancelRelocate();
   closeBatchDialog();
   if (buildTimer) clearTimeout(buildTimer);
@@ -2215,6 +2257,7 @@ onBeforeUnmount(() => {
               @cancel-relocate="cancelRelocate"
               @exclude="excludeMulti"
               @remove="removeMulti"
+              @mode="switchMultiMode"
               @exit="exitMulti"
               @template="applyMessageTemplate"
             />
