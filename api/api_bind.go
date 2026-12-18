@@ -1262,6 +1262,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 		app,
 		config.WebUrl,
 		config.WebSocket.OutboundQueueSize,
+		qos,
 	)
 	oneBotWSWorks(app, config.WebUrl)
 	startOneBotReverseRuntimeForInit()

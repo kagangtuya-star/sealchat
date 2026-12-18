@@ -44,32 +44,19 @@ func classifyHTTP(p string) trafficClass {
 	return ordinary
 }
 
-// Reserve small chunks on a shared timeline. An idle link can burst for 20 ms.
-type bytePacer struct {
-	mu   sync.Mutex
-	next time.Time
-}
-
-func (p *bytePacer) wait(n int, bytesPerSec float64) {
-	p.mu.Lock()
-	now := time.Now()
-	if floor := now.Add(-20 * time.Millisecond); p.next.Before(floor) {
-		p.next = floor
-	}
-	p.next = p.next.Add(time.Duration(float64(n) * float64(time.Second) / bytesPerSec))
-	until := p.next
-	p.mu.Unlock()
-	time.Sleep(time.Until(until))
-}
-
 type httpQoS struct {
-	root          string
-	cfg           atomic.Pointer[utils.QoSConfig]
-	total, assets bytePacer
-	mu            sync.Mutex
-	active        [3]int
-	waiting       [3][]*httpLease
-	users         map[string]int
+	root      string
+	cfg       atomic.Pointer[utils.QoSConfig]
+	flowMu    sync.Mutex
+	flow      qosFlow
+	bytes     atomic.Int64
+	rate      atomic.Int64
+	bulkUntil atomic.Int64
+	chatting  atomic.Bool
+	mu        sync.Mutex
+	active    [3]int
+	waiting   [3][]*httpLease
+	users     map[string]int
 }
 
 func newHTTPQoS(root string, cfg utils.QoSConfig) *httpQoS {
@@ -81,18 +68,31 @@ func newHTTPQoS(root string, cfg utils.QoSConfig) *httpQoS {
 func (q *httpQoS) configure(cfg utils.QoSConfig) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.cfg.Store(&cfg)
+	q.flowMu.Lock()
+	if old := q.cfg.Load(); old == nil || *old != cfg {
+		q.setRate(0)
+		q.chatting.Store(false)
+		q.bulkUntil.Store(0)
+		q.bytes.Store(0)
+		q.flow = qosFlow{}
+		q.cfg.Store(&cfg)
+	}
+	q.flowMu.Unlock()
 	for class := range q.waiting {
 		q.dispatch(trafficClass(class))
 	}
 }
 
 type httpLease struct {
-	q     *httpQoS
-	class trafficClass
-	user  string
-	conn  *qosConn
-	ready chan struct{}
+	q           *httpQoS
+	class       trafficClass
+	user        string
+	conn        *qosConn
+	ready       chan struct{}
+	sent        int64
+	restore     func()
+	window      time.Time
+	windowBytes int
 }
 
 func (q *httpQoS) limit(class trafficClass) int {
@@ -102,7 +102,7 @@ func (q *httpQoS) limit(class trafficClass) int {
 
 func (q *httpQoS) admit(l *httpLease) bool {
 	cfg := q.cfg.Load()
-	if cfg.Enabled && (q.active[l.class] >= q.limit(l.class) || l.user != "" && q.users[l.user] >= cfg.AssetConcurrencyPerUser) {
+	if cfg.Enabled && q.active[l.class] >= q.limit(l.class) {
 		return false
 	}
 	q.active[l.class]++
@@ -112,16 +112,23 @@ func (q *httpQoS) admit(l *httpLease) bool {
 	return true
 }
 
-// Admit in arrival order, skipping clients already at their own cap.
+// Prefer users below their share, then lend unused slots in arrival order.
 func (q *httpQoS) dispatch(class trafficClass) {
-	for i := 0; i < len(q.waiting[class]); {
-		l := q.waiting[class][i]
-		if !q.admit(l) {
-			i++
-			continue
+	cfg := q.cfg.Load()
+	for pass := 0; pass < 2; pass++ {
+		for i := 0; i < len(q.waiting[class]); {
+			l := q.waiting[class][i]
+			if cfg.Enabled && q.active[class] >= q.limit(class) {
+				return
+			}
+			if pass == 0 && l.user != "" && q.users[l.user] >= cfg.AssetConcurrencyPerUser {
+				i++
+				continue
+			}
+			q.admit(l)
+			q.waiting[class] = slices.Delete(q.waiting[class], i, i+1)
+			close(l.ready)
 		}
-		q.waiting[class] = slices.Delete(q.waiting[class], i, i+1)
-		close(l.ready)
 	}
 }
 
@@ -160,6 +167,9 @@ func (q *httpQoS) acquire(class trafficClass, user string) *httpLease {
 // fasthttp closes request-local io.Closers after writing the response, including
 // aborted streams. A handler defer would release a SendFile slot too early.
 func (l *httpLease) Close() error {
+	if l.restore != nil {
+		l.restore()
+	}
 	if l.conn != nil {
 		l.conn.lease.CompareAndSwap(l, nil)
 	}
@@ -263,18 +273,20 @@ func (c *qosConn) Write(b []byte) (int, error) {
 	}
 	written := 0
 	for len(b) > 0 {
-		cfg := l.q.cfg.Load()
-		if !cfg.Enabled {
+		if !l.q.cfg.Load().Enabled {
 			n, err := c.Conn.Write(b)
 			return written + n, err
 		}
-		rate := float64(cfg.BandwidthMbps) * 125000
-		n := min(len(b), 16*1024, max(512, int(rate/100)))
-		if l.class == asset {
-			l.q.assets.wait(n, rate*cfg.AssetRatio)
+		n := l.q.nextChunk(l, len(b))
+		if l.sent < qosSmallReply && l.sent+int64(n) >= qosSmallReply {
+			l.restore = limitWriteAhead(c.Conn, l.q.cfg.Load().BandwidthMbps)
 		}
-		l.q.total.wait(n, rate*cfg.HTTPRatio)
 		n, err := c.Conn.Write(b[:n])
+		l.sent += int64(n)
+		if l.class == asset || l.sent > qosSmallReply {
+			l.q.bytes.Add(int64(n))
+			l.recordBulk(n)
+		}
 		written += n
 		if err != nil {
 			return written, err
