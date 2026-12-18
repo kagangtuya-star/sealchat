@@ -8,6 +8,7 @@ import {
   ArrowsSplit,
   ChevronLeft,
   ExternalLink,
+  GripVertical,
   Lock,
   PlayerTrackNext,
   Plus,
@@ -18,6 +19,7 @@ import { chapterTitle, formatSourceRange, sectionLabel, sourceFlags, type LogCha
 import { LOG_MAX_SECTION_CHANNELS, isMultiChannel, resolveChannelMark, sectionChannels, withSectionChannels } from '../logChannels';
 import LogChannelDots from './LogChannelDots.vue';
 import LogChannelMarksEditor from './LogChannelMarksEditor.vue';
+import { useOutlineDrag } from '../composables/useOutlineDrag';
 
 const props = defineProps<{
   chapter: LogChapterView;
@@ -38,6 +40,7 @@ const props = defineProps<{
   checkSourceRange: (sectionId: string) => Promise<LogSourceRangeCheck>;
   /** 服务端支持多频道合并来源；否则频道只能单选，已有的多频道片段只读。 */
   multiChannelSupported?: boolean;
+  channelSequenceSupported?: boolean;
   channelMarks?: LogDraft['channelMarks'];
   /** 可编辑草稿（频道标识属于草稿外观）。 */
   canEditDraft?: boolean;
@@ -73,6 +76,18 @@ const longTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() :
 const patch = (p: Partial<LogSourceSpec>) => props.section && emit('patch-source', props.section.id, p);
 const onChannel = (id: string) => patch({ channelId: id, channelIds: undefined, identityIds: [], fromExclusive: false });
 const selectedChannels = computed(() => (props.section ? sectionChannels(props.section.source) : []));
+const body = ref<HTMLElement | null>(null);
+// 排列不改变来源集合，即使首个频道变了也保留角色筛选和排他起点。
+const moveChannel = (id: string, insertion: number) => {
+  const ids = selectedChannels.value.slice();
+  const from = ids.indexOf(id);
+  const to = insertion > from ? insertion - 1 : insertion;
+  if (from < 0 || to < 0 || to >= ids.length || from === to) return;
+  ids.splice(from, 1);
+  ids.splice(to, 0, id);
+  patch({ channelId: ids[0], channelIds: ids });
+};
+const drag = useOutlineDrag(body, (_, id, target) => moveChannel(id, target.index));
 /** 多选频道：选择顺序即同刻并列时的优先级；回到单个频道时恢复旧格式（只有 channelId）。 */
 const onChannels = (ids: string[]) => {
   const s = props.section;
@@ -109,6 +124,7 @@ const rangeError = ref('');
 let rangeSeq = 0;
 const rangeKey = computed(() => JSON.stringify([props.section?.id, props.section?.source]));
 watch(rangeKey, () => {
+  drag.cancel();
   rangeSeq += 1;
   rangeCheck.value = null;
   rangeError.value = '';
@@ -153,7 +169,7 @@ onBeforeUnmount(() => { rangeSeq += 1; });
       <span v-if="!canManage" class="log-insp__lock"><n-icon :component="Lock" size="13" />来源只读</span>
     </header>
 
-    <div class="log-insp__body">
+    <div ref="body" class="log-insp__body">
       <!-- 章节标题：单来源章节与章节本身都在这里改名；多来源章节的片段页不重复显示。 -->
       <label v-if="!section || !multi" class="log-insp__field">
         <span class="log-insp__label">章节标题</span>
@@ -218,7 +234,7 @@ onBeforeUnmount(() => { rangeSeq += 1; });
           <p v-if="sectionLocked" class="log-insp__help" role="note">当前服务端不支持多频道合并来源，此片段只读。</p>
           <div v-if="canManage && !sectionLocked" class="log-insp__form">
             <label class="log-insp__field">
-              <span class="log-insp__label">频道{{ multiChannelSupported ? `（可多选，最多 ${LOG_MAX_SECTION_CHANNELS} 个，选择顺序即同刻优先级）` : '' }}</span>
+              <span class="log-insp__label">频道{{ multiChannelSupported ? `（最多 ${LOG_MAX_SECTION_CHANNELS} 个）` : '' }}</span>
               <n-select
                 v-if="multiChannelSupported"
                 :value="selectedChannels"
@@ -239,8 +255,30 @@ onBeforeUnmount(() => { rangeSeq += 1; });
                 :status="channelKnown(section.source.channelId) || channelsLoading ? undefined : 'warning'"
                 @update:value="onChannel"
               />
-              <span v-if="selectedChannels.length > 1" class="log-insp__help">将按发送时间合并为一条时间线；频道内已调整的顺序保持不变</span>
             </label>
+            <div v-if="selectedChannels.length > 1" class="log-insp__field">
+              <n-radio-group v-if="channelSequenceSupported" size="small" aria-label="频道排列方式"
+                :value="section.source.mergeMode || 'time'"
+                @update:value="(mode: string) => patch({ mergeMode: mode === 'channel' ? 'channel' : undefined })">
+                <n-radio-button value="time">按时间合并</n-radio-button>
+                <n-radio-button value="channel">按频道串联</n-radio-button>
+              </n-radio-group>
+              <div v-if="section.source.mergeMode === 'channel'" :data-drop-list="section.id">
+                <button v-for="(id, i) in selectedChannels" :key="id" type="button" data-drop-row
+                  class="log-insp__channel" :class="{ 'is-dragging': drag.dragging.value?.id === id }"
+                  :aria-label="`${channelName(id)}，第 ${i + 1} 位，拖动或用上下方向键排序`"
+                  @pointerdown="drag.begin($event, 'section', id, channelName(id))"
+                  @keydown.up.prevent="moveChannel(id, i - 1)" @keydown.down.prevent="moveChannel(id, i + 2)">
+                  <n-icon :component="GripVertical" size="16" />
+                  {{ i + 1 }}
+                  <i class="log-insp__tag-dot" :style="{ background: channelColor(id) }" />
+                  <span>{{ channelName(id) }}</span>
+                </button>
+                <div v-if="drag.indicator.value" class="log-insp__insert"
+                  :style="{ top: `${drag.indicator.value.top}px`, left: `${drag.indicator.value.left}px`, width: `${drag.indicator.value.width}px` }" />
+              </div>
+              <span v-else class="log-insp__help">按发送时间合并，同一时刻按频道选择顺序排列。</span>
+            </div>
             <div class="log-insp__row2">
               <label class="log-insp__field">
                 <span class="log-insp__label">开始</span>
@@ -289,11 +327,15 @@ onBeforeUnmount(() => { rangeSeq += 1; });
                 @update:value="(v: string[]) => patch({ identityIds: v.slice(0, 200) })"
               />
             </label>
-            <p class="log-insp__help">时间范围只决定哪些消息属于本片段；片段内部仍按聊天顺序排列。</p>
+            <p class="log-insp__help">时间范围只决定哪些消息属于本片段；各频道内部仍按聊天顺序排列。</p>
           </div>
           <dl v-else class="log-insp__facts">
             <dt>频道</dt>
             <dd>{{ selectedChannels.map(channelName).join('、') }}</dd>
+            <template v-if="selectedChannels.length > 1">
+              <dt>排列</dt>
+              <dd>{{ section.source.mergeMode === 'channel' ? '按频道串联' : '按时间合并' }}</dd>
+            </template>
             <dt>时间</dt>
             <dd>{{ longTime(section.source.fromTime) }} → {{ longTime(section.source.toTime) }}</dd>
             <dt>角色</dt>
@@ -442,6 +484,7 @@ onBeforeUnmount(() => { rangeSeq += 1; });
 }
 
 .log-insp__body {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -449,6 +492,34 @@ onBeforeUnmount(() => { rangeSeq += 1; });
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.log-insp__channel {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: grab;
+  touch-action: none;
+}
+
+.log-insp__channel span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.log-insp__channel:hover { background: var(--log-arr-hover); }
+.log-insp__channel.is-dragging { opacity: .5; }
+.log-insp__insert {
+  position: absolute;
+  height: 2px;
+  background: var(--log-arr-accent);
+  pointer-events: none;
 }
 
 .log-insp__field {

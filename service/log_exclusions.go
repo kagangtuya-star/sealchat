@@ -263,7 +263,7 @@ func logMergedExclusionNeighbors(tx *gorm.DB, p *model.LogProjectModel, s LogSec
 		for _, id := range selectedIDs {
 			selected[id] = true
 		}
-		stream := newLogMergeStream(logSectionChannels(s), func(channel string) *gorm.DB {
+		stream := newLogMergeStream(s, func(channel string) *gorm.DB {
 			return logChannelSourceQueryDB(tx, p, s, channel, userID, readAll[channel], true).
 				Where("created_at <= ?", s.Source.ToTime).
 				Where("(id IN ? OR NOT EXISTS (SELECT 1 FROM log_message_exclusions e WHERE e.project_id = ? AND e.section_id = ? AND e.message_id = messages.id))", selectedIDs, p.ID, s.ID).

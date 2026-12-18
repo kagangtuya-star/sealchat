@@ -16,6 +16,7 @@ export interface LogCapabilities {
   supportsReorderHistory?: boolean;
   /** 服务端支持多频道合并来源（LogSourceSpec.channelIds）；缺失时多频道片段只读。 */
   supportsMultiChannelSources?: boolean;
+  supportsChannelSequence?: boolean;
 }
 
 export type LogBookmarkVisibility = 'private' | 'shared';
@@ -70,6 +71,8 @@ export interface LogSourceSpec {
    * 缺失（或只有一个）时按单频道 [channelId] 处理；读取统一经 sectionChannels()。
    */
   channelIds?: string[];
+  /** 默认按时间合并；channel 按 channelIds 顺序依次串联。 */
+  mergeMode?: 'time' | 'channel';
   fromTime: string | null;
   /** 接续片段可使用排他起点，避免相邻时间范围重复或留出毫秒级空隙。 */
   fromExclusive?: boolean;

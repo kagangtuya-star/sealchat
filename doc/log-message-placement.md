@@ -40,7 +40,14 @@ log_draft: { projectId, sectionId, expectedVersion, placements: [{ elementId, an
 
 一个片段可以把最多 8 个频道合并为一条时间线。`LogSourceSpec.channelIds` 是可选数组：去重，1～8 项，`channelIds[0]` 必须等于 `channelId`；每个频道都要通过原有的公开、可读和同世界检查。省略时视为 `[channelId]`；只剩一个频道时，前端和服务端都回到只有 `channelId` 的旧格式，所以单频道草稿的字节内容不变。服务端只通过 `logSectionChannels` 读取频道列表，前端只通过 `sectionChannels` 读取。支持该能力的服务端在工程能力中返回 `supportsMultiChannelSources: true`；缺少该能力时，前端把多频道片段视为只读，不发送排序、重定位或来源修改。
 
-合并顺序：同一频道内仍按 `(display_order, created_at, id)`，频道内调整过的顺序原样保留；不同频道之间依次比较 `created_at`、频道在 `channelIds` 中的位置、`id`。悄悄话可见性按频道分别判定后合并。分页时服务端对每个频道取 `limit+1` 条，在内存中归并，游标记录每个频道已消费的位置（`channels`）；单频道片段的游标格式不变，也不接受带 `channels` 的游标。合并片段的 `sourceVersion` 是全部频道版本的散列，只能比较是否相等，不能比较大小。定位到某条消息的目标窗口按合并顺序取前后各 20 条。截止时间后的计数与“延长至最新消息”对所有频道求和；任一来源频道变化都会发出 `log-project-source-changed`。发布、公开页、PDF、校对和标准导出共用同一个归并迭代器，顺序与工作台一致。
+服务端返回 `supportsChannelSequence: true` 时，世界管理者可以在「章节与来源」中为多频道片段设置 `LogSourceSpec.mergeMode`：
+
+- 省略或 `time`（默认）：按发送时间合并，比较各频道当前首条消息的 `created_at`、频道在 `channelIds` 中的位置、`id`。
+- `channel`：按 `channelIds` 顺序逐个读完频道，跳过没有可见消息的频道。拖动频道或用上下方向键调整先后，首项同步写入 `channelId`。只调整当前片段，不改聊天记录、元素锚点或其他片段。
+
+两种方式均保留频道内部的 `(display_order, created_at, id)` 顺序。默认模式及单频道保存时省略 `mergeMode`。改变模式或频道顺序后从首页重载，不复用旧游标。
+
+悄悄话可见性按频道分别判定后合并。分页时服务端按需从各频道取 `limit+1` 条，游标记录每个频道已消费的位置（`channels`）；单频道片段的游标格式不变，也不接受带 `channels` 的游标。合并片段的 `sourceVersion` 是全部频道版本的散列，只能比较是否相等，不能比较大小。定位到某条消息的目标窗口按合并顺序取前后各 20 条。截止时间后的计数与“延长至最新消息”对所有频道求和；任一来源频道变化都会发出 `log-project-source-changed`。发布、公开页、PDF、校对和标准导出共用同一个归并迭代器，顺序与工作台一致。
 
 排序只在同一频道内进行。`message.reorder.log` / `message.relocate.batch` 的目标若落到另一个频道，返回 `CROSS_CHANNEL_REORDER`（“只能在同一频道的消息之间调整”）。工作台的上移、下移跳过其他频道，按同频道的相邻消息计算；没有同频道邻居时按钮禁用，提示同一文案。合并片段的最终位置由服务端归并决定，工作台提交后重新加载窗口，再滚动到被移动的消息并闪烁 1.2 秒；不会为此改写元素锚点。排除消息时，元素锚点的上下邻居按合并顺序查找。涉及多个频道的写操作按频道 ID 顺序锁定 `log_channel_versions` 行。
 

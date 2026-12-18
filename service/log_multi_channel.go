@@ -71,6 +71,12 @@ func logDraftHasMultiChannelSection(d *LogDraft) bool {
 // normalizeLogSourceChannels validates channelIds and folds a single channel back
 // to the legacy channelId-only form, so single-channel drafts stay byte-compatible.
 func normalizeLogSourceChannels(s *LogSourceSpec) error {
+	if s.MergeMode != "" && s.MergeMode != "time" && s.MergeMode != "channel" {
+		return logError("INVALID_INPUT", "频道排列方式无效")
+	}
+	if len(s.ChannelIDs) < 2 || s.MergeMode == "time" {
+		s.MergeMode = ""
+	}
 	if len(s.ChannelIDs) == 0 {
 		s.ChannelIDs = nil
 		return nil
@@ -271,13 +277,13 @@ func (k logCursorKey) valid() bool {
 	return k.ID != "" && len(k.ID) <= 100 && !k.CreatedAt.IsZero() && !math.IsNaN(k.Order) && !math.IsInf(k.Order, 0)
 }
 
-// logMergeStream interleaves per-channel ordered streams into one timeline. Each
-// channel keeps its own (display_order, created_at, id) order; at every step the
-// channel heads are compared by created_at, then channel priority, then id.
+// logMergeStream preserves each channel's (display_order, created_at, id) order.
+// Sequential mode drains the first nonempty channel; otherwise compare heads by time.
 // The merge state is fully described by each channel's last consumed key.
 type logMergeStream struct {
-	chans []*logMergeChannel
-	batch int
+	chans      []*logMergeChannel
+	batch      int
+	sequential bool
 }
 
 type logMergeChannel struct {
@@ -292,9 +298,9 @@ type logMergeChannel struct {
 // newLogMergeStream reads channels in priority order. query must return the
 // visible rows of one channel (unordered, unlimited) and select at least
 // id, display_order, created_at and channel_id.
-func newLogMergeStream(channels []string, query func(channel string) *gorm.DB, batch int, positions map[string]logCursorKey) *logMergeStream {
-	m := &logMergeStream{batch: batch}
-	for i, id := range channels {
+func newLogMergeStream(s LogSection, query func(channel string) *gorm.DB, batch int, positions map[string]logCursorKey) *logMergeStream {
+	m := &logMergeStream{batch: batch, sequential: s.Source.MergeMode == "channel"}
+	for i, id := range logSectionChannels(s) {
 		channel := id
 		c := &logMergeChannel{index: i, id: channel, query: func() *gorm.DB { return query(channel) }}
 		if key, ok := positions[channel]; ok {
@@ -348,6 +354,9 @@ func (m *logMergeStream) Next() (*model.MessageModel, error) {
 		}
 		if row != nil && (best == nil || logMergeBefore(row, c.index, bestRow, best.index)) {
 			best, bestRow = c, row
+			if m.sequential {
+				break
+			}
 		}
 	}
 	if best == nil {
@@ -393,7 +402,7 @@ func logChannelSourceQueryDB(db *gorm.DB, p *model.LogProjectModel, s LogSection
 // logSectionMergeStream streams a whole section (through ToTime) in merged order.
 // prepare adds selects, preloads and extra predicates to each channel query.
 func logSectionMergeStream(db *gorm.DB, p *model.LogProjectModel, s LogSection, userID string, readAll map[string]bool, includeExcluded bool, batch int, prepare func(*gorm.DB) *gorm.DB) *logMergeStream {
-	return newLogMergeStream(logSectionChannels(s), func(channel string) *gorm.DB {
+	return newLogMergeStream(s, func(channel string) *gorm.DB {
 		q := logChannelSourceQueryDB(db, p, s, channel, userID, readAll[channel], includeExcluded).Where("created_at <= ?", s.Source.ToTime)
 		if prepare != nil {
 			q = prepare(q)

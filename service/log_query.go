@@ -284,7 +284,7 @@ func QueryLogMessages(projectID, sectionID, userID, cursor, targetID string, lim
 		return logWindowPreloads(logSourceVisibilityQueryDB(model.GetDB(), p, s, userID, readAll, false).Where("created_at <= ?", s.Source.ToTime))
 	}
 	merged := func(positions map[string]logCursorKey, batch int, prepare func(*gorm.DB) *gorm.DB) *logMergeStream {
-		return newLogMergeStream(channels, func(channel string) *gorm.DB {
+		return newLogMergeStream(s, func(channel string) *gorm.DB {
 			return prepare(logChannelSourceQueryDB(model.GetDB(), p, s, channel, userID, readAll[channel], false).Where("created_at <= ?", s.Source.ToTime))
 		}, batch, positions)
 	}

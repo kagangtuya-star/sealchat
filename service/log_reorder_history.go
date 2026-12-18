@@ -447,7 +447,7 @@ func RestoreLogMessageReorder(actor string, input LogReorderRestoreRequest, canR
 
 func sameLogReorderSource(a, b LogSourceSpec) bool {
 	fromEqual := a.FromTime == nil && b.FromTime == nil || a.FromTime != nil && b.FromTime != nil && a.FromTime.Equal(*b.FromTime)
-	return a.ChannelID == b.ChannelID && slices.Equal(a.ChannelIDs, b.ChannelIDs) && fromEqual && a.FromExclusive == b.FromExclusive && a.ToTime.Equal(b.ToTime) &&
+	return a.ChannelID == b.ChannelID && slices.Equal(a.ChannelIDs, b.ChannelIDs) && a.MergeMode == b.MergeMode && fromEqual && a.FromExclusive == b.FromExclusive && a.ToTime.Equal(b.ToTime) &&
 		a.IncludeOOC == b.IncludeOOC && a.IncludeArchived == b.IncludeArchived &&
 		slices.Equal(slices.Sorted(slices.Values(a.IdentityIDs)), slices.Sorted(slices.Values(b.IdentityIDs)))
 }

@@ -24,6 +24,7 @@ type LogSourceSpec struct {
 	// ChannelIDs merges 2–8 channels into one timeline; channelIds[0] == channelId.
 	// Omitted for single-channel sources, which keep the legacy shape.
 	ChannelIDs       []string   `json:"channelIds,omitempty"`
+	MergeMode        string     `json:"mergeMode,omitempty"` // empty/time: interleave; channel: concatenate
 	FromTime         *time.Time `json:"fromTime"`
 	FromExclusive    bool       `json:"fromExclusive,omitempty"`
 	ToTime           time.Time  `json:"toTime"`
@@ -34,7 +35,7 @@ type LogSourceSpec struct {
 }
 
 // LogSection is the smallest source unit: one linear message range of one channel, or
-// of several channels merged by created_at (see logSectionChannels).
+// of several channels merged by time or concatenated (see logSectionChannels).
 // Queries, cursors, exclusions, anchors and release nodes stay keyed by section ID.
 // In chapter mode Title is only an arrangement label; the visual title is the chapter's.
 type LogSection struct {

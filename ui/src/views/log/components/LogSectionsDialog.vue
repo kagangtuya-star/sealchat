@@ -43,6 +43,7 @@ const props = defineProps<{
   currentSectionId?: string | null;
   /** 服务端支持多频道合并来源（capabilities.supportsMultiChannelSources）。 */
   multiChannelSupported?: boolean;
+  channelSequenceSupported?: boolean;
   /** 可编辑草稿；频道标识（channelMarks）属于草稿外观。 */
   canEditDraft?: boolean;
 }>();
@@ -237,6 +238,7 @@ const onPatchSource = (id: string, patch: Partial<LogSourceSpec>) => {
     Object.assign(x.source, patch);
     // 回到单个频道时恢复旧格式，不留下 channelIds 键。
     if (!x.source.channelIds) delete x.source.channelIds;
+    if (!isMultiChannel(x.source) || x.source.mergeMode !== 'channel') delete x.source.mergeMode;
   });
   if (patch.channelId) void loadIdentities(patch.channelId);
   patch.channelIds?.forEach((ch) => void loadIdentities(ch));
@@ -453,7 +455,7 @@ const dropHint = computed(() => drag.dragging.value?.kind === 'section');
                     <span class="log-arr__frag-main">
                       <span v-if="v.sections.length > 1" class="log-arr__frag-name">{{ label(s) }}</span>
                       <span class="log-arr__frag-meta">
-                        <span class="log-arr__channel" :title="sectionChannels(s.source).map(channelName).join('、')">{{ isMultiChannel(s.source) ? `合并 ${sectionChannels(s.source).length} 个频道` : channelName(s.source.channelId) }}</span>
+                        <span class="log-arr__channel" :title="sectionChannels(s.source).map(channelName).join('、')">{{ isMultiChannel(s.source) ? `${s.source.mergeMode === 'channel' ? '串联' : '合并'} ${sectionChannels(s.source).length} 个频道` : channelName(s.source.channelId) }}</span>
                         <span class="log-arr__range">{{ formatSourceRange(s.source) }}</span>
                       </span>
                     </span>
@@ -503,6 +505,7 @@ const dropHint = computed(() => drag.dragging.value?.kind === 'section');
             :channel-known="channelKnown"
             :identity-options="identityOptions"
             :multi-channel-supported="multiChannelSupported"
+            :channel-sequence-supported="channelSequenceSupported"
             :channel-marks="draft.channelMarks"
             :can-edit-draft="canEditDraft ?? canManage"
             :element-count="elementCount"

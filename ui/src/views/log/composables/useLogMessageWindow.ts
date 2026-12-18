@@ -307,7 +307,7 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
 
   watch([() => projectId.value, () => section.value?.id, () => {
     const s = section.value?.source;
-    return s && JSON.stringify([sectionChannels(s), s.fromTime, !!s.fromExclusive, s.toTime, s.includeOoc, s.includeArchived, [...(s.identityIds || [])].sort()]);
+    return s && JSON.stringify([sectionChannels(s), s.mergeMode ?? 'time', s.fromTime, !!s.fromExclusive, s.toTime, s.includeOoc, s.includeArchived, [...(s.identityIds || [])].sort()]);
   }], () => {
     items.value = [];
     loadedSectionId.value = '';

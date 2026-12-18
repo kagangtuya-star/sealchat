@@ -40,6 +40,7 @@ type LogCapabilities struct {
 	SupportsReorderHistory bool `json:"supportsReorderHistory"`
 	// SupportsMultiChannelSources: sections may merge channelIds into one timeline.
 	SupportsMultiChannelSources bool `json:"supportsMultiChannelSources"`
+	SupportsChannelSequence     bool `json:"supportsChannelSequence"`
 }
 type LogManagement struct {
 	LayoutSlug string `json:"layoutSlug"`
@@ -151,6 +152,7 @@ func logCheckSources(project *model.LogProjectModel, userID string) error {
 func logProjectContext(p *model.LogProjectModel, w *model.WorldModel, admin bool) (*LogProjectContext, error) {
 	result := &LogProjectContext{ProjectID: p.ID, WorldID: p.WorldID, Enabled: p.Enabled, DraftVersion: p.DraftVersion, Draft: json.RawMessage(p.DraftJSON), Capabilities: LogCapabilities{
 		EditDraft: true, ManageSources: admin, ManageLinks: admin, Publish: admin, EditOwnMessages: true, EditOthersMessages: admin && w.AllowAdminEditMessages, BulkAppearance: true, SupportsContentOverrides: true, SupportsCollaboration: true, SupportsReorderHistory: true, SupportsMultiChannelSources: true,
+		SupportsChannelSequence: true,
 	}}
 	if p.ActiveReleaseID != "" {
 		id := p.ActiveReleaseID

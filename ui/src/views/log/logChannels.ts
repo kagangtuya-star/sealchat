@@ -25,7 +25,10 @@ export const withSectionChannels = <T extends LogSourceSpec>(source: T, ids: str
   const list = [...new Set(ids.filter(Boolean))].slice(0, LOG_MAX_SECTION_CHANNELS);
   const next = { ...source, channelId: list[0] || '' } as T;
   if (list.length > 1) next.channelIds = list;
-  else delete next.channelIds;
+  else {
+    delete next.channelIds;
+    delete next.mergeMode;
+  }
   return next;
 };
 

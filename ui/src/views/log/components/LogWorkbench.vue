@@ -31,7 +31,6 @@ import {
   Plus,
   Printer,
   Rocket,
-  Stack2,
   Users,
   Writing,
   X,
@@ -909,7 +908,7 @@ const visualDestination = (ids: string[], target: VisualTarget) => {
   if (after && plan.afterId) delete plan.beforeId;
   else if (plan.beforeId) delete plan.afterId;
   if (channel) {
-    // 合并时间线：只能放到同频道消息旁；消息位置由服务端按发送时间重新合并，元素不随之改锚。
+    // 多频道片段只能放到同频道消息旁；服务端按片段排列方式重新合并，元素不随之改锚。
     const neighbor = plan.afterId || plan.beforeId;
     const neighborItem = neighbor ? win.byId(neighbor) : undefined;
     if (!neighborItem || itemChannel(neighborItem) !== channel) return;
@@ -2019,9 +2018,8 @@ onBeforeUnmount(() => {
           placeholder="无章节"
           aria-label="章节"
         />
-        <button type="button" class="log-wb__text-btn log-wb__sources" :title="caps.manageSources ? '章节与来源' : '章节结构'" :aria-label="caps.manageSources ? '章节与来源' : '章节结构'" @click="sectionsShow = true">
-          <n-icon :component="Stack2" size="16" />
-          <span class="log-wb__optional-label">{{ caps.manageSources ? '章节与来源' : '章节结构' }}</span>
+        <button type="button" class="log-wb__text-btn log-wb__sources" @click="sectionsShow = true">
+          {{ caps.manageSources ? '章节与来源' : '章节结构' }}
         </button>
       </div>
 
@@ -2603,6 +2601,7 @@ onBeforeUnmount(() => {
       :world-id="context.worldId"
       :can-manage="caps.manageSources"
       :multi-channel-supported="!!caps.supportsMultiChannelSources"
+      :channel-sequence-supported="!!caps.supportsChannelSequence"
       :can-edit-draft="caps.editDraft"
       :current-section-id="sectionId || null"
       @select="(id: string) => (sectionId = id)"
@@ -2973,7 +2972,8 @@ onBeforeUnmount(() => {
   }
 
   .log-wb__bar .log-wb__group--doc {
-    min-width: 216px;
+    /* 返回、标题、章节选择、间距和按钮内边距，另留出“章节与来源”的文字宽度。 */
+    min-width: calc(196px + 5em);
   }
 
   .log-wb__bar .log-wb__title {
