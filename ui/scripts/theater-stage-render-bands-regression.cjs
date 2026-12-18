@@ -23,6 +23,27 @@ const object = (id, z, type = 'image', parentId = null, coordinateSpace = 'world
 const objectsOf = (...objects) => Object.fromEntries(objects.map(value => [value.id, value]))
 const ids = bands => bands.map(band => band.roots.map(root => root.id))
 
+const groupBands = (...items) => order.planStageGroupVisualBands(objectsOf(object('root', 0, 'group'), ...items))
+const child = (id, z, type = 'image', parent = 'root') => object(id, z, type, parent)
+const frame = child('frame', 1, 'iframe')
+assert.deepEqual(groupBands(child('back', 0), frame, child('caption', 2, 'text')), [])
+assert.deepEqual(groupBands(frame, child('front', 2), child('second', 3), child('text', 4, 'text'), child('top', 5)), [
+  { parentId: 'root', rank: 2, ids: ['front', 'second'] },
+  { parentId: 'root', rank: 5, ids: ['top'] },
+])
+const tie = child('a', 1)
+tie.transform.order = 2
+assert.deepEqual(groupBands(tie, child('z', 1), frame, child('b', 1)), [
+  { parentId: 'root', rank: 3, ids: ['z', 'a'] },
+])
+assert.deepEqual(groupBands(child('lower', 0, 'group'), child('inner', 9, 'iframe', 'lower'),
+  child('upper', 1, 'group'), child('pic', -5, 'image', 'upper'), child('last', 2)), [
+  { parentId: 'upper', rank: 1, ids: ['pic'] },
+  { parentId: 'root', rank: 3, ids: ['last'] },
+])
+assert.deepEqual(groupBands({ ...frame, visible: false }, child('pic', 2)), [])
+assert.deepEqual(groupBands(frame, object('other', 2, 'group'), child('pic', 1, 'image', 'other')), [])
+
 assert.deepEqual(ids(plan(objectsOf(object('C', 3), object('A', 1), object('B', 2))).bands), [['A', 'B', 'C']])
 assert.deepEqual(ids(plan(objectsOf(object('A', 1), object('B', 2, 'text'), object('C', 3))).bands), [['A', 'B'], ['C']])
 assert.deepEqual(ids(plan(objectsOf(object('A', 1, 'text'), object('B', 2, 'iframe'), object('C', 3))).bands), [['A'], ['B'], ['C']])

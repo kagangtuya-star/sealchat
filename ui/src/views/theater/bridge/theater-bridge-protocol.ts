@@ -572,7 +572,10 @@ const stageSceneStateSchema = z.strictObject({
   gridSize: z.number().finite().positive(),
   alignWithGrid: z.boolean(),
   sceneObjects: z.record(z.string(), stageObjectSchema),
-  transition: sceneTransitionSchema,
+  transition: sceneTransitionSchema.extend({
+    // Existing snapshots predate this opt-out and keep object morphs enabled.
+    disableObjectMorph: z.boolean().default(false),
+  }),
   switchAudio: stageAudioRefSchema.nullable(),
   musicSnapshot: stageMusicSnapshotSchema.nullable(),
   sceneOverlays: z.array(stageSceneOverlaySchema).default([]),
@@ -993,8 +996,7 @@ export const parseTheaterBridgeMessage = (input: unknown): TheaterBridgeMessage 
   }
 }
 
-// Validate first, then project only StageObject fields. Never strip similarly named user content.
-// 1.0 has no viewport-placement semantics; projection removes viewport-only fields so legacy strict peers can parse the workspace.
+// Project only known workspace fields after validation, never similarly named user content.
 export const projectTheaterBridgeMessage = (
   input: TheaterBridgeMessage,
   version: TheaterBridgeVersion,
@@ -1003,8 +1005,9 @@ export const projectTheaterBridgeMessage = (
   if (version !== '1.0' || message.name !== 'stage.scene.read.result') return message
   const result = stageSceneReadResultSchema.parse(message.payload)
   if (!result.ok) return message
-  const collections = [result.state.persistentObjects, result.state.liveState.sceneObjects,
-    ...Object.values(result.state.scenes).map(scene => scene.state.sceneObjects)]
+  const states = [result.state.liveState, ...Object.values(result.state.scenes).map(scene => scene.state)]
+  for (const state of states) Reflect.deleteProperty(state.transition, 'disableObjectMorph')
+  const collections = [result.state.persistentObjects, ...states.map(state => state.sceneObjects)]
   for (const objects of collections) {
     for (const object of Object.values(objects)) {
       Reflect.deleteProperty(object, 'coordinateSpace')

@@ -134,7 +134,8 @@ import {
 } from '../shared/stage-types'
 import { stageActionSchema, type ChatCharactersSnapshotPayload, type ChatClueAccessReadResult, type ChatClueOptionsReadResult, type StageSequenceTriggeredPayload } from '../bridge/theater-bridge-protocol'
 import { syncStageObjectHierarchy } from './stage-layering'
-import { compareStageLayersBottomToTop, compareStageLayersTopToBottom, planStageObjectRenderBands, stageObjectHasDomVisualDescendant } from './stage-layer-order'
+import { compareStageLayersBottomToTop, compareStageLayersTopToBottom, planStageGroupVisualBands, planStageObjectRenderBands, stageObjectHasDomVisualDescendant } from './stage-layer-order'
+import { createStageGroupVisualBands } from './stage-group-visual-bands'
 import { createStageDomVisualPreview } from './stage-dom-visual-preview'
 import {
   commitStageNodePosition,
@@ -3420,8 +3421,10 @@ const finishPointerTrace = () => {
 }
 
 const objectNodes = new Map<string, Konva.Group>()
+const groupVisualBands = createStageGroupVisualBands(objectNodes)
 const imageLoadVersions = new Map<string, number>()
 const objectEntranceTweens = new Map<string, Konva.Tween>()
+const groupExitRevision = ref(0)
 // Media FX motion/filter controllers for image objects, keyed by object id.
 const objectMediaFxControllers = new Map<string, KonvaMediaFxController>()
 // Live advanced / temporal output of image objects playing a video source.
@@ -4025,7 +4028,7 @@ const playTextTransition = (object: StageObject, direction: 'enter' | 'exit', fo
 
 const finishObjectTransition = (object: StageObject, node: Konva.Group) => {
   objectEntranceTweens.get(object.id)?.destroy()
-  objectEntranceTweens.delete(object.id)
+  if (objectEntranceTweens.delete(object.id) && object.parentId && !object.visible) groupExitRevision.value++
   node.setAttrs({
     ...objectNodeRenderTransform(object),
     opacity: 1,
@@ -4100,6 +4103,7 @@ const playObjectTransition = (object: StageObject, node: Konva.Group, direction:
     onUpdate: () => drawWorldLayers(),
   })
   objectEntranceTweens.set(object.id, tween)
+  if (object.parentId && direction === 'exit') groupExitRevision.value++
   node.visible(true)
   drawWorldLayers()
   tween.play()
@@ -5726,11 +5730,13 @@ const captureSceneTransitionOverlay = () => {
   if (gridInInteraction) visibleControls.forEach(node => node.hide())
   else interactionLayer?.hide()
   interactionLayer?.draw()
-  const snapshot = stage.toCanvas({
-    width: stage.width(),
-    height: stage.height(),
+  const textOverlay = viewportRef.value.querySelector<HTMLElement>('.theater-scene-visual .theater-text-overlay')
+  const currentStage = stage
+  const snapshot = groupVisualBands.capture(textOverlay, () => currentStage.toCanvas({
+    width: currentStage.width(),
+    height: currentStage.height(),
     pixelRatio: Math.min(2, window.devicePixelRatio || 1),
-  })
+  }))
   if (gridInInteraction) visibleControls.forEach(node => node.show())
   else if (interactionWasVisible) interactionLayer?.show()
   interactionLayer?.draw()
@@ -5739,8 +5745,7 @@ const captureSceneTransitionOverlay = () => {
   const overlay = document.createElement('div')
   overlay.className = 'theater-scene-transition-overlay'
   overlay.append(snapshot)
-  const textOverlay = viewportRef.value.querySelector<HTMLElement>('.theater-scene-visual .theater-text-overlay')
-  if (textOverlay) overlay.append(textOverlay.cloneNode(true))
+  if (textOverlay) overlay.append(groupVisualBands.cloneVisual(textOverlay))
   // Keep previous scene beneath incoming scene. Its exit animation becomes a true
   // backdrop instead of flattening local objects above target scene layers.
   viewportRef.value.insertBefore(overlay, sceneVisualRef.value)
@@ -6014,7 +6019,7 @@ const prepareSceneMorph = (captureCurrent: boolean, sceneId: string, previousSce
       if (object.coordinateSpace === 'viewport') return
       const ghost = root ? node.clone({ listening: false }) as Konva.Group : null
       const textElement = root ? stageTextVisualElement(object.id) : null
-      const textGhost = textElement ? textElement.cloneNode(true) as HTMLElement : null
+      const textGhost = textElement ? groupVisualBands.cloneVisual(textElement, ghost) : null
       previous.set(object.id, {
         object: { ...object, transform: { ...object.transform }, metadata: { ...object.metadata } },
         visualSignature: stageSceneObjectVisualSignature(object, previousSceneObjects),
@@ -6136,7 +6141,7 @@ const primeSceneMorphTargets = () => {
     const targetTextElement = previous.textGhost ? stageTextVisualElement(object.id) : null
     const textCamera = targetTextElement ? sceneMorphTextCameraFor(object.id) : null
     if (targetTextElement && textCamera) {
-      const targetTextGhost = targetTextElement.cloneNode(true) as HTMLElement
+      const targetTextGhost = groupVisualBands.cloneVisual(targetTextElement, targetGhost)
       textCamera.append(targetTextGhost)
       targetTextElement.style.visibility = 'hidden'
       snapshot.targetTextGhosts.set(object.id, targetTextGhost)
@@ -8321,6 +8326,14 @@ const updateObjectNode = (wrapper: Konva.Group, object: StageObject) => {
 const canvasStageObjects = () => Object.fromEntries(Object.entries(stageObjects.value)
   .filter(([, object]) => !isTheaterEffectObject(object)))
 
+// The root plan is published after hierarchy/layer moves. Wait until Vue has
+// also mounted the matching group hosts before redirecting any scene draws.
+watch([rootStackingOrder, groupExitRevision, () => Object.keys(textEntrancePlaybacks)], () => {
+  const plans = planStageGroupVisualBands(stageObjects.value, id =>
+    objectEntranceTweens.has(id) || textEntrancePlaybacks[id]?.direction === 'exit')
+  groupVisualBands.sync(plans, sceneVisualRef.value)
+}, { flush: 'post' })
+
 const syncObjectRenderBands = (objects: Record<string, StageObject>) => {
   if (!stage || !worldLayer || !worldCameraGroup || !objectRoot) return
   const firstBand = { layer: worldLayer, camera: worldCameraGroup, root: objectRoot }
@@ -10065,6 +10078,7 @@ watch([dialoguePerformanceHidden, portraitPerformanceHidden], ([dialogueHidden, 
 }, { flush: 'sync' })
 
 onBeforeUnmount(() => {
+  groupVisualBands.clear()
   surfaceImageEpoch++
   cancelSurfaceTransitions()
   for (const slot of [backgroundSlot, foregroundSlot]) {

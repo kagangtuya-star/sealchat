@@ -60,6 +60,54 @@ export const planStageObjectRenderBands = (objects: Record<string, StageObject>)
   return { bands, rootStackingOrder }
 }
 
+export interface StageGroupVisualBand {
+  parentId: string
+  rank: number
+  ids: string[]
+}
+
+// A DOM descendant also covers the canvas of later sibling subtrees. Carry that
+// boundary down into those groups, but never across independent roots.
+export const planStageGroupVisualBands = (
+  objects: Record<string, StageObject>,
+  isExiting: (id: string) => boolean = () => false,
+) => {
+  const children = new Map<string, StageObject[]>()
+  const all = Object.values(objects)
+  if (!all.some(object => object.parentId && (object.type === 'iframe' || object.type === 'text'))) return []
+  for (const object of all) {
+    if (!object.parentId) continue
+    const list = children.get(object.parentId) ?? []
+    list.push(object)
+    children.set(object.parentId, list)
+  }
+  const bands: StageGroupVisualBand[] = []
+  const visit = (parentId: string, aboveDom: boolean): boolean => {
+    let band: StageGroupVisualBand | undefined
+    for (const [index, child] of (children.get(parentId) ?? []).sort(compareStageLayersBottomToTop).entries()) {
+      if (!child.visible && !isExiting(child.id)) continue
+      if (child.type === 'group') {
+        aboveDom = visit(child.id, aboveDom)
+        band = undefined
+      } else if (child.type === 'iframe' || child.type === 'text') {
+        aboveDom = true
+        band = undefined
+      } else if (aboveDom && child.type !== 'effect') {
+        if (!band) {
+          band = { parentId, rank: index + 1, ids: [] }
+          bands.push(band)
+        }
+        band.ids.push(child.id)
+      }
+    }
+    return aboveDom
+  }
+  for (const object of all) {
+    if (object.visible && object.type === 'group' && !object.parentId) visit(object.id, false)
+  }
+  return bands
+}
+
 export interface StageLayerRank {
   z: number
   order: number
