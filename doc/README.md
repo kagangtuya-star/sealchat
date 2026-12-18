@@ -58,6 +58,7 @@
 ## 功能参考、兼容性与来源资料
 
 - [世界级演出](world-presentation.md)：配置共享特效与序列，了解频道播放、关键词触发、权限和断线行为。
+- [屏幕叠加层与共享屏幕画板](screen-overlay.md)：个人绘制、世界原稿库、图片附件及实时演示；附协议、同步规则和叠加层接入方式。
 - [小剧场回访](theater-replay.md)：录制事件、编排回放节拍、播放与分享回访，以及回访资源的生命周期。
 - [LOG 排版落点](log-message-placement.md)：消息与附属元素的移动规则、批量重定位和多频道合并时间线的来源约束。
 - [TTS Provider / Model / Voice 能力目录](tts-catalog.md)：TTS Provider、模型、音色、实例路由和创建能力的工程参考。
