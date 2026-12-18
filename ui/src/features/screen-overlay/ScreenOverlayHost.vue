@@ -6,6 +6,7 @@ import { getScreenOverlayApp, listScreenOverlayApps } from './registry'
 import { readTrayPosition, saveTrayPosition, useScreenOverlayStore } from './store'
 import { useFloatingPanel } from './useFloatingPanel'
 import type { ScreenOverlayAppContext, ScreenOverlayInstance } from './types'
+import './apps'
 
 /**
  * Hosts every screen overlay app in one transparent, viewport-sized layer.

@@ -16,7 +16,7 @@ import ClueBoardRelationInspector from './ClueBoardRelationInspector.vue'
 import ClueBoardRelationQuickBar from './ClueBoardRelationQuickBar.vue'
 import { arrangeLayouts, buildNodeLayouts } from './boardLayout'
 import type { BoardCamera, BoardDrawingEndpoint } from './boardTypes'
-import { QUICKDRAW_ENGINE_VERSION } from './quickdraw-adapter'
+import { QUICKDRAW_ENGINE_VERSION } from '@/components/quickdraw/quickdraw-adapter'
 import type { Diff, Snapshot } from '@quickdrawjs/core'
 import { useClueBoardInteraction } from './useClueBoardInteraction'
 

@@ -15,6 +15,8 @@ type WorldClueBoardModel struct {
 	// MySQL's small VARCHAR default while remaining portable to SQLite/Postgres.
 	DocumentJSON string `json:"-" gorm:"not null"`
 	UpdatedBy    string `json:"-" gorm:"size:100;not null"`
+	ScreenName   string `json:"-" gorm:"size:100"`
+	ScreenMeta   string `json:"-"`
 }
 
 func (*WorldClueBoardModel) TableName() string { return "world_clue_boards" }

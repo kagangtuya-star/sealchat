@@ -13,6 +13,7 @@ import {
   Link as LinkIcon,
   LayoutBoardSplit as SplitIcon,
   Presentation as TheaterIcon,
+  ScreenShare as ScreenDrawIcon,
   MoodSmile as EmojiIcon,
   Palette,
   Photo as PhotoIcon,
@@ -89,6 +90,12 @@ interface Props {
   clueBoxAttention?: boolean
 	clueBoardEnabled?: boolean
 	clueBoardActive?: boolean
+  /** 仅主聊天页传入 true；省略时（嵌入、分屏等）不显示屏幕画板入口。 */
+  screenDrawVisible?: boolean
+  screenDrawEnabled?: boolean
+  screenDrawActive?: boolean
+  screenDrawLabel?: string
+  screenDrawDisabledReason?: string
 	dice3dEnabled?: boolean
 	dice3dActive?: boolean
   webhookEnabled?: boolean
@@ -129,6 +136,7 @@ interface Emits {
   (e: 'toggle-sticky-note'): void
   (e: 'toggle-clue-box'): void
 	(e: 'open-clue-board'): void
+  (e: 'toggle-screen-draw'): void
 	(e: 'open-dice3d'): void
   (e: 'open-webhook'): void
   (e: 'open-bridge-status'): void
@@ -218,6 +226,15 @@ const defaultActionButtons = computed<ActionButton[]>(() => {
     }] : []),
     { key: 'clue-box', label: props.clueBoxAttention ? '线索箱 ·' : '线索箱', icon: ClueBoxIcon, emitEvent: 'toggle-clue-box', activeKey: 'clueBoxActive', disabled: () => props.clueBoxEnabled === false },
     { key: 'clue-board', label: '线索画板', icon: ClueBoardIcon, emitEvent: 'open-clue-board', activeKey: 'clueBoardActive', disabled: () => props.clueBoardEnabled === false || props.clueBoxEnabled === false },
+    ...(props.screenDrawVisible ? [{
+      key: 'screen-draw',
+      label: props.screenDrawLabel || '屏幕画板',
+      icon: ScreenDrawIcon,
+      emitEvent: 'toggle-screen-draw',
+      activeKey: 'screenDrawActive' as const,
+      disabled: () => props.screenDrawEnabled === false,
+      disabledReason: props.screenDrawDisabledReason || '主持人开始共享后可用',
+    }] : []),
     { key: 'battle-summary', label: '战报总结', icon: DocumentTextOutline, emitEvent: 'open-battle-summary', activeKey: 'battleSummaryActive', disabled: () => props.battleSummaryEnabled === false },
     { key: 'favorites', label: '频道收藏', icon: StarIcon, emitEvent: 'open-favorites', activeKey: 'favoriteActive' },
     {

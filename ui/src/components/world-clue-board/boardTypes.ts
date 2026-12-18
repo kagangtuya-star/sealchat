@@ -1,6 +1,6 @@
 import type { WorldClueSummary } from '@/stores/worldClue'
 import type { WorldClueBoardDocument, WorldClueBoardPlacement, WorldClueBoardRelation, WorldClueBoardRelationEndpointRef, WorldClueBoardRelationKind } from '@/stores/worldClueBoard'
-import type { SealChatCamera } from './quickdraw-camera-adapter'
+import type { SealChatCamera } from '@/components/quickdraw/quickdraw-camera-adapter'
 
 export type BoardCamera = SealChatCamera
 

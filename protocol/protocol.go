@@ -531,6 +531,7 @@ const (
 	EventWorldCluePublished             EventName = "world-clue-published"
 	EventWorldClueChanged               EventName = "world-clue-changed"
 	EventWorldClueBoardChanged          EventName = "world-clue-board-changed"
+	EventWorldScreenBoardChanged        EventName = "world-screen-board-changed"
 	EventLobbyAnnouncementUpdated       EventName = "lobby-announcement-updated"
 	// Sticky Note Events
 	EventStickyNoteCreated EventName = "sticky-note-created"
@@ -646,6 +647,7 @@ type Event struct {
 	StickyNote                  *StickyNoteEventPayload             `json:"stickyNote,omitempty"`
 	WorldClue                   *WorldClueEventPayload              `json:"worldClue,omitempty"`
 	WorldClueBoard              *WorldClueBoardEventPayload         `json:"worldClueBoard,omitempty"`
+	WorldScreenBoard            *WorldScreenBoardEventPayload       `json:"worldScreenBoard,omitempty"`
 	CharacterCard               *CharacterCardEventPayload          `json:"characterCard,omitempty"`
 	CharacterCardBadge          *CharacterCardBadgeEventPayload     `json:"characterCardBadge,omitempty"`
 	CharacterCardBadgeSnapshot  *CharacterCardBadgeSnapshotPayload  `json:"characterCardBadgeSnapshot,omitempty"`

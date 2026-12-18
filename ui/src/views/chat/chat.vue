@@ -4,6 +4,7 @@ import { useSpeechStore } from '@/features/tts/store'
 import RoleVoiceDialog from '@/features/tts/RoleVoiceDialog.vue'
 import TTSQuickControl from '@/features/tts/TTSQuickControl.vue'
 import { speechAPI } from '@/features/tts/api'
+import { useScreenDrawingStore } from '@/features/screen-drawing/store'
 import type { RoleSpeechConfig } from '@/features/tts/types'
 import ChatItem from './components/chat-item.vue';
 import TypingPreviewRow from './components/TypingPreviewRow.vue';
@@ -391,6 +392,9 @@ const isEditingCurrentChannel = computed(() => {
 });
 
 const isEmbedMode = computed(() => route.path === '/embed');
+const screenDrawingStore = useScreenDrawingStore();
+// 屏幕画板入口只在主聊天页出现（嵌入页、旁观或世界外不显示）。
+const screenDrawRibbonVisible = computed(() => !isEmbedMode.value && !chat.observerMode && !!chat.currentWorldId && screenDrawingStore.available);
 const isTheaterEmbedMode = computed(() => isEmbedMode.value && route.query.mode === 'theater');
 const theaterPipActiveFromHost = ref(false);
 if (typeof window !== 'undefined') {
@@ -17407,6 +17411,11 @@ onBeforeUnmount(() => {
           :clue-box-active="worldClueStore.uiVisible"
           :clue-box-attention="worldClueStore.unreadCount > 0"
 		  :clue-board-enabled="!chat.observerMode && !!chat.currentWorldId && !!chat.curChannel?.id"
+          :screen-draw-visible="screenDrawRibbonVisible"
+          :screen-draw-enabled="screenDrawingStore.active || screenDrawingStore.canContribute"
+          :screen-draw-active="screenDrawingStore.overlayOpen"
+          :screen-draw-label="screenDrawingStore.ribbonLabel"
+          :screen-draw-disabled-reason="screenDrawingStore.ribbonDisabledReason"
 		  :dice3d-enabled="!chat.observerMode"
 		  :dice3d-active="dice3dSettingsVisible"
           :webhook-enabled="webhookManageAllowed"
@@ -17438,6 +17447,7 @@ onBeforeUnmount(() => {
           @toggle-sticky-note="toggleStickyNotes"
           @toggle-clue-box="toggleWorldClueBox"
 		  @open-clue-board="openWorldClueBoard"
+          @toggle-screen-draw="screenDrawingStore.toggleFromRibbon()"
 		  @open-dice3d="openDice3DSettings"
           @open-webhook="webhookDrawerVisible = true"
           @open-bridge-status="bridgeStatusDrawerVisible = true"

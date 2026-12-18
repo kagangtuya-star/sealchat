@@ -47,6 +47,19 @@ func (*AttachmentModel) TableName() string {
 }
 
 const ChannelAttachmentPrefix = "attachments/channel-managed/"
+const ScreenAttachmentRoot = "screen_board"
+
+func (a *AttachmentModel) IsScreenManaged() bool {
+	return a != nil && a.RootIDType == ScreenAttachmentRoot
+}
+
+func IsScreenImageType(mime string) bool {
+	switch mime {
+	case "image/png", "image/jpeg", "image/webp", "image/gif":
+		return true
+	}
+	return false
+}
 
 type ChannelAttachment struct {
 	AttachmentID string `gorm:"primaryKey;size:100"`
@@ -65,7 +78,7 @@ func (a *AttachmentModel) IsChannelManaged() bool {
 
 // Ordinary uploads must never acquire a reference to a replaceable object.
 func OrdinaryAttachments(q *gorm.DB) *gorm.DB {
-	return ExcludeTTSAttachments(q).Where("(object_key IS NULL OR object_key NOT LIKE ?)", ChannelAttachmentPrefix+"%")
+	return ExcludeTTSAttachments(q).Where("(object_key IS NULL OR object_key NOT LIKE ?)", ChannelAttachmentPrefix+"%").Where("(root_id_type IS NULL OR root_id_type <> ?)", ScreenAttachmentRoot)
 }
 
 func (a *AttachmentModel) IsTTSManaged() bool {
