@@ -16,6 +16,7 @@ import QuickLoginApprovalHost from '@/components/auth/QuickLoginApprovalHost.vue
 import WorldCluePresentationHost from '@/components/world-clue/WorldCluePresentationHost.vue'
 import SpeechHost from '@/features/tts/SpeechHost.vue'
 import UICustomizationTrustHost from '@/components/ui-customization/UICustomizationTrustHost.vue'
+import ScreenOverlayHost from '@/features/screen-overlay/ScreenOverlayHost.vue'
 import { useCursorThemeRuntime } from '@/services/cursor/cursorRuntime'
 import { installMessageSoundNotifier } from '@/services/messageSoundNotifier'
 
@@ -29,6 +30,8 @@ const isInternalSurface = computed(() => route.meta.internalSurface === true)
 // 匿名 LOG / 小剧场公开回访页与内部表面一样不挂载依赖登录/聊天连接的全局宿主。
 const hideGlobalHosts = computed(() => isInternalSurface.value || route.meta.logPublic === true || route.meta.replayPublic === true)
 const worldClueHostWorldId = computed(() => route.name === 'embed' ? chat.currentWorldId : '')
+// 屏幕叠加层只挂在顶层窗口：嵌入/分屏 iframe 内的同源页面不再叠第二层。
+const isTopLevelWindow = typeof window !== 'undefined' && window.parent === window
 const globalFontFamily = computed(() => buildGlobalFontFamilyStack(display.settings.globalFontFamily))
 
 const naiveTheme = computed<GlobalTheme | null>(() => (display.palette === 'night' ? darkTheme : null))
@@ -111,6 +114,7 @@ onUnmounted(() => {
         <QuickLoginApprovalHost v-if="!hideGlobalHosts" />
         <WorldCluePresentationHost v-if="!hideGlobalHosts" :world-id="worldClueHostWorldId" />
         <UICustomizationTrustHost v-if="!hideGlobalHosts" />
+        <ScreenOverlayHost v-if="!hideGlobalHosts && isTopLevelWindow" />
       </n-dialog-provider>
     </n-message-provider>
   </n-config-provider>
