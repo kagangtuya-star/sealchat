@@ -62,8 +62,8 @@ type webhookChangeEvent struct {
 func WebhookChanges(c *fiber.Ctx) error {
 	channelID := strings.TrimSpace(c.Params("channelId"))
 	integration, err := requireWebhookCapability(c, "read_changes")
-	if err != nil {
-		return nil
+	if err != nil || integration == nil {
+		return err
 	}
 
 	channel, err2 := model.ChannelGet(channelID)
@@ -237,26 +237,26 @@ func WebhookMessages(c *fiber.Ctx) error {
 
 	switch op {
 	case "message.upsert":
-		if _, err := requireWebhookCapability(c, "write_create"); err != nil {
-			return nil
+		if grant, err := requireWebhookCapability(c, "write_create"); err != nil || grant == nil {
+			return err
 		}
-		if _, err := requireWebhookCapability(c, "write_update_own"); err != nil {
-			return nil
+		if grant, err := requireWebhookCapability(c, "write_update_own"); err != nil || grant == nil {
+			return err
 		}
 		return webhookMessageUpsert(c, integration, botUser, channel, &req)
 	case "message.create":
-		if _, err := requireWebhookCapability(c, "write_create"); err != nil {
-			return nil
+		if grant, err := requireWebhookCapability(c, "write_create"); err != nil || grant == nil {
+			return err
 		}
 		return webhookMessageCreate(c, integration, botUser, channel, &req)
 	case "message.update":
-		if _, err := requireWebhookCapability(c, "write_update_own"); err != nil {
-			return nil
+		if grant, err := requireWebhookCapability(c, "write_update_own"); err != nil || grant == nil {
+			return err
 		}
 		return webhookMessageUpdate(c, integration, botUser, channel, &req)
 	case "message.delete":
-		if _, err := requireWebhookCapability(c, "write_delete_own"); err != nil {
-			return nil
+		if grant, err := requireWebhookCapability(c, "write_delete_own"); err != nil || grant == nil {
+			return err
 		}
 		return webhookMessageDelete(c, integration, botUser, channel, &req)
 	default:
