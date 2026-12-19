@@ -796,6 +796,8 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	audio.Get("/folders", AudioFolderList)
 	audio.Get("/scenes", AudioSceneList)
 	audio.Get("/state", AudioPlaybackStateGet)
+	audio.Get("/network-music", networkMusicRead)
+	audio.Post("/network-music/report", networkMusicReport)
 	audioManage := audio.Group("/manage")
 	audioManage.Get("/assets", AudioManageAssetList)
 	audioManage.Get("/assets/:id/usage", AudioManageAssetUsageGet)
@@ -823,6 +825,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	audioAdmin.Patch("/scenes/:id", AudioSceneUpdate)
 	audioAdmin.Delete("/scenes/:id", AudioSceneDelete)
 	audioAdmin.Post("/state", AudioPlaybackStateSet)
+	audioAdmin.Post("/network-music", networkMusicWrite)
 
 	v1Auth.Get("/channel-role-list", ChannelRoles)
 	v1Auth.Get("/channel-member-list", ChannelMembers)

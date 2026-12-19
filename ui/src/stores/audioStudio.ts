@@ -84,7 +84,7 @@ export interface TrackRuntime extends AudioSceneTrack {
 interface AudioStudioState {
   drawerVisible: boolean;
   initialized: boolean;
-  activeTab: 'player' | 'playlist' | 'library';
+  activeTab: 'player' | 'network' | 'playlist' | 'library';
   scenes: AudioScene[];
   scenesLoading: boolean;
   sceneFilters: {
@@ -463,11 +463,12 @@ interface TrackFade {
 
 // 独立的渐变系数允许同步、音量和静音更新而不重启渐变。
 const trackFades = new WeakMap<Howl, TrackFade>();
+const networkMusicDucked = new WeakSet<TrackRuntime>();
 
 function applyTrackGain(track: TrackRuntime) {
   if (!track.howl) return;
   const gain = trackFades.get(track.howl)?.gain ?? 1;
-  const volume = (track.muted ? 0 : track.volume) * gain;
+  const volume = (track.muted || networkMusicDucked.has(track) ? 0 : track.volume) * gain;
   if (track.soundId === null) track.howl.volume(volume);
   else track.howl.volume(volume, track.soundId);
 }
@@ -2734,6 +2735,14 @@ export const useAudioStudioStore = defineStore('audioStudio', {
         return;
       }
       this.activeTab = tab;
+    },
+
+    // 本地让出背景音乐，不改写同步快照、音效板或用户的静音设置。
+    duckForNetworkMusic(active: boolean) {
+      const track = this.tracks.music;
+      if (active) networkMusicDucked.add(track);
+      else networkMusicDucked.delete(track);
+      applyTrackGain(track);
     },
 
     async applyScene(sceneId: string | null, options?: { autoPlay?: boolean; force?: boolean; skipSync?: boolean }) {

@@ -781,9 +781,10 @@ const postStateThrottled = throttle((type: 'sealchat.embed.ready' | 'sealchat.em
 
 const syncAudioStudioContext = () => {
   if (!audioOwner.value && !embeddedToolbar.value) return;
-  const channelId = chat.curChannel?.id ? String(chat.curChannel.id) : '';
-  audioStudio.setCurrentWorld(chat.currentWorldId || null);
-  audioStudio.setActiveChannel(channelId || null);
+  const channel = chat.curChannel;
+  const worldId = chat.currentWorldId || null;
+  if (audioStudio.currentWorldId !== worldId) audioStudio.setCurrentWorld(worldId);
+  void audioStudio.setActiveChannel(channel?.worldId && channel.worldId !== chat.currentWorldId ? null : channel?.id || null);
 };
 
 const syncChannelSessionRestoreOverride = (filterState: FilterState | null | undefined) => {
@@ -1243,20 +1244,8 @@ watch(
 );
 
 watch(
-  () => chat.curChannel?.id,
-  (channelId) => {
-    if (!audioOwner.value && !embeddedToolbar.value) return;
-    audioStudio.setActiveChannel(channelId ? String(channelId) : null);
-  },
-  { immediate: true },
-);
-
-watch(
-  () => chat.currentWorldId,
-  (worldId) => {
-    if (!audioOwner.value && !embeddedToolbar.value) return;
-    audioStudio.setCurrentWorld(worldId || null);
-  },
+  [() => chat.currentWorldId, () => chat.curChannel?.id, () => chat.curChannel?.worldId],
+  syncAudioStudioContext,
   { immediate: true },
 );
 

@@ -895,11 +895,19 @@ const handleIFormButtonClick = () => {
 };
 
 watch(
+  [() => chat.currentWorldId, () => chat.curChannel?.id, () => chat.curChannel?.worldId],
+  ([worldId, channelId, channelWorldId]) => {
+    if (route.path === '/embed') return;
+    // 刷新时世界和频道可能同时恢复，切换世界会清空旧频道。
+    if (audioStudio.currentWorldId !== (worldId || null)) audioStudio.setCurrentWorld(worldId || null);
+    void audioStudio.setActiveChannel(channelWorldId && channelWorldId !== worldId ? null : channelId || null);
+  },
+  { immediate: true },
+);
+
+watch(
   () => chat.curChannel?.id,
   (channelId) => {
-    if (route.path !== '/embed') {
-      void audioStudio.setActiveChannel(channelId || null);
-    }
     if (isObserver.value) {
       void loadObserverRoleOptions(channelId || '');
     }
@@ -915,16 +923,6 @@ watch(
       return;
     }
     void loadObserverRoleOptions(chat.curChannel?.id || '');
-  },
-  { immediate: true },
-);
-
-watch(
-  () => chat.currentWorldId,
-  (worldId) => {
-    if (route.path !== '/embed') {
-      audioStudio.setCurrentWorld(worldId || null);
-    }
   },
   { immediate: true },
 );

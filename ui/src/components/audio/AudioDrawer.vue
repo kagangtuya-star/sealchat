@@ -1,4 +1,5 @@
 <template>
+  <NetworkMusicReceiver :music="music" />
   <n-drawer
     :show="audio.drawerVisible"
     placement="right"
@@ -18,11 +19,7 @@
         </div>
       </template>
 
-      <!-- FFmpeg 不可用时显示提示 -->
-      <FFmpegMissingAlert v-if="!audio.ffmpegAvailable" />
-
-      <!-- FFmpeg 可用时显示正常内容 -->
-      <template v-else>
+      <template v-if="audio.ffmpegAvailable || audio.canManage">
         <div class="audio-drawer__header">
           <div>
             <p class="audio-drawer__subtitle">多音轨播放 / 素材管理</p>
@@ -52,7 +49,8 @@
 
         <n-tabs type="segment" :value="audio.activeTab" @update:value="handleTabChange">
           <n-tab-pane name="player" tab="播放控制">
-            <div class="audio-drawer__player">
+            <FFmpegMissingAlert v-if="!audio.ffmpegAvailable" />
+            <div v-else class="audio-drawer__player">
               <TransportBar />
               <div class="audio-drawer__tracks">
                 <TrackMixerCard v-for="track in tracks" :key="track.id" :track="track" />
@@ -66,16 +64,20 @@
               </section>
             </div>
           </n-tab-pane>
-          <n-tab-pane v-if="audio.canManage" name="playlist" tab="播放列表">
+          <n-tab-pane v-if="audio.canManage" name="network" tab="网络音乐">
+            <NetworkMusicPanel :music="music" />
+          </n-tab-pane>
+          <n-tab-pane v-if="audio.canManage && audio.ffmpegAvailable" name="playlist" tab="播放列表">
             <ScenePlaylist />
           </n-tab-pane>
-          <n-tab-pane v-if="audio.canManage" name="library" tab="素材库">
+          <n-tab-pane v-if="audio.canManage && audio.ffmpegAvailable" name="library" tab="素材库">
             <AudioAssetManager />
           </n-tab-pane>
         </n-tabs>
 
         <n-alert v-if="audio.error" type="error" class="audio-drawer__alert">{{ audio.error }}</n-alert>
       </template>
+      <FFmpegMissingAlert v-else />
     </n-drawer-content>
   </n-drawer>
 </template>
@@ -90,10 +92,14 @@ import AudioAssetManager from './AudioAssetManager.vue';
 import FFmpegMissingAlert from './FFmpegMissingAlert.vue';
 import SoundboardVoiceStrip from '@/features/soundboard/SoundboardVoiceStrip.vue';
 import { useSoundboardStore } from '@/features/soundboard/store';
+import NetworkMusicPanel from './NetworkMusicPanel.vue';
+import NetworkMusicReceiver from './NetworkMusicReceiver.vue';
+import { useNetworkMusic } from './networkMusic';
 
 const audio = useAudioStudioStore();
 const soundboard = useSoundboardStore();
-type AudioTab = 'player' | 'playlist' | 'library';
+const music = useNetworkMusic();
+type AudioTab = typeof audio.activeTab;
 const tracks = computed(() => Object.values(audio.tracks || {}));
 const viewportWidth = ref(typeof window === 'undefined' ? 0 : window.innerWidth);
 const updateWidth = () => {
@@ -101,8 +107,9 @@ const updateWidth = () => {
   viewportWidth.value = window.innerWidth;
 };
 const drawerWidth = computed(() => {
-  const preferred = audio.activeTab === 'player' ? 420 : audio.activeTab === 'library' ? 1440 : 960;
+  const preferred = audio.activeTab === 'player' ? 420 : audio.activeTab === 'network' ? 496 : audio.activeTab === 'library' ? 1440 : 960;
   if (!viewportWidth.value) return preferred;
+  if (viewportWidth.value < 520 && audio.activeTab === 'network') return viewportWidth.value;
   const margin = audio.activeTab === 'library' ? 20 : 24;
   const maxAllow = Math.max(320, viewportWidth.value - margin);
   return Math.min(preferred, maxAllow);

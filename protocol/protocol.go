@@ -517,6 +517,7 @@ const (
 	EventChannelPresenceUpdated         EventName = "channel-presence-updated"
 	EventChannelUpdated                 EventName = "channel-updated"
 	EventAudioStateUpdated              EventName = "audio-state-updated"
+	EventNetworkMusicUpdated            EventName = "network-music-updated"
 	EventChannelIFormUpdated            EventName = "channel-iform-updated"
 	EventChannelIFormPushed             EventName = "channel-iform-pushed"
 	EventChannelIFormEmbed              EventName = "channel-iform-embed"
