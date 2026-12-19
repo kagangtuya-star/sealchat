@@ -11555,7 +11555,15 @@ onBeforeUnmount(() => {
                   class="theater-action-row__controls"
                   :class="{ 'is-sequential': selectedObject.metadata.actionExecutionMode === 'sequential' }"
                 >
-                  <n-input v-if="action.type === 'chat.send' || action.type === 'chat.insert'" v-model:value="action.payload.content" class="theater-action-row__target" size="tiny" maxlength="10000" />
+                  <n-input
+                    v-if="action.type === 'chat.send' || action.type === 'chat.insert'"
+                    v-model:value="action.payload.content"
+                    :type="action.type === 'chat.send' ? 'textarea' : 'text'"
+                    :autosize="action.type === 'chat.send' ? { minRows: 2, maxRows: 6 } : false"
+                    class="theater-action-row__target"
+                    size="tiny"
+                    maxlength="10000"
+                  />
                   <div v-else-if="action.type === 'chat.random-table'" class="theater-action-row__target theater-random-table-actions">
                     <n-button size="tiny" secondary @click="openRandomTableEditor(action.id)">
                       编辑 · {{ action.payload.name }} · {{ action.payload.formula }} · {{ action.payload.entries.length }} 项

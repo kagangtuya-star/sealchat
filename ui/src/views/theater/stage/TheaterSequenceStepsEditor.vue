@@ -344,6 +344,8 @@ defineExpose({ addStep })
       <n-input
         v-else-if="step.action.type === 'chat.send' || step.action.type === 'chat.insert'"
         v-model:value="step.action.payload.content"
+        :type="step.action.type === 'chat.send' ? 'textarea' : 'text'"
+        :autosize="step.action.type === 'chat.send' ? { minRows: 2, maxRows: 6 } : false"
         maxlength="10000"
         placeholder="输入文本"
       />
