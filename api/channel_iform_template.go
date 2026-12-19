@@ -59,7 +59,8 @@ func ChannelIFormTemplateCatalog(c *fiber.Ctx) error {
 	}
 	search := strings.ToLower(strings.TrimSpace(c.Query("search")))
 	originFilter := strings.TrimSpace(c.Query("origin"))
-	items, err := listChannelIFormTemplateCatalog(search, originFilter, CanWithSystemRole(c, pm.PermModAdmin))
+	isAdmin := pm.CanWithSystemRole(getCurUser(c).ID, pm.PermModAdmin)
+	items, err := listChannelIFormTemplateCatalog(search, originFilter, isAdmin)
 	if err != nil {
 		return wrapIFormMutationError(c, err)
 	}
