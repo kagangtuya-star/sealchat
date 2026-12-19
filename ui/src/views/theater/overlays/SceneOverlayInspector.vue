@@ -48,7 +48,8 @@ const patchBinding = (patch: Partial<StageSceneOverlayBinding>) => {
 const numberControlValue = (control: Extract<SceneOverlayControl, { type: 'number' | 'angle' }>) => {
   const value = props.binding.params[control.key]
   const fallback = props.definition?.defaultParams[control.key]
-  return typeof value === 'number' ? value : typeof fallback === 'number' ? fallback : control.min
+  const numeric = typeof value === 'number' ? value : typeof fallback === 'number' ? fallback : control.min
+  return Math.min(control.max, Math.max(control.min, numeric))
 }
 
 const controlValue = (control: SceneOverlayControl) => {

@@ -10,18 +10,6 @@ export interface ParticleMotionDefaults {
   spread: number
 }
 
-export interface ParticleMotionProfile {
-  baseDirection: number
-  baseWeight?: number
-  windInfluence: number
-}
-
-const normalizedDegrees = (value: number) => ((value % 360) + 360) % 360
-const vectorAt = (degrees: number) => {
-  const radians = normalizedDegrees(degrees) * Math.PI / 180
-  return { x: Math.cos(radians), y: Math.sin(radians) }
-}
-
 export const normalizeParticleMotionParams = (
   params: StageSceneOverlayParams,
   defaults: ParticleMotionDefaults,
@@ -48,19 +36,4 @@ export const normalizeParticleMotionParams = (
     ),
     spread: numberParam(params, 'spread', defaults.spread, 0, 1),
   }
-}
-
-export const particleWindVector = (direction: number, strength: number) => {
-  const vector = vectorAt(direction)
-  return { x: vector.x * strength, y: vector.y * strength }
-}
-
-export const particleMotionDirection = (
-  motion: ParticleMotionDefaults,
-  profile: ParticleMotionProfile,
-) => {
-  const base = vectorAt(profile.baseDirection)
-  const wind = particleWindVector(motion.windDirection, motion.windStrength * profile.windInfluence)
-  const baseWeight = profile.baseWeight ?? 1
-  return normalizedDegrees(Math.atan2(base.y * baseWeight + wind.y, base.x * baseWeight + wind.x) * 180 / Math.PI)
 }

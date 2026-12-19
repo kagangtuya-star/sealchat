@@ -1,13 +1,8 @@
 import type { StageSceneOverlayBlendMode, StageSceneOverlayParams } from '../../../shared/stage-types'
 import type { SceneOverlayCategory, SceneOverlayEffectDefinition } from '../../scene-overlay-types'
-import { colorParam, numberParam, particleConfig } from '../effect-helpers'
+import { colorParam, numberParam } from '../effect-helpers'
 import { particleMotionControls, type ParticleMotionControlOverrides } from './particle-controls'
-import {
-  normalizeParticleMotionParams,
-  particleMotionDirection,
-  type ParticleMotionDefaults,
-  type ParticleMotionProfile,
-} from './particle-motion'
+import { normalizeParticleMotionParams, type ParticleMotionDefaults } from './particle-motion'
 
 interface ParticleEffectSpec {
   id: string
@@ -15,22 +10,23 @@ interface ParticleEffectSpec {
   description: string
   category: Extract<SceneOverlayCategory, 'weather' | 'environment' | 'magic'>
   color: string
-  count: number
-  opacity: { min: number, max: number }
-  size: { min: number, max: number }
+  /** Canvas program id (see `canvas/programs/index.ts`). */
+  program: string
+  /** Program variant; each program interprets its own variants. */
+  variant?: string
   sizeControl?: { min: number, max: number }
-  baseSpeed: number
-  motion: ParticleMotionProfile
   defaults: ParticleMotionDefaults
   controls?: ParticleMotionControlOverrides
-  shape?: 'circle' | 'line' | 'square' | 'star'
-  opacityAnimationSpeed?: number
-  sizeAnimationSpeed?: number
   defaultOpacity?: number
   defaultBlendMode?: StageSceneOverlayBlendMode
-  fpsLimit?: number
 }
 
+/**
+ * Builds a weather / environment / magic effect rendered by a procedural canvas program.
+ * The public parameters (intensity, speed, windDirection, windStrength, spread, size,
+ * color and the legacy `wind`) keep their names, ranges and meaning; the program
+ * decides how they shape its own motion model.
+ */
 export const createParticleSceneOverlayEffect = (spec: ParticleEffectSpec): SceneOverlayEffectDefinition => ({
   id: spec.id,
   name: spec.name,
@@ -46,22 +42,15 @@ export const createParticleSceneOverlayEffect = (spec: ParticleEffectSpec): Scen
   defaultBlendMode: spec.defaultBlendMode,
   buildRenderDescriptor(params: StageSceneOverlayParams) {
     const motion = normalizeParticleMotionParams(params, spec.defaults)
-    const sizeScale = spec.sizeControl ? numberParam(params, 'size', 1, spec.sizeControl.min, spec.sizeControl.max) : 1
     return {
-      renderer: 'particles',
-      config: particleConfig({
-        count: spec.count * motion.intensity,
+      renderer: 'canvas',
+      config: {
+        program: spec.program,
+        ...(spec.variant ? { variant: spec.variant } : {}),
+        ...motion,
+        size: spec.sizeControl ? numberParam(params, 'size', 1, spec.sizeControl.min, spec.sizeControl.max) : 1,
         color: colorParam(params, 'color', spec.color),
-        opacity: spec.opacity,
-        size: { min: spec.size.min * sizeScale, max: spec.size.max * sizeScale },
-        speed: spec.baseSpeed * motion.speed,
-        direction: particleMotionDirection(motion, spec.motion),
-        spread: motion.spread,
-        shape: spec.shape,
-        opacityAnimationSpeed: spec.opacityAnimationSpeed,
-        sizeAnimationSpeed: spec.sizeAnimationSpeed,
-        fpsLimit: spec.fpsLimit,
-      }),
+      },
     }
   },
 })
