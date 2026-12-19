@@ -10,8 +10,9 @@
       <n-space size="small">
         <n-button size="small" type="primary" secondary :disabled="busy" @click="remoteModal = true">从链接安装</n-button>
         <n-button size="small" :loading="busy" @click="pickZip()">导入应用包</n-button>
-        <n-button size="small" secondary :disabled="!templates.length" @click="templateModal = true">从平台模板导入</n-button>
-        <n-button size="small" secondary :loading="checkingUpdates" :disabled="busy || !hasRemoteApps" @click="checkAllUpdates()">检查更新</n-button>
+        <n-button size="small" secondary @click="openTemplates">从平台模板导入</n-button>
+        <n-button size="small" secondary :loading="checkingUpdates" :disabled="busy || loading" @click="checkUpdates()">检查更新</n-button>
+        <ChannelAppUpdates :world-id="worldId" :targets="managedRemoteApps(apps)" :source-hint="sourceHint" :disabled="busy || checkingUpdates || loading" @updated="replaceApp" />
       </n-space>
     </header>
     <input ref="fileInput" type="file" accept=".zip,application/zip" class="world-channel-apps__file" @change="onFileChosen" />
@@ -21,24 +22,27 @@
       <n-collapse v-else>
         <n-collapse-item v-for="app in apps" :key="app.id" :name="app.id">
           <template #header>
+            <div class="world-channel-apps__summary">
             <span class="world-channel-apps__name">{{ app.name || app.appId }}</span>
             <n-tag size="small" :bordered="false" class="world-channel-apps__tag">{{ app.version || '未标版本' }}</n-tag>
+            <n-tag size="small" :bordered="false" class="world-channel-apps__tag">{{ appSourceLabel(app) }}</n-tag>
             <n-tag size="small" :type="readinessMeta(app).type" :bordered="false" class="world-channel-apps__tag">{{ readinessMeta(app).label }}</n-tag>
-            <n-tag v-if="app.update?.hasUpdate && app.update?.latestVersion" size="small" type="warning" :bordered="false" class="world-channel-apps__tag">
-              可更新 v{{ app.update.latestVersion.replace(/^v/i, '') }}
+            <n-tag v-if="releaseLabel(app.update)" size="small" type="warning" :bordered="false" class="world-channel-apps__tag">
+              {{ releaseLabel(app.update) }}
             </n-tag>
+            </div>
           </template>
           <div class="world-channel-apps__body">
             <p v-if="readinessMeta(app).hint" class="world-channel-apps__warn">{{ readinessMeta(app).hint }}</p>
             <p class="world-channel-apps__meta">
-              id：{{ app.appId }} · 来源：{{ sourceLabel(app) }} · 实例：{{ app.instanceCount }} ·
+              id：{{ app.appId }} · <template v-if="app.templateRef">由平台统一更新（{{ app.templateRef }}） · </template>实例：{{ app.instanceCount }} ·
               资源：{{ app.cdnReady ? 'CDN 直读' : 'SealChat 网关' }}<template v-if="!app.cdnReady && app.cdnReason">（{{ app.cdnReason }}）</template>
             </p>
             <p v-if="app.hasBackend" class="world-channel-apps__meta">
               后台：{{ app.backendStatus === 'config-required' ? '缺少必填配置，填写后才会运行' : '服务端运行（批准的能力生效；无用户的后台任务不能代发消息）' }}
             </p>
 
-            <div v-if="app.source !== 'template' && app.update?.hasUpdate" class="world-channel-apps__update-box">
+            <div v-if="app.source !== 'template' && app.update?.hasUpdate && !app.update.lastError" class="world-channel-apps__update-box">
               <div class="world-channel-apps__update-head">
                 <div>
                   <strong>发现新版本 v{{ (app.update.latestVersion || '').replace(/^v/i, '') }}</strong>
@@ -80,7 +84,7 @@
                   placeholder="绑定 sealchat-app.json 或 GitHub 仓库链接以支持一键更新"
                 />
                 <n-button size="tiny" :loading="busy" @click="saveManifestUrl(app)">保存链接</n-button>
-                <n-button v-if="app.manifestUrl" size="tiny" secondary :loading="checkingUpdates" @click="checkOneUpdate(app)">检查更新</n-button>
+                <n-button v-if="app.manifestUrl" size="tiny" secondary :loading="checkingUpdates" @click="checkUpdates(app)">检查更新</n-button>
               </div>
               <div v-if="app.manifestUrl" class="world-channel-apps__remote-meta">
                 <n-switch size="small" :value="!!app.autoCheck" :disabled="busy" @update:value="(v: boolean) => patchApp(app, { autoCheck: v })" />
@@ -272,6 +276,8 @@ import { useChatStore } from '@/stores/chat';
 import type { ChannelIFormTemplateCatalogItem } from '@/types/iform';
 import { copyTextWithFallback } from '@/utils/clipboard';
 import ChannelAppConsent from './ChannelAppConsent.vue';
+import ChannelAppUpdates from './ChannelAppUpdates.vue';
+import { appSourceLabel, batchHint, managedRemoteApps, releaseLabel, worldSourceHint } from './appUpdates';
 import ChannelAppRemoteInstall from './ChannelAppRemoteInstall.vue';
 import {
   CHANNEL_APP_INTEROP_DEPENDENCY_STATUS,
@@ -314,12 +320,10 @@ const fileInput = ref<HTMLInputElement | null>(null);
 let updateTarget: WorldChannelApp | null = null;
 let loadGeneration = 0;
 
-const hasRemoteApps = computed(() => apps.value.some((app) => app.source !== 'template' && !!app.manifestUrl));
-const sourceLabel = (app: WorldChannelApp) => {
-  if (app.source === 'template') return `平台模板 ${app.templateRef}`;
-  if (app.sourceType === 'market') return '应用市场';
-  if (app.sourceType === 'url' || app.manifestUrl) return '远程链接';
-  return '上传包';
+const sourceHint = computed(() => worldSourceHint(apps.value));
+const openTemplates = () => {
+  if (templates.value.length) templateModal.value = true;
+  else message.info('暂无可导入的平台应用模板');
 };
 const formatTime = (ms: number) => dayjs(ms).format('MM-DD HH:mm');
 
@@ -356,6 +360,7 @@ const replaceApp = (item: WorldChannelApp) => {
 
 const load = async () => {
   const generation = ++loadGeneration;
+  checkingUpdates.value = false;
   const worldId = props.worldId;
   Object.keys(issuedToken).forEach((key) => delete issuedToken[key]);
   apps.value = [];
@@ -566,38 +571,32 @@ const saveManifestUrl = (app: WorldChannelApp) => run(async () => {
   message.success(next ? '更新链接已保存' : '已解除远程更新链接');
 }, '保存更新链接失败');
 
-const checkAllUpdates = async () => {
+const checkUpdates = async (app?: WorldChannelApp) => {
   if (checkingUpdates.value) return;
+  if (sourceHint.value) return message.info(sourceHint.value);
+  const generation = loadGeneration;
   checkingUpdates.value = true;
   try {
-    const res = await channelAppApi.checkUpdates(props.worldId);
-    apps.value = res.items || apps.value;
-    apps.value.forEach((item) => { manifestDraft[item.id] = item.manifestUrl || ''; });
-    const count = apps.value.filter((a) => a.update?.hasUpdate).length;
+    const res = await channelAppApi.checkUpdates(props.worldId, { worldAppId: app?.id });
+    if (generation !== loadGeneration) return;
+    const checked = new Map(res.items.map(item => [item.id, item]));
+    for (const current of apps.value) {
+      const item = checked.get(current.id);
+      if (item && item.manifestUrl === current.manifestUrl && item.version === current.version) current.update = item.update;
+    }
+    if (app) {
+      if (res.failed) message.warning(app.update?.lastError || '检查更新失败');
+      else message.info(releaseLabel(app.update) || '当前已是最新版本');
+      return;
+    }
+    const count = managedRemoteApps(apps.value).filter(a => a.update?.batchEligible).length;
     if (res.failed > 0) message.warning(`检查完成（${res.checked} 个，${res.failed} 个失败），发现 ${count} 个可更新应用`);
-    else message.success(count > 0 ? `发现 ${count} 个可更新应用` : '所有远程应用均已是最新版本');
+    else if (count) message.success(`发现 ${count} 个可批量更新的应用`);
+    else message.info(batchHint(managedRemoteApps(apps.value)));
   } catch (error) {
-    message.error(channelAppErrorMessage(error, '检查更新失败'));
+    if (generation === loadGeneration) message.error(channelAppErrorMessage(error, '检查更新失败'));
   } finally {
-    checkingUpdates.value = false;
-  }
-};
-
-const checkOneUpdate = async (app: WorldChannelApp) => {
-  if (checkingUpdates.value) return;
-  checkingUpdates.value = true;
-  try {
-    const res = await channelAppApi.checkUpdates(props.worldId, { worldAppId: app.id });
-    apps.value = res.items || apps.value;
-    apps.value.forEach((item) => { manifestDraft[item.id] = item.manifestUrl || ''; });
-    const latest = apps.value.find((item) => item.id === app.id);
-    if (res.failed > 0) message.warning(latest?.update?.lastError || '检查更新失败');
-    else if (latest?.update?.hasUpdate) message.success(`发现新版本 v${(latest.update.latestVersion || '').replace(/^v/i, '')}`);
-    else message.success('当前已是最新版本');
-  } catch (error) {
-    message.error(channelAppErrorMessage(error, '检查更新失败'));
-  } finally {
-    checkingUpdates.value = false;
+    if (generation === loadGeneration) checkingUpdates.value = false;
   }
 };
 
@@ -650,6 +649,14 @@ watch(() => props.worldId, load);
 }
 .world-channel-apps__inline {
   margin: 0 0 0 8px;
+}
+.world-channel-apps__summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  row-gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .world-channel-apps__name {
   font-weight: 600;

@@ -111,6 +111,7 @@ func channelAppImportSource(c *fiber.Ctx) (service.ChannelAppImportSource, func(
 	var payload struct {
 		TemplateRef string                             `json:"templateRef"`
 		Expected    *service.ChannelAppExpectedRelease `json:"expected"`
+		BatchUpdate bool                               `json:"batchUpdate"`
 		RemoteURL   string                             `json:"remoteUrl"`
 		ManifestURL string                             `json:"manifestUrl"`
 		URL         string                             `json:"url"`
@@ -132,6 +133,7 @@ func channelAppImportSource(c *fiber.Ctx) (service.ChannelAppImportSource, func(
 	return service.ChannelAppImportSource{
 		TemplateRef: payload.TemplateRef,
 		Expected:    payload.Expected,
+		BatchUpdate: payload.BatchUpdate,
 		RemoteURL:   remoteURL,
 		UseMirror:   payload.UseMirror,
 		SourceType:  payload.SourceType,

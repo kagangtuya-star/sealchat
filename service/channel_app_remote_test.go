@@ -455,6 +455,22 @@ func TestChannelAppRemoteLifecycleWorldAndPlatform(t *testing.T) {
 	if rolled.Update == nil || !rolled.Update.HasUpdate {
 		t.Fatalf("after rolling back to 1.0.0, 1.1.0 update should show again: %+v", rolled.Update)
 	}
+	if !rolled.Update.BatchEligible {
+		t.Fatal("compatible stable release should be eligible after rollback")
+	}
+	batch := ChannelAppImportSource{UseMirror: &useMirror, BatchUpdate: true, Expected: &ChannelAppExpectedRelease{
+		ID: app.AppID, Version: "1.2.0", SHA256: rolled.Update.LatestZipSHA256,
+	}}
+	if _, err := UpdateWorldChannelAppSource(t.Context(), "O", "W", app.ID, batch); !errors.Is(err, ErrChannelAppInvalid) {
+		t.Fatalf("stale batch version accepted: %v", err)
+	}
+	batch.Expected.Version = rolled.Update.LatestVersion
+	if next, err := UpdateWorldChannelAppSource(t.Context(), "O", "W", app.ID, batch); err != nil || next.Version != "1.1.0" || next.Readiness != ChannelAppReadinessLimited {
+		t.Fatalf("world batch update: %+v, err=%v", next, err)
+	}
+	if _, err := UpdateWorldChannelAppSource(t.Context(), "O", "W", app.ID, batch); !errors.Is(err, ErrChannelAppInvalid) {
+		t.Fatalf("duplicate batch update accepted: %v", err)
+	}
 
 	// 9. Platform template remote create -> update -> rollback.
 	currentVersion.Store("1.0.0")
@@ -514,5 +530,8 @@ func TestChannelAppRemoteLifecycleWorldAndPlatform(t *testing.T) {
 	if err != nil || rolledPkg.Version != "1.0.0" {
 		t.Fatalf("platform template rollback failed: pkg=%+v err=%v", rolledPkg, err)
 	}
-
+	batch.Expected.SHA256 = upd.LatestZipSHA256
+	if next, err := SetChannelIFormTemplatePackageFromURL(t.Context(), "O", tpl.ID, batch); err != nil || next.Version != "1.1.0" {
+		t.Fatalf("platform batch update: %+v, err=%v", next, err)
+	}
 }

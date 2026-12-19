@@ -358,6 +358,7 @@ type WorldChannelAppDTO struct {
 	SourceType                    string                           `json:"sourceType,omitempty"`
 	ManifestURL                   string                           `json:"manifestUrl,omitempty"`
 	AutoCheck                     bool                             `json:"autoCheck,omitempty"`
+	AutoCheckDue                  bool                             `json:"autoCheckDue,omitempty"`
 	CanRollback                   bool                             `json:"canRollback,omitempty"`
 	PreviousVersion               string                           `json:"previousVersion,omitempty"`
 	ReleaseURL                    string                           `json:"releaseUrl,omitempty"`
@@ -534,7 +535,9 @@ func ListWorldChannelApps(actorID, worldID string) ([]*WorldChannelAppDTO, error
 	stateMap, _ := model.ChannelAppUpdateStateListByURLs(manifestURLs)
 	result := make([]*WorldChannelAppDTO, 0, len(apps))
 	for _, app := range apps {
-		result = append(result, buildWorldChannelAppDTOWithStates(app, canManage, stateMap))
+		dto := buildWorldChannelAppDTOWithStates(app, canManage, stateMap)
+		dto.AutoCheckDue = canManage && dto.AutoCheck && channelAppCheckDue(dto.Update)
+		result = append(result, dto)
 	}
 	return result, nil
 }
@@ -563,6 +566,7 @@ type ChannelAppImportSource struct {
 	TemplateRef string
 	RemoteURL   string
 	Expected    *ChannelAppExpectedRelease
+	BatchUpdate bool
 	UseMirror   *bool
 	SourceType  string
 	RegistryID  string
@@ -704,6 +708,12 @@ func UpdateWorldChannelAppSource(ctx context.Context, actorID, worldID, worldApp
 			prevVersion = prevPkg.Version
 		}
 	}
+	if source.BatchUpdate && app.TemplateRef != "" {
+		return nil, channelAppInvalid("平台模板由平台管理员更新")
+	}
+	if err := validateBatchRelease(source, app.ManifestURL, app.AppID, prevVersion, app.SourceMetaJSON); err != nil {
+		return nil, err
+	}
 	pkg, templateRef, resolvedRemote, err := channelAppPackageFromSource(ctx, actorID, source, app.AppID)
 	if err != nil {
 		return nil, err
@@ -744,7 +754,18 @@ func UpdateWorldChannelAppSource(ctx context.Context, actorID, worldID, worldApp
 		meta.InstalledZipSHA256 = ""
 		updates["source_meta_json"] = encodeChannelAppSourceMeta(meta)
 	}
-	if err := model.WorldChannelAppUpdate(worldID, worldAppID, updates); err != nil {
+	if source.BatchUpdate {
+		updates["updated_at"] = time.Now()
+		result := model.GetDB().Model(&model.WorldChannelAppModel{}).
+			Where("world_id = ? AND id = ? AND package_hash = ? AND manifest_url = ? AND updated_at = ?", worldID, worldAppID, app.PackageHash, app.ManifestURL, app.UpdatedAt).
+			Updates(updates)
+		if result.Error != nil {
+			return nil, result.Error
+		}
+		if result.RowsAffected != 1 {
+			return nil, channelAppInvalid("应用已变更，请重新检查更新")
+		}
+	} else if err := model.WorldChannelAppUpdate(worldID, worldAppID, updates); err != nil {
 		return nil, err
 	}
 	// Old generation stops; config, secrets, token and storage stay.
@@ -1491,6 +1512,12 @@ func SetChannelIFormTemplatePackageFromURL(ctx context.Context, actorID, templat
 			prevVersion = previous.Version
 		}
 	}
+	if source.BatchUpdate && (template.Archived || expectedAppID == "") {
+		return nil, channelAppInvalid("该模板不可批量更新")
+	}
+	if err := validateBatchRelease(source, template.ManifestURL, expectedAppID, prevVersion, template.SourceMetaJSON); err != nil {
+		return nil, err
+	}
 	pkg, resolved, err := DownloadRemoteChannelAppPackage(ctx, actorID, source, expectedAppID)
 	if err != nil {
 		return nil, err
@@ -1510,8 +1537,16 @@ func SetChannelIFormTemplatePackageFromURL(ctx context.Context, actorID, templat
 	if resolved.ManifestURL != "" {
 		updates["manifest_url"] = resolved.ManifestURL
 	}
-	if err := model.GetDB().Model(&model.ChannelIFormTemplateModel{}).Where("id = ?", template.ID).Updates(updates).Error; err != nil {
-		return nil, err
+	query := model.GetDB().Model(&model.ChannelIFormTemplateModel{}).Where("id = ?", template.ID)
+	if source.BatchUpdate {
+		query = query.Where("archived = ? AND package_hash = ? AND manifest_url = ? AND updated_at = ?", false, template.PackageHash, template.ManifestURL, template.UpdatedAt)
+	}
+	result := query.Updates(updates)
+	if result.Error != nil {
+		return nil, result.Error
+	}
+	if source.BatchUpdate && result.RowsAffected != 1 {
+		return nil, channelAppInvalid("模板已变更，请重新检查更新")
 	}
 	refreshChannelAppTemplateFollowers(template.ID)
 	return pkg, nil

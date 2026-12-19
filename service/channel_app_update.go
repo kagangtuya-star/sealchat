@@ -23,6 +23,8 @@ const (
 // for a world app or platform app template.
 type ChannelAppUpdateInfoDTO struct {
 	HasUpdate           bool   `json:"hasUpdate"`
+	BatchEligible       bool   `json:"batchEligible"`
+	LatestZipSHA256     string `json:"latestZipSha256,omitempty"`
 	CurrentVersion      string `json:"currentVersion,omitempty"`
 	LatestVersion       string `json:"latestVersion,omitempty"`
 	LatestReleaseURL    string `json:"latestReleaseUrl,omitempty"`
@@ -57,6 +59,8 @@ func buildChannelAppUpdateInfoDTO(currentVersion string, meta ChannelAppSourceMe
 	hasUpdate := state.LatestVersion != "" && IsAppUpdateAvailable(installedVer, state.LatestVersion, meta.InstalledZipSHA256, state.LatestZipSHA256)
 	return &ChannelAppUpdateInfoDTO{
 		HasUpdate:           hasUpdate,
+		BatchEligible:       hasUpdate && compatible && !prerelease && state.LastError == "",
+		LatestZipSHA256:     state.LatestZipSHA256,
 		CurrentVersion:      installedVer,
 		LatestVersion:       state.LatestVersion,
 		LatestReleaseURL:    state.LatestReleaseURL,
@@ -69,6 +73,25 @@ func buildChannelAppUpdateInfoDTO(currentVersion string, meta ChannelAppSourceMe
 		LastCheckedAt:       state.LastCheckedAt,
 		LastError:           state.LastError,
 	}
+}
+
+func validateBatchRelease(source ChannelAppImportSource, url, appID, version, metaJSON string) error {
+	if !source.BatchUpdate {
+		return nil
+	}
+	if url == "" || source.RemoteURL != url || source.TemplateRef != "" || source.ZipPath != "" || source.Expected == nil {
+		return channelAppInvalid("批量更新仅支持已绑定的发布清单")
+	}
+	state, err := model.ChannelAppUpdateStateGetByURL(url)
+	if err != nil {
+		return err
+	}
+	info := buildChannelAppUpdateInfoDTO(version, parseChannelAppSourceMeta(metaJSON), state)
+	if info == nil || !info.BatchEligible || state.AppID != appID || source.Expected.ID != appID ||
+		source.Expected.Version != info.LatestVersion || source.Expected.SHA256 != info.LatestZipSHA256 {
+		return channelAppInvalid("更新信息已变化，请重新检查更新")
+	}
+	return nil
 }
 
 func upsertChannelAppUpdateStateFromManifest(manifestURL string, manifest *ChannelAppReleaseManifest, raw []byte, etag, lastMod, errText string) error {
@@ -259,6 +282,20 @@ func CheckPlatformTemplateAppUpdates(ctx context.Context, templateID string, use
 // ---- Background Update Check Worker ----
 
 var channelAppUpdateWorkerOnce sync.Once
+
+func channelAppCheckDue(info *ChannelAppUpdateInfoDTO) bool {
+	interval := channelAppUpdateDefaultIntervalS
+	if config := utils.GetConfig(); config != nil {
+		cfg := config.ChannelApp
+		if cfg.UpdateCheckEnabled != nil && !*cfg.UpdateCheckEnabled {
+			return false
+		}
+		if cfg.UpdateCheckIntervalSec > 0 {
+			interval = cfg.UpdateCheckIntervalSec
+		}
+	}
+	return info == nil || time.Since(time.UnixMilli(info.LastCheckedAt)) >= time.Duration(interval)*time.Second
+}
 
 func StartChannelAppUpdateCheckWorker(cfg utils.ChannelAppConfig) {
 	if cfg.UpdateCheckEnabled != nil && !*cfg.UpdateCheckEnabled {

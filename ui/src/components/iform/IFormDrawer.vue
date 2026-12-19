@@ -1,6 +1,7 @@
 <template>
   <n-drawer
     :show="iform.drawerVisible"
+    :trap-focus="!updatesVisible"
     placement="right"
     :width="drawerWidth"
     :mask-closable="true"
@@ -44,6 +45,8 @@
           <n-button type="primary" size="small" :disabled="!canAddApps" @click="addDialogVisible = true">
             添加应用
           </n-button>
+          <ChannelAppUpdates ref="updates" compact :targets="remoteApps" :world-id="chat.currentWorldId || ''"
+            :channel-id="iform.visibleChannelId || ''" @visibility="updatesVisible = $event" @refresh="refreshApps" />
           <n-button size="small" :disabled="!iform.canManage" @click="openFormModal()">新增控件</n-button>
           <n-button size="small" :disabled="!iform.canBroadcast || !iform.selectedFormIds.length" @click="pushSelected">
             推送选中
@@ -103,6 +106,15 @@
                         <div class="iform-card__tags">
                           <template v-if="form.app">
                             <n-tag v-if="form.app.version" size="small" :bordered="false">v{{ form.app.version }}</n-tag>
+                            <n-button v-if="updateById.get(form.app.worldAppId)?.lastError" size="tiny" secondary type="warning"
+                              :title="updateById.get(form.app.worldAppId)?.lastError" :loading="retrying === form.app.worldAppId"
+                              @click.stop="retryCheck(form.app.worldAppId)">检查失败，重试</n-button>
+                            <n-tag v-else-if="updateById.get(form.app.worldAppId)?.hasUpdate && !updateById.get(form.app.worldAppId)?.compatible"
+                              size="small" type="warning" :title="updateById.get(form.app.worldAppId)?.compatibilityReason">新版本不兼容</n-tag>
+                            <n-button v-else-if="updateById.get(form.app.worldAppId)?.hasUpdate" size="tiny" type="warning" secondary
+                              @click.stop="updates?.open(form.app.worldAppId)">
+                              {{ releaseLabel(updateById.get(form.app.worldAppId)) }}
+                            </n-button>
                             <n-tag
                               v-if="appStatus(form).label"
                               size="small"
@@ -314,8 +326,11 @@ import {
 } from '@/utils/internalSurfaceLink';
 import { readHtmlFile } from '@/utils/htmlFile';
 import ChannelAppAddDialog from '@/features/channel-app/ChannelAppAddDialog.vue';
+import ChannelAppUpdates from '@/features/channel-app/ChannelAppUpdates.vue';
+import { managedRemoteApps, releaseLabel } from '@/features/channel-app/appUpdates';
 import ChannelAppDeveloperGuide from '@/features/channel-app/ChannelAppDeveloperGuide.vue';
 import {
+  type WorldChannelApp,
   channelAppApi,
   channelAppErrorMessage,
   channelAppInstanceReadiness,
@@ -336,6 +351,63 @@ const message = useMessage();
 const dialog = useDialog();
 
 const forms = computed(() => [...iform.currentForms]);
+const updates = ref<InstanceType<typeof ChannelAppUpdates>>();
+const updatesVisible = ref(false);
+const remoteApps = ref<WorldChannelApp[]>([]);
+const updateById = computed(() => new Map(remoteApps.value.map(app => [app.id, app.update])));
+const retrying = ref('');
+const retryCheck = async (id: string) => {
+  const world = chat.currentWorldId;
+  if (!world || retrying.value) return;
+  retrying.value = id;
+  try {
+    const result = await channelAppApi.checkUpdates(world, { worldAppId: id });
+    if (world !== chat.currentWorldId || !iform.drawerVisible || !appIds.value.has(id)) return;
+    const info = result.items.find(item => item.id === id)?.update;
+    if (result.failed) message.warning(info?.lastError || '检查失败，请稍后重试');
+    else message.info(releaseLabel(info) || '当前已是最新版本');
+    reloadUpdates.value++;
+  } catch (error) {
+    if (world === chat.currentWorldId && iform.drawerVisible) message.error(channelAppErrorMessage(error, '检查更新失败'));
+  } finally {
+    retrying.value = '';
+  }
+};
+const appIds = computed(() => new Set(forms.value.flatMap(({ app }) =>
+  app && app.worldId === chat.currentWorldId ? [app.worldAppId] : [])));
+const reloadUpdates = ref(0);
+watch(() => [iform.drawerVisible, iform.canManageWorldShared, chat.currentWorldId, iform.visibleChannelId,
+  JSON.stringify([...appIds.value].sort()), reloadUpdates.value] as const, async ([visible, manage, worldId], _, onCleanup) => {
+  remoteApps.value = [];
+  if (!visible || !manage || !worldId || !appIds.value.size) return;
+  let stale = false;
+  onCleanup(() => { stale = true; });
+  const select = (apps: WorldChannelApp[]) => managedRemoteApps(apps).filter(app => appIds.value.has(app.id));
+  try {
+    const apps = await channelAppApi.list(worldId);
+    if (stale) return;
+    remoteApps.value = select(apps);
+    const checked = new Set<string>();
+    for (const app of remoteApps.value) {
+      if (stale) return;
+      if (!app.autoCheckDue || !app.manifestUrl || checked.has(app.manifestUrl)) continue;
+      checked.add(app.manifestUrl);
+      try {
+        const result = await channelAppApi.checkUpdates(worldId, { worldAppId: app.id });
+        if (!stale) remoteApps.value = select(result.items);
+      } catch {
+        // A failed check must not prevent checks of other sources.
+      }
+    }
+  } catch {
+    // Background checks must not block opening or using the drawer.
+  }
+}, { immediate: true });
+
+const refreshApps = async () => {
+  reloadUpdates.value++;
+  if (iform.currentChannelId) await iform.ensureForms(iform.currentChannelId, true);
+};
 const widgetForms = computed(() => forms.value.filter((form) => !form.app));
 const collapsedSections = reactive<Record<string, boolean>>({});
 
@@ -819,6 +891,7 @@ const toggleWorldShareSelected = async () => {
 };
 
 const refresh = async () => {
+  reloadUpdates.value++;
   if (!iform.currentChannelId) {
     return;
   }

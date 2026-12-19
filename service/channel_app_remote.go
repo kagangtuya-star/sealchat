@@ -1004,6 +1004,9 @@ func DownloadRemoteChannelAppPackage(ctx context.Context, actorID string, source
 		}
 	}
 
+	if source.BatchUpdate && (manifest == nil || manifest.Prerelease) {
+		return nil, ChannelAppResolvedRemoteSource{}, channelAppInvalid("批量更新仅支持正式发布版本")
+	}
 	if exp := source.Expected; exp != nil && (manifest == nil || exp.ID != manifest.ID || exp.Version != manifest.Version || exp.SHA256 != manifest.SHA256) {
 		remotePreviews.Lock()
 		key := remotePreviewKey{normalized, mirrorEnabled}

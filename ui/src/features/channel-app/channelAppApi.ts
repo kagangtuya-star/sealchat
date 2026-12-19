@@ -13,6 +13,8 @@ export type ChannelAppReadiness = 'unavailable' | 'pending' | 'needs_config' | '
 
 export interface ChannelAppUpdateInfo {
   hasUpdate: boolean;
+  batchEligible: boolean;
+  latestZipSha256?: string;
   currentVersion?: string;
   latestVersion?: string;
   latestReleaseUrl?: string;
@@ -85,6 +87,7 @@ export interface ChannelAppRemotePreview {
 }
 
 export interface ChannelAppRemoteSourceInput {
+  batchUpdate?: boolean;
   remoteUrl?: string;
   expected?: { id: string; version: string; sha256?: string };
   manifestUrl?: string;
@@ -105,6 +108,7 @@ export interface WorldChannelApp {
   sourceType?: 'upload' | 'template' | 'url' | 'market' | string;
   manifestUrl?: string;
   autoCheck?: boolean;
+  autoCheckDue?: boolean;
   canRollback?: boolean;
   previousVersion?: string;
   releaseUrl?: string;

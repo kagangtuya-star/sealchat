@@ -31,12 +31,12 @@
                   <strong>{{ app.name || app.appId }}</strong>
                   <span v-if="app.version" class="channel-app-add__muted">v{{ app.version }}</span>
                   <n-tag size="small" :type="readiness(app).type" :bordered="false">{{ readiness(app).label }}</n-tag>
-                  <n-tag v-if="app.update?.hasUpdate && app.update?.latestVersion" size="small" type="warning" :bordered="false">
-                    可更新 v{{ app.update.latestVersion.replace(/^v/i, '') }}
+                  <n-tag v-if="releaseLabel(app.update)" size="small" type="warning" :bordered="false">
+                    {{ releaseLabel(app.update) }}
                   </n-tag>
                 </div>
                 <div class="channel-app-add__muted">
-                  {{ app.source === 'template' ? '平台应用' : app.sourceType === 'url' ? '远程链接' : app.sourceType === 'market' ? '应用市场' : '世界上传' }}
+                  {{ appSourceLabel(app) }}
                   <template v-if="installedHere(app)"> · 本频道已添加 {{ installedHere(app) }} 个</template>
                   <template v-else-if="app.instanceCount"> · 世界中已添加 {{ app.instanceCount }} 个</template>
                 </div>
@@ -195,6 +195,7 @@ import { useIFormStore } from '@/stores/iform';
 import type { ChannelIForm, ChannelIFormTemplateCatalogItem } from '@/types/iform';
 import ChannelAppConsent from './ChannelAppConsent.vue';
 import ChannelAppRemoteInstall from './ChannelAppRemoteInstall.vue';
+import { appSourceLabel, releaseLabel } from './appUpdates';
 import {
   CHANNEL_APP_SCOPE_HINT,
   channelAppApi,

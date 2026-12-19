@@ -6,6 +6,8 @@ import { api } from '@/stores/_config'
 import { triggerBlobDownload } from '@/utils/download'
 import { readHtmlFile } from '@/utils/htmlFile'
 import ChannelAppRemoteInstall from '@/features/channel-app/ChannelAppRemoteInstall.vue'
+import ChannelAppUpdates from '@/features/channel-app/ChannelAppUpdates.vue'
+import { batchHint, releaseLabel } from '@/features/channel-app/appUpdates'
 import { channelAppErrorMessage, platformAppTemplateApi, type ChannelAppUpdateInfo } from '@/features/channel-app/channelAppApi'
 import TemplateBackendDialog from './TemplateBackendDialog.vue'
 
@@ -48,7 +50,16 @@ const checkingUpdates = ref(false)
 const searchText = ref('')
 const importFileInputRef = ref<HTMLInputElement | null>(null)
 const templateHtmlFileInputRef = ref<HTMLInputElement | null>(null)
-const hasRemoteTemplates = computed(() => items.value.some((item) => item.appPackage && !!item.manifestUrl && !item.archived))
+const updateTargets = computed(() => items.value
+  .filter(item => item.origin === 'platform' && item.appPackage && item.manifestUrl && !item.archived && !item.readOnly)
+  .map(item => ({ ...item, id: item.ref.replace(/^platform:/, '') })))
+const sourceHint = computed(() => {
+  if (updateTargets.value.length) return ''
+  const apps = items.value.filter(item => item.origin === 'platform' && item.appPackage)
+  if (!apps.length) return '平台尚未安装频道应用'
+  if (apps.every(item => item.archived)) return '所有平台应用均已归档，恢复后才能批量更新'
+  return '未归档的平台应用尚未绑定更新清单，请在「编辑」中设置远程更新来源'
+})
 const filteredItems = computed(() => {
   const query = searchText.value.trim().toLowerCase()
   if (!query) return items.value
@@ -66,11 +77,10 @@ const columns = [
       const children: any[] = [
         h('span', null, `平台应用（${row.appId || '?'}${row.version ? ` v${row.version.replace(/^v/i, '')}` : ''}）`),
       ]
-      if (row.manifestUrl) {
-        children.push(h(NTag, { size: 'tiny', bordered: false, type: 'info' }, { default: () => '远程' }))
-      }
-      if (row.update?.hasUpdate && row.update?.latestVersion) {
-        children.push(h(NTag, { size: 'tiny', bordered: false, type: 'warning' }, { default: () => `可更新 v${row.update!.latestVersion!.replace(/^v/i, '')}` }))
+      children.push(h(NTag, { size: 'tiny', bordered: false }, { default: () => row.manifestUrl ? '远程清单' : '未绑定清单' }))
+      const label = releaseLabel(row.update)
+      if (label) {
+        children.push(h(NTag, { size: 'tiny', bordered: false, type: 'warning', title: row.update?.lastError || row.update?.compatibilityReason }, { default: () => label }))
       }
       return h(NSpace, { size: 4, align: 'center' }, { default: () => children })
     },
@@ -81,13 +91,12 @@ const columns = [
   { title: '操作', key: 'actions', render: (row: TemplateItem) => row.origin === 'builtin'
     ? '查看（只读）'
     : h(NSpace, { size: 'small' }, { default: () => [
-      row.appPackage && row.update?.hasUpdate && h(NButton, {
+      row.appPackage && row.update?.hasUpdate && !row.update.lastError && row.update.compatible && h(NButton, {
         size: 'small',
         type: 'primary',
-        disabled: row.update?.compatible === false,
         onClick: () => applyRemoteTemplateUpdate(row),
       }, { default: () => `更新到 v${(row.update?.latestVersion || '').replace(/^v/i, '')}` }),
-      row.appPackage && row.manifestUrl && !row.update?.hasUpdate && h(NButton, {
+      row.appPackage && row.manifestUrl && (!row.update?.hasUpdate || row.update.lastError || !row.update.compatible) && h(NButton, {
         size: 'small',
         tertiary: true,
         onClick: () => checkTemplateUpdates(row),
@@ -168,14 +177,23 @@ const buildPayload = (source: any) => {
   }
 }
 
+const listTemplates = async () => {
+  const templates: TemplateItem[] = []
+  for (let page = 1; ; page++) {
+    const { data } = await api.get<{ items: TemplateItem[]; total: number }>('api/v1/admin/channel-embed-tools/templates', { params: { page, pageSize: 100 } })
+    templates.push(...data.items)
+    if (!data.items.length || templates.length >= data.total) return templates
+  }
+}
+
 const load = async () => {
   loading.value = true
   try {
     const [templatesResponse, settingsResponse] = await Promise.all([
-      api.get<{ items: TemplateItem[] }>('api/v1/admin/channel-embed-tools/templates', { params: { page: 1, pageSize: 100 } }),
+      listTemplates(),
       api.get<{ maxCodeSizeKB: number }>('api/v1/admin/channel-embed-tools/settings'),
     ])
-    items.value = templatesResponse.data?.items || []
+    items.value = templatesResponse
     maxEmbedCodeSizeKB.value = Number(settingsResponse.data?.maxCodeSizeKB) || 128
   } catch (error: any) {
     message.error(error?.response?.data?.message || '读取频道嵌入工具失败')
@@ -384,13 +402,18 @@ const onPlatformRemoteInstalled = async ({ appId, version, updated }: { appId: s
 
 const checkTemplateUpdates = async (target?: TemplateItem) => {
   if (checkingUpdates.value) return
+  if (!target && sourceHint.value) return message.info(sourceHint.value)
   checkingUpdates.value = true
   try {
     const templateId = target ? target.ref.replace(/^platform:/, '') : undefined
     const res = await platformAppTemplateApi.checkUpdates({ templateId, useMirror: true })
     await load()
     if (res.failed > 0) message.warning(`检查完成（${res.checked} 个，${res.failed} 个失败）`)
-    else message.success(res.checked > 0 ? `已完成 ${res.checked} 个远程应用的更新检查` : '暂无可检查的远程应用模板')
+    else if (target) message.info(releaseLabel(items.value.find(item => item.ref === target.ref)?.update) || '当前已是最新版本')
+    else {
+      const count = updateTargets.value.filter(item => item.update?.batchEligible).length
+      message.info(count ? `发现 ${count} 个可批量更新的应用` : batchHint(updateTargets.value))
+    }
   } catch (error: any) {
     message.error(channelAppErrorMessage(error, '检查更新失败'))
   } finally {
@@ -481,7 +504,8 @@ onMounted(load)
       <n-input v-model:value="searchText" clearable placeholder="搜索模板名称或描述" style="width: 280px" />
       <n-space>
         <n-button secondary :disabled="loading" @click="openEmbedSettings">嵌入设置</n-button>
-        <n-button secondary :loading="checkingUpdates" :disabled="loading || !hasRemoteTemplates" @click="checkTemplateUpdates()">检查更新</n-button>
+        <n-button secondary :loading="checkingUpdates" :disabled="loading" @click="checkTemplateUpdates()">检查更新</n-button>
+        <ChannelAppUpdates platform :targets="updateTargets" :source-hint="sourceHint" :disabled="loading || checkingUpdates" @refresh="load" />
         <n-button secondary @click="triggerImport">导入模板</n-button>
         <n-button secondary @click="openCreate">创建网页模板</n-button>
         <n-button type="primary" secondary @click="remoteModalVisible = true">从链接创建应用</n-button>
