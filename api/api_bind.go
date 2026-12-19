@@ -873,6 +873,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	worldGroup.Get("/:worldId/dice3d", WorldDice3DConfigGet)
 	worldGroup.Put("/:worldId/dice3d", WorldDice3DConfigPut)
 	worldGroup.Get("/:worldId/presentation", worldPresentationGet)
+	worldGroup.Get("/:worldId/presentation/live/:channelId", worldPresentationSceneGet)
 	worldGroup.Put("/:worldId/presentation", worldPresentationPut)
 	worldGroup.Get("/:worldId/dice3d/profile", WorldDice3DProfileGet)
 	worldGroup.Put("/:worldId/dice3d/profile", WorldDice3DProfilePut)

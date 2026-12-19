@@ -8,11 +8,13 @@ import { SceneOverlayRuntime } from '@/views/theater/overlays/scene-overlay-runt
 import { frameScheduler } from '@/views/theater/overlays/canvas/canvas-scheduler';
 import type { StageSceneOverlayBinding } from '@/views/theater/shared/stage-types';
 import { effective, temporarilyHidden } from './foreground';
-import { motion, playbackNote, quality, visibleParticles } from './particles';
+import { motion, playbackNote, quality, visibleParticles as liveParticles, type Particle } from './particles';
 import { supportsAlpha } from './ForegroundMedia.vue';
 
 registerBuiltInSceneOverlayEffects();
 registerBuiltInSceneOverlayRenderers();
+const props = defineProps<{ preview?: Particle[] }>();
+const visibleParticles = computed(() => props.preview ?? liveParticles.value);
 const surface = ref<HTMLElement>();
 const preference = usePreferredReducedMotion();
 const reduced = computed(() => motion.value === 'reduced' || (motion.value === 'system' && preference.value === 'reduce'));
@@ -79,7 +81,7 @@ watch(assets, selected => {
   if (videos.length && !reduced.value && alpha.value === undefined) {
     void supportsAlpha().then(ok => { if (!disposed) alpha.value = ok; });
   }
-  playbackNote.value = failed.size ? '部分素材加载失败，已尝试静态回退' :
+  if (!props.preview) playbackNote.value = failed.size ? '部分素材加载失败，已尝试静态回退' :
     videos.some(b => selected.get(b.id) !== b.media?.attachmentId) && (reduced.value || alpha.value !== undefined)
       ? '部分动态素材已使用静态图' : '';
 }, { immediate: true });
@@ -148,7 +150,7 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(pending);
   void runtime?.destroy();
   releaseExcept(new Set());
-  playbackNote.value = '';
+  if (!props.preview) playbackNote.value = '';
 });
 </script>
 

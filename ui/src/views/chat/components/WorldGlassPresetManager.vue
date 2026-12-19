@@ -16,7 +16,11 @@ const props = defineProps<{
   worldId?: string;
   channelId?: string;
   channelTree?: GlassBackgroundChannelNode[];
+  initial?: string;
+  catalogCanManage?: boolean;
+  references?: (id: string) => string[];
 }>();
+let initial = props.initial;
 const { worldGlassState, worldGlassLoadError, base, presets, loadWorldGlassEffective, invalidateWorldGlass } =
   props.portal ? foregroundWorld : backgroundWorld;
 const layerName = props.portal ? '前景' : '背景';
@@ -44,7 +48,7 @@ const effectiveChannelTree = computed<GlassBackgroundChannelNode[]>(() => {
   }
   return chat.channelTreeByWorld[worldId.value] || [];
 });
-const canManage = computed(() => worldGlassState.value?.worldId === worldId.value && worldGlassState.value.canManage);
+const canManage = computed(() => props.catalogCanManage ?? (worldGlassState.value?.worldId === worldId.value && worldGlassState.value.canManage));
 const management = ref<WorldGlassManagement | null>(null);
 const busy = ref(false);
 const uploading = ref(false);
@@ -102,6 +106,8 @@ async function load() {
     const { data } = await api.get<WorldGlassManagement>(presets(id));
     if (token === generation && alive) {
       management.value = data;
+      const selected = initial && data.presets.find(p => p.id === initial);
+      if (selected) { initial = ''; edit(selected); }
       error.value = '';
       void ensureWorldChannels();
     }
@@ -127,6 +133,7 @@ async function run(operation: (id: string) => Promise<void>) {
   try {
     // The mutation revision and WebSocket notification share one invalidation.
     await operation(id);
+    if (props.references && alive) await load();
   } catch (e) {
     if (alive && id === worldId.value) {
       const response = (e as { response?: { data?: { message?: string } } }).response;
@@ -154,6 +161,8 @@ function disable() {
   void run(async id => { const { data } = await api.post(`${base(id)}/disable`); invalidateWorldGlass(id, data.revision); });
 }
 function remove(preset: WorldGlassPreset) {
+  const refs = props.references?.(preset.id);
+  if (refs?.length) { message.warning(`仍被引用：${refs.join('、')}`); return; }
   const id = worldId.value;
   dialog.warning({ title: '删除预设', content: `删除“${preset.name}”及其频道规则？图片附件会保留。`, positiveText: '删除', negativeText: '取消',
     onPositiveClick: () => {
@@ -235,7 +244,7 @@ const triggerCount = (id: string) => management.value?.triggers.filter(t => t.pr
         <NButton :disabled="busy" @click="rulePreset = null">取消</NButton>
       </div>
       <p v-if="worldGlassLoadError || error" role="alert">{{ worldGlassLoadError || error }} <NButton text @click="loadWorldGlassEffective(); load()">重试</NButton></p>
-      <div v-if="worldGlassState?.enabled && worldGlassState.preset" class="world-glass__current">
+      <div v-if="worldGlassState?.worldId === worldId && worldGlassState?.enabled && worldGlassState.preset" class="world-glass__current">
         <span>当前由世界预设统一设置</span>
         <PresetPreview :preset="worldGlassState.preset" />
         <strong>{{ worldGlassState.preset.name }}</strong>

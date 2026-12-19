@@ -9,13 +9,13 @@ const show = ref(false)
 </script>
 
 <template>
-  <section class="world-presentation-entry" aria-label="演出与特效">
+  <section class="world-presentation-entry" aria-label="演出管理器">
     <span class="world-presentation-entry__icon"><n-icon><Stars /></n-icon></span>
     <div class="world-presentation-entry__text">
-      <strong>演出与特效</strong>
-      <p>管理世界级特效、消息关键词触发与特效序列，对本世界所有频道生效。聊天页「更多跑团功能 → 演出与特效」可打开同一个控制台并现场播放。</p>
+      <strong>演出管理器</strong>
+      <p>世界预设、演出模板、特效与序列</p>
     </div>
-    <n-button size="small" secondary type="primary" @click="show = true">打开演出控制台</n-button>
+    <n-button size="small" secondary type="primary" @click="show = true">管理演出</n-button>
   </section>
   <WorldPresentationConsoleModal v-model:show="show" :world-id="worldId" />
 </template>

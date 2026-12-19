@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { nanoid } from 'nanoid'
 import { chatEvent, useChatStore } from '@/stores/chat'
@@ -7,7 +7,9 @@ import { resolveTheaterChatEventChannelId, serializeTheaterDialogueMessage } fro
 import type { TheaterDialogueMessage } from '@/views/theater/bridge/theater-dialogue-queue'
 import { theaterEffectConfigFromObject } from '@/views/theater/effects/theater-effect-types'
 import { normalizeWorldPresentationConfig } from './world-presentation-config'
-import { readWorldPresentation } from './world-presentation-api'
+import { readScene, readWorldPresentation } from './world-presentation-api'
+import { liveScene } from './scene'
+import type { Progress } from './composition'
 import { canPlayWorldSequence, createWorldPresentationAuthority, type WorldPresentationLiveControl, type WorldPresentationTarget } from './world-presentation-runtime'
 import { useWorldPresentationPlayback } from './useWorldPresentationPlayback'
 import WorldPresentationOverlay from './WorldPresentationOverlay.vue'
@@ -21,7 +23,30 @@ const scope = { worldId: props.worldId, channelId: props.channelId }
 const lifetime = new AbortController()
 const settings = shallowRef<Awaited<ReturnType<typeof readWorldPresentation>>>()
 const config = computed(() => settings.value?.config ?? normalizeWorldPresentationConfig(null))
-const { playbacks, play } = useWorldPresentationPlayback(() => config.value)
+const { playbacks, play, stop, stopEffect } = useWorldPresentationPlayback(() => config.value)
+const PresentationBoard = defineAsyncComponent(() => import('./PresentationBoard.vue'))
+const board = computed(() => liveScene.value?.layers.board?.preset)
+const sceneFailed = ref(false)
+let sceneRequest = 0
+let progressVersion = 0
+let wanted = 0
+const refreshScene = async () => {
+  const token = ++sceneRequest
+  const progress = progressVersion
+  try {
+    const scene = await readScene(scope.worldId, scope.channelId, lifetime.signal)
+    if (lifetime.signal.aborted || token !== sceneRequest || scene.worldId !== scope.worldId ||
+        scene.channelId !== scope.channelId || scene.revision < wanted) return
+    if (progress !== progressVersion) scene.progress = liveScene.value?.progress
+    wanted = scene.revision
+    liveScene.value = scene
+    sceneFailed.value = false
+  } catch {
+    if (lifetime.signal.aborted || token !== sceneRequest) return
+    sceneFailed.value = true
+    liveScene.value = undefined
+  }
+}
 const showConsole = ref(false)
 const failed = ref(false)
 const effects = computed(() => config.value.effects.filter((effect) => effect.visible))
@@ -83,13 +108,14 @@ watch(() => chat.connectState, (state) => {
 
 const onChannelEnter = async (event?: { argv?: { channelId?: string } }) => {
   if (event?.argv?.channelId !== scope.channelId) return
+  void refreshScene()
   // Reconnect can miss a settings update while the socket was offline.
   await refresh()
   if (!lifetime.signal.aborted && !failed.value && readyToControl.value) registerControl(true)
 }
 
-const sendPlay = (kind: WorldPresentationTarget, targetId: string, source: { messageId: string, controller: string } | { requestId: string }, revision: string) => (
-  chat.sendAPI('world.presentation.play', { ...scope, kind, targetId, revision, ...source })
+const sendPlay = (kind: WorldPresentationTarget, targetId: string, source: { messageId: string, controller: string } | { requestId: string }, revision: string, mode?: string) => (
+  chat.sendAPI('world.presentation.play', { ...scope, kind, targetId, revision, mode, ...source })
 )
 
 const receiveAutomaticMessage = (controller: string, source: TheaterDialogueMessage) => {
@@ -137,7 +163,9 @@ type PlaybackEvent = {
   worldPresentationPlayback?: {
     worldId: string
     channelId: string
-    kind: WorldPresentationTarget
+    kind: WorldPresentationTarget | 'scene' | 'stop' | 'cancelled'
+    sceneRevision?: number
+    progress?: Progress
     targetId: string
     executionId: string
     revision: string
@@ -146,6 +174,20 @@ type PlaybackEvent = {
 
 const onPlayback = async ({ worldPresentationPlayback: payload }: PlaybackEvent) => {
   if (payload?.worldId !== scope.worldId || payload.channelId !== scope.channelId || !payload.executionId) return
+  if (payload.kind === 'stop' && payload.targetId) { stopEffect(payload.targetId); return }
+  if (payload.kind === 'scene' || payload.kind === 'stop' || payload.kind === 'cancelled') {
+    if (payload.kind === 'stop') stop()
+    if (payload.kind === 'cancelled' && props.canManage) message.warning('演出中止，请检查资源、权限或配置版本')
+    if (liveScene.value) {
+      progressVersion++
+      liveScene.value = { ...liveScene.value, progress: payload.progress }
+    }
+    if (!liveScene.value || (payload.sceneRevision ?? 0) > wanted) {
+      wanted = Math.max(wanted, payload.sceneRevision ?? 0)
+      void refreshScene()
+    }
+    return
+  }
   if (payload.kind !== 'sequence' && payload.kind !== 'effect') return
   if (payload.revision !== settings.value?.revision) await refresh()
   if (!lifetime.signal.aborted && payload.revision === settings.value?.revision) {
@@ -153,22 +195,30 @@ const onPlayback = async ({ worldPresentationPlayback: payload }: PlaybackEvent)
   }
 }
 
-const manualPlay = async (kind: WorldPresentationTarget, id: string) => {
+const manualPlay = async (kind: WorldPresentationTarget, id: string, mode?: string) => {
   if (!props.canManage || !settings.value) return false
   try {
-    await sendPlay(kind, id, { requestId: nanoid() }, settings.value.revision)
+    await sendPlay(kind, id, { requestId: nanoid() }, settings.value.revision, mode)
     return true
   } catch {
-    if (!lifetime.signal.aborted) message.error('播放失败，请确认频道连接和世界演出设置')
+    if (!lifetime.signal.aborted) {
+      message.error('演出操作失败，请检查资源、权限与配置版本')
+      void refreshScene()
+      void refresh()
+    }
     return false
   }
 }
 
 const liveControl = computed<WorldPresentationLiveControl>(() => ({
   config: settings.value?.config ?? null,
-  failed: failed.value,
+  failed: failed.value || sceneFailed.value,
+  scene: liveScene.value,
+  channelId: scope.channelId,
+  channelName: chat.curChannel?.name || scope.channelId,
+  activeEffects: playbacks.value.map(p => p.effectId),
   play: manualPlay,
-  retry: () => { void refresh() },
+  retry: () => { void refresh(); void refreshScene() },
 }))
 
 // The console's own save is broadcast too; refresh now so live control never lags behind it.
@@ -188,11 +238,13 @@ chatEvent.on('message-created', onMessage)
 chatEvent.on('world-presentation-updated', onConfigChanged)
 chatEvent.on('world-presentation-play', onPlayback)
 chatEvent.on('channel-switch-to', onChannelEnter)
+void refreshScene()
 void refresh()
 
 onBeforeUnmount(() => {
   if (readyToControl.value) registerControl(false)
   lifetime.abort()
+  if (liveScene.value?.channelId === scope.channelId) liveScene.value = undefined
   stopAuthority()
   pendingAutomaticMessages.length = 0
   chatEvent.off('message-created', onMessage)
@@ -203,6 +255,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <Teleport to="body">
+    <div v-if="board?.document" style="position: fixed; inset: 0; z-index: 890; pointer-events: none" inert>
+      <PresentationBoard :key="`${board.id}:${board.revision}`" :world-id="worldId" :board="`presentation:${channelId}`"
+        :document="board.document" :style="{ animationDuration: `${liveScene?.transitionMs || 0}ms` }" />
+    </div>
+  </Teleport>
   <!-- Above the open console so the admin sees what they play live. -->
   <WorldPresentationOverlay :world-id="worldId" :playbacks="playbacks" :elevated="showConsole" />
   <WorldPresentationConsoleModal

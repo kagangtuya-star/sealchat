@@ -7,6 +7,7 @@ import { effective, scenePanelOpen, sceneChannels, temporarilyHidden } from './f
 import ForegroundMedia from './ForegroundMedia.vue';
 import { useDocumentVisibility } from '@vueuse/core';
 import { visibleParticles } from './particles';
+import { liveScene } from '@/features/presentation/scene';
 
 const props = defineProps<{ overlay: ScreenOverlayAppContext }>();
 const target = props.overlay.portalTarget();
@@ -16,8 +17,10 @@ const visibility = useDocumentVisibility();
 </script>
 
 <template>
-  <ParticleHost v-if="overlay.state.visible && visibility === 'visible' && visibleParticles.length" />
-  <ForegroundMedia v-if="!temporarilyHidden && effective.enabled && effective.attachmentId" :settings="effective" />
+  <ParticleHost v-if="overlay.state.visible && visibility === 'visible' && visibleParticles.length"
+    :key="liveScene?.layers.particles?.execution" class="sc-layer-enter" :style="{ animationDuration: `${liveScene?.transitionMs || 0}ms` }" />
+  <ForegroundMedia v-if="!temporarilyHidden && effective.enabled && effective.attachmentId" :settings="effective"
+    :key="effective.attachmentId" class="sc-layer-enter" :style="{ animationDuration: `${liveScene?.transitionMs || 0}ms` }" />
   <NMessageProvider v-if="scenePanelOpen && target" :to="target">
     <NDialogProvider :to="target">
       <Panel :portal="target" :world-id="externalContext?.worldId" :channel-id="externalContext?.channelId"
@@ -28,4 +31,8 @@ const visibility = useDocumentVisibility();
 
 <style>
 .sc-screen-overlay:has(.sc-glass-settings-panel) > .n-modal-container { pointer-events: auto; }
+@media (prefers-reduced-motion: no-preference) {
+  .sc-layer-enter { animation-name: sc-overlay-enter; }
+}
+@keyframes sc-overlay-enter { from { opacity: 0; } }
 </style>

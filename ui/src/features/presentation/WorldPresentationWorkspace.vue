@@ -1,34 +1,76 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { NAlert, NButton, NEmpty, NIcon, NSpin, NTab, NTabs, useDialog, useThemeVars } from 'naive-ui'
 import { useMediaQuery } from '@vueuse/core'
-import { Bolt, DeviceFloppy, PlayerPlay, PlayerStop, Stars } from '@vicons/tabler'
+import { Bolt, DeviceFloppy, Maximize, Minimize, PlayerPlay, PlayerStop, Stars } from '@vicons/tabler'
 import { urlBase } from '@/stores/_config'
 import TheaterEffectPanel from '@/views/theater/effects/TheaterEffectPanel.vue'
 import TheaterEffectPositionAdjuster from '@/views/theater/effects/TheaterEffectPositionAdjuster.vue'
 import { setTheaterEffectConfig, theaterEffectConfigFromObject } from '@/views/theater/effects/theater-effect-types'
-import TheaterSequencePanel from '@/views/theater/sequences/TheaterSequencePanel.vue'
+import { backgroundWorld, foregroundWorld } from '@/composables/useWorldGlassBackground'
+import WorldGlassPresetManager from '@/views/chat/components/WorldGlassPresetManager.vue'
+import ParticleWorld from '@/features/scene-overlay/ParticleWorld.vue'
+import { particleWorld } from '@/features/scene-overlay/particles'
+import WorldSequences from './WorldSequences.vue'
+import PresentationBoards from './PresentationBoards.vue'
+import PresentationTemplates from './PresentationTemplates.vue'
+import PresentationPreview from './PresentationPreview.vue'
+import { useCompositionPreview } from './useCompositionPreview'
+import { usePresentationCatalog } from './usePresentationCatalog'
+import { choiceOf, isLayer, labels, layerRecord, layers, type Layer, type ResourceKind, type Selection } from './composition'
 import type { StageImageRef, StageObjectTransform } from '@/views/theater/shared/stage-types'
 import { resolveTheaterStageMediaLocation } from '@/views/theater/stage/stage-media'
 import { useWorldPresentationEditor } from './useWorldPresentationEditor'
 import { WORLD_PRESENTATION_MAX_EFFECTS } from './world-presentation-config'
-import { canPlayWorldSequence, type WorldPresentationLiveControl, type WorldPresentationTarget } from './world-presentation-runtime'
+import type { WorldPresentationLiveControl } from './world-presentation-runtime'
 import WorldPresentationLiveBoard from './WorldPresentationLiveBoard.vue'
 import WorldPresentationOverlay from './WorldPresentationOverlay.vue'
 
 const props = defineProps<{ worldId: string, live?: WorldPresentationLiveControl }>()
-const emit = defineEmits<{ saved: [revision: string] }>()
+const emit = defineEmits<{ saved: [revision: string]; close: [] }>()
+const compact = defineModel<boolean>('compact', { default: false })
 
 const editor = useWorldPresentationEditor(props.worldId)
 const { draft, selectedId, dirty, loading, saving, error, stale, ready, canEdit, adapter } = editor
 const dialog = useDialog()
 const themeVars = useThemeVars()
 const wide = useMediaQuery('(min-width: 860px)')
-const sequencePanel = ref<InstanceType<typeof TheaterSequencePanel> | null>(null)
+const sequencePanel = ref<InstanceType<typeof WorldSequences> | null>(null)
+const templatePanel = ref<InstanceType<typeof PresentationTemplates> | null>(null)
+const portal = ref<HTMLElement>()
+const { catalog, loading: catalogLoading, permissions, error: catalogError, reload: reloadCatalog } = usePresentationCatalog(props.worldId)
 const mediaInput = ref<HTMLInputElement | null>(null)
 const pendingMediaEffectId = ref('')
-type Tab = 'live' | 'effects' | 'sequences'
-const tab = ref<Tab>(props.live ? 'live' : 'effects')
+type Tab = 'live' | ResourceKind
+const tab = ref<Tab>(props.live ? 'live' : 'template')
+const target = ref('')
+const defaults = computed(() => layerRecord(key => {
+  const state = key === 'background' ? backgroundWorld.worldGlassState.value : key === 'foreground' ? foregroundWorld.worldGlassState.value :
+    key === 'particles' ? particleWorld.value : null
+  const preset = state?.enabled && state.worldId === props.worldId ? state.preset : null
+  return { id: preset?.id || '', name: preset?.name || (key === 'board' ? '未展示' : '个人设置'),
+    source: preset ? (state?.source === 'channel' ? '频道规则' : '世界默认') : '默认' }
+}))
+const capture = () => layerRecord<Selection>(key => {
+  const layer = props.live?.scene?.layers[key]
+  if (layer?.mode === 'off') return { mode: 'off' }
+  const presetId = layer?.presetId || defaults.value[key].id
+  return presetId ? { mode: 'set', presetId } : { mode: 'default' }
+})
+const preview = useCompositionPreview(editor, capture, () => props.live?.scene)
+function references(kind: Layer, id: string) {
+  return [
+    ...(draft.value.templates || []).filter(t => t.layers[kind].presetId === id).map(t => t.name),
+    ...draft.value.sequences.filter(s => s.steps.some(step => {
+      const c = choiceOf(step)
+      return c?.kind === kind && c.mode === 'set' && c.targetId === id
+    })).map(s => s.name),
+  ]
+}
+watch(tab, (next, previous) => {
+  if (!isLayer(next)) target.value = ''
+  if (isLayer(previous)) void reloadCatalog()
+})
 
 const themeStyle = computed(() => ({
   '--wp-accent': themeVars.value.primaryColor,
@@ -48,14 +90,9 @@ const status = computed(() => {
 
 // Live playback resolves targets in the saved revision, never in this draft.
 const savedEffect = (id: string) => props.live?.config?.effects.find((effect) => effect.id === id && effect.visible)
-const savedSequencePlayable = (id: string) => {
-  const config = props.live?.config
-  const sequence = config?.sequences.find((item) => item.id === id)
-  return Boolean(config && sequence && canPlayWorldSequence(sequence, config))
-}
 const livePlayTitle = (available: boolean) => (!available
-  ? '保存并启用后才能现场播放'
-  : dirty.value ? '现场播放已保存的版本' : '向当前频道现场播放')
+  ? '请先保存并启用此特效'
+  : dirty.value ? '在当前频道播放已保存的版本' : '在当前频道播放此特效')
 
 const save = async () => {
   if (await editor.save()) emit('saved', editor.revision.value)
@@ -73,14 +110,13 @@ const reload = () => {
   confirmDiscard('重新加载演出配置', '本地未保存的修改将被丢弃，并载入服务器上的最新版本。', '放弃修改并重新加载', () => { void editor.load() })
 }
 
-const jumpToEdit = (kind: WorldPresentationTarget, id: string) => {
-  if (kind === 'effect') {
-    selectedId.value = id
-    tab.value = 'effects'
-  } else {
-    tab.value = 'sequences'
-    sequencePanel.value?.openSequence(id)
-  }
+const jumpToEdit = (kind: ResourceKind, id: string) => {
+  compact.value = false
+  tab.value = kind
+  target.value = id
+  if (kind === 'effect' && id) selectedId.value = id
+  if (kind === 'template') templatePanel.value?.open(id)
+  if (kind === 'sequence') sequencePanel.value?.openSequence(id)
 }
 
 const requestMediaUpload = (effectId: string) => {
@@ -132,29 +168,33 @@ defineExpose({
 </script>
 
 <template>
-  <div class="wp-console" :style="themeStyle" @keydown="handleKeydown">
+  <div class="wp-console" :class="{ compact }" :style="themeStyle" @keydown="handleKeydown">
+    <div ref="portal" class="wp-portal" />
     <input ref="mediaInput" class="wp-console__media-input" type="file" accept="image/png,image/apng,image/jpeg,image/webp,image/gif,video/webm,.apng,.webm" @change="handleMediaInput">
     <header class="wp-console__header">
       <div class="wp-console__title">
         <span class="wp-console__badge"><n-icon><Stars /></n-icon></span>
         <div>
-          <strong>演出与特效</strong>
-          <small>世界级配置 · 对本世界所有频道生效</small>
+          <strong>演出管理器</strong>
+          <small>{{ live ? `当前频道：${live.channelName}` : '世界资源' }}</small>
         </div>
       </div>
 
-      <n-tabs v-model:value="tab" type="segment" size="small" class="wp-console__tabs" :animated="false">
+      <n-tabs v-show="!compact" v-model:value="tab" type="line" size="small" class="wp-console__tabs" :animated="false">
         <n-tab v-if="live" name="live">现场</n-tab>
-        <n-tab name="effects">特效{{ ready ? ` ${draft.effects.length}` : '' }}</n-tab>
-        <n-tab name="sequences">序列{{ ready ? ` ${draft.sequences.length}` : '' }}</n-tab>
+        <n-tab name="template">演出模板</n-tab>
+        <n-tab v-for="key in layers" :key="key" :name="key">{{ labels[key] }}</n-tab>
+        <n-tab name="effect">特效</n-tab>
+        <n-tab name="sequence">序列</n-tab>
       </n-tabs>
 
       <div class="wp-console__actions">
-        <span class="wp-console__status" :class="`is-${status.tone}`" role="status" :title="status.text">
+        <span v-if="!compact" class="wp-console__status" :class="`is-${status.tone}`" role="status" :title="status.text">
           <i aria-hidden="true" /><span>{{ status.text }}</span>
         </span>
-        <n-button v-if="dirty && !saving" size="small" quaternary @click="reload">放弃修改</n-button>
+        <n-button v-if="dirty && !saving && !compact" size="small" quaternary @click="reload">放弃修改</n-button>
         <n-button
+          v-if="!compact"
           size="small"
           type="primary"
           :loading="saving"
@@ -164,6 +204,9 @@ defineExpose({
         >
           <template #icon><n-icon><DeviceFloppy /></n-icon></template>
           保存
+        </n-button>
+        <n-button v-if="live && tab === 'live'" size="small" quaternary :title="compact ? '展开' : '紧凑模式'" @click="compact = !compact">
+          <n-icon :component="compact ? Maximize : Minimize" />
         </n-button>
         <slot name="header-extra" />
       </div>
@@ -180,24 +223,38 @@ defineExpose({
     </div>
 
     <main class="wp-console__body">
+      <div v-if="catalogError" class="wp-console__note" role="alert">{{ catalogError }} <n-button text @click="reloadCatalog">重试</n-button></div>
       <div v-if="!ready && loading" class="wp-console__center"><n-spin /></div>
       <n-empty v-else-if="!ready" class="wp-console__center" description="无法读取演出配置">
         <template #extra><n-button size="small" @click="editor.load()">重试</n-button></template>
       </n-empty>
       <template v-else>
         <WorldPresentationLiveBoard
-          v-if="live && tab === 'live'"
-          :config="live.config"
-          :failed="live.failed"
-          :play="live.play"
+          v-if="live" v-show="tab === 'live'"
+          :live="live" :world-id="worldId" :catalog="catalog" :defaults="defaults" :compact="compact"
           @edit="jumpToEdit"
-          @retry="live.retry()"
+          @capture="compact = false; tab = 'template'; templatePanel?.create('capture')"
+          @reload="reloadCatalog(); live.retry()"
         />
         <p v-if="live && tab === 'live' && dirty" class="wp-console__note">
-          <n-icon><Bolt /></n-icon>现场播放使用已保存的版本，未保存的修改不会出现在这里。
+          <n-icon><Bolt /></n-icon>当前频道仍使用已保存的版本。
         </p>
 
-        <section v-show="tab === 'effects'" class="wp-console__pane" aria-label="特效">
+        <PresentationTemplates v-show="tab === 'template'" ref="templatePanel" :world-id="worldId" :config="draft"
+          :catalog="catalog" :live="live" :capture="capture" :can-edit="canEdit" :dirty="dirty" :visible="tab === 'template'"
+          @change="editor.update({ templates: $event })" @preview="preview.start" />
+        <div v-if="tab === 'background' || tab === 'foreground' || tab === 'particles'" class="wp-library">
+          <n-spin v-if="!portal || catalogLoading && !permissions[tab]" size="small" />
+          <ParticleWorld v-else-if="tab === 'particles'" :portal="portal"
+            :state="particleWorld?.worldId === worldId ? particleWorld : { worldId, channelId: '', canManage:permissions.particles, revision:0, enabled:false, activePresetId:'', effectivePresetId:'', preset:null, matchedTrigger:null, source:'none' }"
+            :initial="target" :references="id => references('particles', id)" />
+          <WorldGlassPresetManager v-else :key="tab" :world-id="worldId" :channel-id="live?.channelId" :initial="target"
+            :catalog-can-manage="permissions[tab]"
+            :portal="tab === 'foreground' ? portal : undefined" :references="id => references(tab === 'foreground' ? 'foreground' : 'background', id)" />
+        </div>
+        <PresentationBoards v-if="tab === 'board'" :catalog="catalog" :world-id="worldId" :live="live" :dirty="dirty"
+          :initial="target" :references="id => references('board', id)" @reload="reloadCatalog" @close="emit('close')" />
+        <section v-show="tab === 'effect'" class="wp-console__pane" aria-label="特效">
           <TheaterEffectPanel
             :objects="draft.effects"
             :selected-id="selectedId"
@@ -234,50 +291,29 @@ defineExpose({
                 @click="live.play('effect', object.id)"
               >
                 <template #icon><n-icon><Bolt /></n-icon></template>
-                现场播放
+                在频道播放
               </n-button>
             </template>
           </TheaterEffectPanel>
         </section>
 
-        <section v-show="tab === 'sequences'" class="wp-console__pane wp-console__pane--sequences" aria-label="序列">
-          <p class="wp-console__scope-note">世界级序列支持消息关键词触发和「播放特效」步骤；小剧场专属的步骤与组件点击会原样保留，但不会在聊天页执行。</p>
-          <TheaterSequencePanel
-            ref="sequencePanel"
-            :scope-id="worldId"
-            :sequences="draft.sequences"
-            :world-effects="draft.effects"
-            :commit-sequences="sequences => editor.update({ sequences })"
-            :can-edit="canEdit"
-            can-test
-            @test="editor.testSequence"
-          >
-            <template v-if="live" #row-actions="{ sequence }">
-              <n-button
-                text
-                size="tiny"
-                type="primary"
-                :aria-label="`现场播放序列 ${sequence.name}`"
-                :title="livePlayTitle(savedSequencePlayable(sequence.id))"
-                :disabled="!savedSequencePlayable(sequence.id)"
-                @click="live.play('sequence', sequence.id)"
-              >
-                <n-icon><Bolt /></n-icon>
-              </n-button>
-            </template>
-          </TheaterSequencePanel>
+        <section v-show="tab === 'sequence'" class="wp-console__pane wp-console__pane--sequences" aria-label="序列">
+          <WorldSequences ref="sequencePanel" :config="draft" :catalog="catalog" :can-edit="canEdit" :live="live"
+            @change="editor.update({ sequences: $event })" @preview="preview.start" />
         </section>
       </template>
     </main>
 
     <WorldPresentationOverlay :world-id="worldId" :playbacks="editor.previewPlaybacks.value" elevated />
     <Teleport to="body">
+      <PresentationPreview v-if="preview.selections.value" class="wp-full-preview" :world-id="worldId"
+        :selections="preview.selections.value" :catalog="catalog" :transition-ms="preview.transitionMs.value" />
       <button
-        v-if="editor.previewPlaybacks.value.length"
+        v-if="preview.selections.value || editor.previewPlaybacks.value.length"
         type="button"
         class="wp-preview-stop"
         :style="themeStyle"
-        @click="editor.stopPreview()"
+        @click="preview.stop()"
       >
         <n-icon><PlayerStop /></n-icon>停止预览
         <small><n-icon><PlayerPlay /></n-icon>仅你可见</small>
@@ -289,13 +325,19 @@ defineExpose({
 <style scoped>
 .wp-console { height: 100%; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: inherit; color: var(--sc-text-primary); background: var(--sc-bg-surface); }
 .wp-console__media-input { display: none; }
-.wp-console__header { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--sc-border-strong); background: var(--sc-bg-header, var(--sc-bg-surface)); }
-.wp-console__title { min-width: 0; display: flex; align-items: center; gap: 10px; }
+.wp-console__header { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 18px; padding: 10px 16px; border-bottom: 1px solid var(--sc-border-strong); background: var(--sc-bg-header, var(--sc-bg-surface)); }
+.wp-console__title { min-width: 0; max-width: 210px; display: flex; align-items: center; gap: 10px; }
 .wp-console__title > div { min-width: 0; display: grid; gap: 1px; }
 .wp-console__title strong { font-size: 15px; }
 .wp-console__title small { overflow: hidden; color: var(--sc-text-secondary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .wp-console__badge { width: 32px; height: 32px; display: grid; flex: 0 0 auto; place-items: center; border-radius: 9px; color: var(--wp-accent); background: color-mix(in srgb, var(--wp-accent) 15%, transparent); font-size: 18px; }
-.wp-console__tabs { width: 300px; }
+.wp-console__tabs { min-width:0; }
+.wp-library { width:min(100%,800px); margin-inline:auto; padding:16px; box-sizing:border-box; overflow:auto; display:grid; gap:12px; }
+.wp-library :deep(.world-glass__grid) { grid-template-columns:repeat(auto-fill,minmax(min(200px,100%),1fr)); }
+.wp-library :deep(.world-glass__current) { max-width:240px; }
+.wp-full-preview.preview { position:fixed; inset:0; width:100vw; height:100dvh; z-index:3999; background:var(--sc-bg-page); }
+.compact .wp-console__header { grid-template-columns:1fr auto; padding:6px 10px; }
+.compact .wp-console__title small { display:none; }
 .wp-console__actions { min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .wp-console__status { display: inline-flex; align-items: center; gap: 6px; overflow: hidden; color: var(--sc-text-secondary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .wp-console__status i { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: currentColor; }
@@ -309,7 +351,6 @@ defineExpose({
 .wp-console__note { display: flex; align-items: center; gap: 6px; margin: 0; padding: 8px 20px; border-top: 1px solid var(--sc-border-mute); color: var(--sc-text-secondary); font-size: 12px; }
 .wp-console__pane { min-height: 0; display: flex; flex: 1; flex-direction: column; overflow: hidden; }
 .wp-console__pane--sequences { width: min(100%, 980px); margin-inline: auto; }
-.wp-console__scope-note { margin: 0; padding: 12px 16px 4px; color: var(--sc-text-secondary); font-size: 12px; line-height: 1.6; }
 
 /* The theater panels are tuned for a compact floating panel; give them console density. */
 .wp-console :deep(.theater-effect-row__select),
@@ -319,20 +360,12 @@ defineExpose({
 .wp-console :deep(.theater-effect-panel-content.is-split .theater-effect-editor) { grid-template-columns: 110px minmax(0, 640px); }
 .wp-console :deep(.theater-effect-panel-content.is-split .theater-effect-media-fx),
 .wp-console :deep(.theater-effect-panel-content.is-split .theater-effect-colors) { max-width: 750px; }
-.wp-console :deep(.theater-sequence-panel__toolbar) { padding: 10px 16px; }
-.wp-console :deep(.theater-sequence-panel__row) { min-height: 64px; padding: 8px 16px; gap: 12px; }
-.wp-console :deep(.theater-sequence-panel__select strong) { font-size: 14px; }
-.wp-console :deep(.theater-sequence-panel__select span),
-.wp-console :deep(.theater-sequence-panel__select small) { font-size: 12px; }
-.wp-console :deep(.theater-sequence-panel__actions) { gap: 6px; }
-.wp-console :deep(.theater-sequence-panel__actions .n-button) { width: 28px; height: 28px; font-size: 16px; }
-.wp-console :deep(.theater-sequence-panel__empty) { font-size: 13px; }
 
 .wp-preview-stop { position: fixed; z-index: 4001; top: 16px; right: 0; left: 0; width: fit-content; display: flex; margin-inline: auto; align-items: center; gap: 8px; padding: 9px 16px; border: 1px solid color-mix(in srgb, var(--wp-accent) 60%, transparent); border-radius: 999px; color: #fff; background: rgba(15, 23, 42, .86); box-shadow: 0 10px 30px rgba(0, 0, 0, .35); font: inherit; font-size: 13px; cursor: pointer; }
 .wp-preview-stop:hover, .wp-preview-stop:focus-visible { background: rgba(15, 23, 42, .96); outline: 2px solid var(--wp-accent); outline-offset: 2px; }
 .wp-preview-stop small { display: inline-flex; align-items: center; gap: 3px; opacity: .7; font-size: 11px; }
 
-@media (max-width: 859px) {
+@media (max-width: 1120px) {
   .wp-console__header { grid-template-columns: minmax(0, 1fr) auto; gap: 10px; padding: 10px 12px; }
   .wp-console__tabs { width: 100%; grid-column: 1 / -1; grid-row: 2; }
   .wp-console__title small { display: none; }

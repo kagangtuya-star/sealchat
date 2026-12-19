@@ -1,219 +1,205 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
-import { NButton, NEmpty, NIcon, NInput, NRadioButton, NRadioGroup, NSpin } from 'naive-ui'
-import { Code, Edit, ListDetails, Photo, PlayerPlay, Search, Stars } from '@vicons/tabler'
-import { theaterEffectConfigFromObject, type TheaterEffectKind } from '@/views/theater/effects/theater-effect-types'
-import type { TheaterSequence } from '@/views/theater/sequences/theater-sequence-types'
-import type { StageObject } from '@/views/theater/shared/stage-types'
-import type { WorldPresentationConfig } from './world-presentation-config'
-import { canPlayWorldSequence, type WorldPresentationTarget } from './world-presentation-runtime'
+import { computed, ref } from 'vue'
+import { NButton, NEmpty, NIcon, NInput, NSpin, useDialog } from 'naive-ui'
+import { Check, Edit, EyeOff, PlayerPause, PlayerPlay, PlayerSkipForward, PlayerStop, Refresh, Star, X } from '@vicons/tabler'
+import { useUserStore } from '@/stores/user'
+import { resolveAttachmentUrl } from '@/composables/useAttachmentResolver'
+import { theaterEffectConfigFromObject } from '@/views/theater/effects/theater-effect-types'
+import { isLayer, labels, layers, sequenceIssue, templateIssue, type Catalog, type Layer, type ResourceKind } from './composition'
+import type { WorldPresentationLiveControl } from './world-presentation-runtime'
 
-// Live control lists the SAVED config: server playback resolves targets by revision.
 const props = defineProps<{
-  config: WorldPresentationConfig | null
-  failed: boolean
-  play: (kind: WorldPresentationTarget, id: string) => Promise<boolean>
+  worldId: string
+  live: WorldPresentationLiveControl
+  catalog: Catalog
+  defaults: Record<Layer, { id: string; name: string; source: string }>
+  compact: boolean
 }>()
-
-const emit = defineEmits<{
-  edit: [kind: WorldPresentationTarget, id: string]
-  retry: []
-}>()
-
+const emit = defineEmits<{ edit: [kind: ResourceKind, id: string]; capture: []; reload: [] }>()
+const dialog = useDialog()
 const search = ref('')
-const filter = ref<'all' | WorldPresentationTarget>('all')
-const states = ref<Record<string, 'pending' | 'sent'>>({})
-const timers = new Map<string, ReturnType<typeof setTimeout>>()
-
-const kindIcons: Record<TheaterEffectKind, typeof Stars> = { builtin: Stars, media: Photo, web: Code }
-const kindLabels: Record<TheaterEffectKind, string> = { builtin: '内置', media: '媒体', web: '网页' }
-
-const keywordText = (keywords: string[]) => (keywords.length
-  ? `「${keywords.slice(0, 3).join(' / ')}${keywords.length > 3 ? ' …' : ''}」`
-  : '仅手动')
-
-const effectCards = computed(() => (props.config?.effects ?? []).filter((effect) => effect.visible).map((effect: StageObject) => {
-  const config = theaterEffectConfigFromObject(effect)
-  return {
-    id: effect.id,
-    name: effect.name || '未命名特效',
-    icon: kindIcons[config.kind],
-    meta: `${kindLabels[config.kind]} · ${(config.durationMs / 1000).toFixed(1)} 秒`,
-    trigger: keywordText(config.keywords),
-    search: [effect.name, ...config.keywords].join('\n').toLocaleLowerCase(),
-  }
-}))
-
-const sequenceCards = computed(() => {
-  const config = props.config
-  if (!config) return []
-  return config.sequences.filter((sequence) => canPlayWorldSequence(sequence, config)).map((sequence: TheaterSequence) => {
-    const keywords = sequence.triggers.flatMap((trigger) => (trigger.type === 'message' ? trigger.keywords : []))
-    return {
-      id: sequence.id,
-      name: sequence.name || '未命名序列',
-      meta: `${sequence.steps.length} 步${sequence.loopCount > 1 ? ` · 循环 ${sequence.loopCount} 轮` : ''}`,
-      trigger: keywordText(keywords),
-      search: [sequence.name, ...keywords].join('\n').toLocaleLowerCase(),
-    }
+const filter = ref<'all' | 'favorites' | ResourceKind>('all')
+const kinds: ResourceKind[] = ['template', ...layers, 'effect', 'sequence']
+const pending = ref(new Set<string>())
+const favoriteKey = `sealchat.presentation.favorites.v1:${useUserStore().info.id}:${props.worldId}`
+const favorites = ref(new Set<string>())
+const failedImages = ref(new Set<string>())
+try {
+  const stored: unknown = JSON.parse(localStorage.getItem(favoriteKey) || '[]')
+  if (Array.isArray(stored)) favorites.value = new Set(stored.filter(item => typeof item === 'string'))
+} catch { /* Browser storage is optional. */ }
+function star(key: string) {
+  if (favorites.value.has(key)) favorites.value.delete(key)
+  else favorites.value.add(key)
+  try { localStorage.setItem(favoriteKey, JSON.stringify([...favorites.value])) } catch { /* Keep the session selection. */ }
+}
+const scene = computed(() => props.live.scene)
+const progress = computed(() => scene.value?.progress)
+const template = computed(() => props.live.config?.templates?.find(t => t.id === scene.value?.templateId))
+const sequence = computed(() => props.live.config?.sequences.find(s => s.id === progress.value?.id))
+const sourceLabels: Record<string, string> = { template: '模板', manual: '手动', sequence: '序列', 'sequence-template': '序列模板' }
+function current(k: Layer) {
+  const l = scene.value?.layers[k]
+  return l ? { id: l.presetId || '', name: l.preset?.name || '已关闭', source: sourceLabels[l.source] } : props.defaults[k]
+}
+interface Row { id: string; name: string; meta?: string; issue?: string; image?: string; active: boolean }
+function rows(kind: ResourceKind): Row[] {
+  const c = props.live.config
+  if (!c) return []
+  if (kind === 'template') return (c.templates || []).map(t => ({
+    id: t.id, name: t.name, issue: templateIssue(t, c, props.catalog),
+    meta: [...layers.filter(k => t.layers[k].mode !== 'keep').map(k => labels[k]), ...(t.entryEffects.length ? [`${t.entryEffects.length} 个入场特效`] : [])].join(' · '),
+    active: t.id === template.value?.id && !scene.value?.adjusted,
+  }))
+  if (kind === 'sequence') return c.sequences.map(s => ({
+    id: s.id, name: s.name, issue: sequenceIssue(s, c, props.catalog), active: s.id === progress.value?.id,
+    meta: [`${s.steps.length} 步 × ${s.loopCount}`, ...s.triggers.flatMap(t => t.type === 'message' ? t.keywords : [])].join(' · '),
+  }))
+  if (kind === 'effect') return c.effects.map(e => {
+    const effect = theaterEffectConfigFromObject(e)
+    return { id: e.id, name: e.name || '未命名特效', active: props.live.activeEffects.includes(e.id),
+      issue: e.visible ? '' : '已停用', meta: [`${effect.durationMs / 1000} 秒`, ...effect.keywords].join(' · ') }
   })
-})
-
-const hiddenCount = computed(() => {
-  const config = props.config
-  if (!config) return 0
-  return config.effects.length - effectCards.value.length + config.sequences.length - sequenceCards.value.length
-})
-
-const matches = (card: { search: string }) => {
-  const keyword = search.value.trim().toLocaleLowerCase()
-  return !keyword || card.search.includes(keyword)
+  return props.catalog[kind].map(p => ({
+    id: p.id, name: p.name, active: current(kind).id === p.id,
+    image: 'attachmentId' in p ? p.settings.mimeType === 'video/webm' ? p.settings.fallbackAttachmentId : p.attachmentId : undefined,
+    meta: 'settings' in p && 'overlays' in p.settings ? `${p.settings.overlays.length} 个效果` : '',
+  }))
 }
-const visibleEffects = computed(() => (filter.value === 'sequence' ? [] : effectCards.value.filter(matches)))
-const visibleSequences = computed(() => (filter.value === 'effect' ? [] : sequenceCards.value.filter(matches)))
-const total = computed(() => effectCards.value.length + sequenceCards.value.length)
-
-const trigger = async (kind: WorldPresentationTarget, id: string) => {
-  const key = `${kind}:${id}`
-  if (states.value[key] === 'pending') return
-  clearTimeout(timers.get(key))
-  states.value = { ...states.value, [key]: 'pending' }
-  const ok = await props.play(kind, id)
-  const next = { ...states.value }
-  if (ok) {
-    next[key] = 'sent'
-    timers.set(key, setTimeout(() => {
-      timers.delete(key)
-      const rest = { ...states.value }
-      delete rest[key]
-      states.value = rest
-    }, 1600))
-  } else {
-    delete next[key]
-  }
-  states.value = next
-}
-
-onBeforeUnmount(() => {
-  timers.forEach((timer) => clearTimeout(timer))
-  timers.clear()
+const groups = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  return kinds.filter(k => filter.value === 'all' || filter.value === 'favorites' || filter.value === k).map(kind => ({
+    kind, items: rows(kind).filter(row => (filter.value !== 'favorites' || favorites.value.has(`${kind}:${row.id}`)) &&
+      (!q || `${row.name} ${row.meta || ''}`.toLowerCase().includes(q))),
+  })).filter(group => group.items.length || (!q && filter.value !== 'favorites' && !props.compact))
 })
+async function trigger(kind: ResourceKind, row: Row) {
+  const key = `${kind}:${row.id}`
+  if (pending.value.has(key) || row.issue) return
+  pending.value.add(key)
+  try {
+    if (kind === 'sequence' && row.active) await props.live.play('control', 'stop')
+    else await props.live.play(kind, row.id, isLayer(kind) && row.active ? 'off' : 'set')
+  } finally { pending.value.delete(key) }
+}
+function clear() {
+  dialog.warning({ title: '清空频道演出', content: '将停止序列和特效，关闭玻璃背景、玻璃前景和粒子特效，并收起演出画板。', positiveText: '清空', negativeText: '取消',
+    onPositiveClick: () => props.live.play('control', 'clear') })
+}
 </script>
 
 <template>
-  <div class="wp-live">
-    <div class="wp-live__toolbar">
-      <n-input v-model:value="search" size="small" clearable placeholder="搜索名称或关键词" class="wp-live__search">
-        <template #prefix><n-icon><Search /></n-icon></template>
-      </n-input>
-      <n-radio-group v-model:value="filter" size="small">
-        <n-radio-button value="all">全部 {{ total }}</n-radio-button>
-        <n-radio-button value="effect">特效 {{ effectCards.length }}</n-radio-button>
-        <n-radio-button value="sequence">序列 {{ sequenceCards.length }}</n-radio-button>
-      </n-radio-group>
-    </div>
-
-    <div class="wp-live__body">
-      <n-empty v-if="failed" description="无法读取已保存的演出配置">
-        <template #extra><n-button size="small" @click="emit('retry')">重试</n-button></template>
-      </n-empty>
-      <div v-else-if="!config" class="wp-live__center"><n-spin size="small" /></div>
-      <n-empty v-else-if="!total" description="还没有可现场播放的特效或序列">
-        <template #extra><span class="wp-live__hint">在「特效」或「序列」中新建并保存后，会出现在这里。</span></template>
-      </n-empty>
-      <n-empty v-else-if="!visibleEffects.length && !visibleSequences.length" description="没有匹配的条目" />
-      <template v-else>
-        <section v-if="visibleEffects.length" class="wp-live__section" aria-label="特效">
-          <h3>特效</h3>
-          <div class="wp-live__grid">
-            <article
-              v-for="card in visibleEffects"
-              :key="card.id"
-              class="wp-live-card"
-              :class="states[`effect:${card.id}`] && `is-${states[`effect:${card.id}`]}`"
-            >
-              <button type="button" class="wp-live-card__play" :title="`现场播放：${card.name}`" @click="trigger('effect', card.id)">
-                <span class="wp-live-card__icon"><n-icon :component="card.icon" /></span>
-                <span class="wp-live-card__text">
-                  <strong>{{ card.name }}</strong>
-                  <small>{{ card.meta }}</small>
-                  <small class="wp-live-card__trigger">{{ card.trigger }}</small>
-                </span>
-                <span class="wp-live-card__go">
-                  <n-icon><PlayerPlay /></n-icon>
-                  <em>{{ states[`effect:${card.id}`] === 'sent' ? '已播放' : states[`effect:${card.id}`] === 'pending' ? '发送中' : '播放' }}</em>
-                </span>
+  <div class="live" :class="{ compact }">
+    <div v-if="live.failed" role="alert">现场加载失败 <NButton text @click="live.retry()">重试</NButton></div>
+    <NSpin v-else-if="!live.config || !scene" style="margin: auto" />
+    <template v-else>
+      <div class="line current">
+        <strong :title="live.channelName">{{ live.channelName }}</strong>
+        <span v-if="template" class="name">{{ template.name }}{{ scene.adjusted ? ' · 已调整' : '' }}</span>
+        <NButton v-if="!compact" size="small" @click="emit('capture')">存为模板</NButton>
+        <NButton size="small" quaternary @click="live.play('control', 'reset')">恢复默认</NButton>
+        <NButton v-if="!compact" size="small" quaternary @click="clear">清空演出</NButton>
+        <NButton size="small" secondary type="error" @click="live.play('control', 'stop')">
+          <template #icon><NIcon :component="PlayerStop" /></template>停止播放
+        </NButton>
+      </div>
+      <div v-if="progress" class="line progress">
+        <span class="name">{{ sequence?.name || '序列' }} · {{ progress.paused ? '已暂停' : '执行中' }} {{ progress.step }}/{{ progress.total }}</span>
+        <progress :max="progress.total" :value="progress.step" />
+        <NButton quaternary size="small" :title="progress.paused ? '继续' : '暂停'" @click="live.play('control', progress.paused ? 'resume' : 'pause')">
+          <NIcon :component="progress.paused ? PlayerPlay : PlayerPause" />
+        </NButton>
+        <NButton quaternary size="small" title="跳过等待" @click="live.play('control', 'skip')"><NIcon :component="PlayerSkipForward" /></NButton>
+        <NButton size="small" text @click="live.play('control', 'restore')">停止并还原</NButton>
+      </div>
+      <div class="layers">
+        <div v-for="k in layers" :key="k" class="layer">
+          <button class="name" :title="`更换${labels[k]}`" @click="filter = k; search = ''">
+            <small>{{ labels[k] }} · {{ current(k).source }}</small>
+            <strong>{{ current(k).name }}</strong>
+          </button>
+          <button v-if="scene.layers[k]" :title="`恢复${labels[k]}默认`" @click="live.play(k, '-', 'default')"><NIcon :component="Refresh" /></button>
+          <button v-if="scene.layers[k]?.mode !== 'off'" :title="`关闭${labels[k]}`" @click="live.play(k, '-', 'off')"><NIcon :component="EyeOff" /></button>
+        </div>
+      </div>
+      <div class="line toolbar">
+        <NInput v-model:value="search" clearable size="small" placeholder="搜索名称或关键词" />
+        <button title="刷新资源" @click="emit('reload')"><NIcon :component="Refresh" /></button>
+        <nav>
+          <button v-for="k in (['all', 'favorites', ...kinds] as const)" :key="k" :aria-pressed="filter === k" @click="filter = k">
+            {{ k === 'all' ? '全部' : k === 'favorites' ? '收藏' : labels[k] }}
+          </button>
+        </nav>
+      </div>
+      <div class="resources">
+        <NEmpty v-if="!groups.length" :description="filter === 'favorites' ? '暂无收藏' : '没有匹配的资源'" />
+        <details v-for="{ kind, items } in groups" :key="kind" open>
+          <summary>{{ labels[kind] }} <small>{{ items.length }}</small></summary>
+          <button v-if="!items.length" class="empty" @click="emit('edit', kind, '')">管理{{ labels[kind] }}</button>
+          <div class="rows">
+            <div v-for="row in items" :key="row.id" class="row" :class="{ active: row.active }">
+              <button :title="favorites.has(`${kind}:${row.id}`) ? '取消收藏' : '收藏'" @click="star(`${kind}:${row.id}`)">
+                <NIcon :component="Star" :class="{ starred: favorites.has(`${kind}:${row.id}`) }" />
               </button>
-              <button type="button" class="wp-live-card__edit" :aria-label="`编辑特效 ${card.name}`" title="编辑" @click="emit('edit', 'effect', card.id)"><n-icon><Edit /></n-icon></button>
-            </article>
-          </div>
-        </section>
-
-        <section v-if="visibleSequences.length" class="wp-live__section" aria-label="序列">
-          <h3>序列</h3>
-          <div class="wp-live__grid">
-            <article
-              v-for="card in visibleSequences"
-              :key="card.id"
-              class="wp-live-card is-sequence"
-              :class="states[`sequence:${card.id}`] && `is-${states[`sequence:${card.id}`]}`"
-            >
-              <button type="button" class="wp-live-card__play" :title="`现场播放：${card.name}`" @click="trigger('sequence', card.id)">
-                <span class="wp-live-card__icon"><n-icon><ListDetails /></n-icon></span>
-                <span class="wp-live-card__text">
-                  <strong>{{ card.name }}</strong>
-                  <small>{{ card.meta }}</small>
-                  <small class="wp-live-card__trigger">{{ card.trigger }}</small>
-                </span>
-                <span class="wp-live-card__go">
-                  <n-icon><PlayerPlay /></n-icon>
-                  <em>{{ states[`sequence:${card.id}`] === 'sent' ? '已播放' : states[`sequence:${card.id}`] === 'pending' ? '发送中' : '播放' }}</em>
-                </span>
+              <button class="main" :title="row.issue || [row.name, row.meta].filter(Boolean).join(' · ')"
+                :disabled="!!row.issue || pending.has(`${kind}:${row.id}`)" @click="trigger(kind, row)">
+                <img v-if="row.image && !compact && !failedImages.has(row.image)" loading="lazy" :src="resolveAttachmentUrl(row.image)" alt="" @error="failedImages.add(row.image)">
+                <span class="name"><strong>{{ row.name }}</strong><small v-if="row.issue || row.meta">{{ row.issue || row.meta }}</small></span>
+                <NIcon v-if="row.active" :component="Check" />
+                <span v-if="!row.issue">{{ kind === 'template' ? row.active ? '重新应用' : '应用' : kind === 'effect' ? '播放' :
+                  kind === 'sequence' ? row.active ? '停止' : '执行' : row.active ? '关闭' : kind === 'board' ? '展示' : '切换' }}</span>
               </button>
-              <button type="button" class="wp-live-card__edit" :aria-label="`编辑序列 ${card.name}`" title="编辑" @click="emit('edit', 'sequence', card.id)"><n-icon><Edit /></n-icon></button>
-            </article>
+              <button v-if="kind === 'effect' && row.active" title="停止特效" @click="live.play('effect', row.id, 'stop')"><NIcon :component="X" /></button>
+              <button v-if="!compact" :title="`编辑${labels[kind]} ${row.name}`" @click="emit('edit', kind, row.id)"><NIcon :component="Edit" /></button>
+            </div>
           </div>
-        </section>
-      </template>
-      <p v-if="config && hiddenCount" class="wp-live__footnote">另有 {{ hiddenCount }} 个已停用或没有可播放步骤的条目未列出。</p>
-    </div>
+        </details>
+      </div>
+    </template>
   </div>
 </template>
 
 <style scoped>
-.wp-live { min-height: 0; display: flex; flex: 1; flex-direction: column; }
-.wp-live__toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 20px 10px; }
-.wp-live__search { min-width: 180px; flex: 1 1 240px; max-width: 420px; }
-.wp-live__body { min-height: 0; flex: 1; overflow: auto; padding: 4px 20px 20px; }
-.wp-live__center { display: grid; place-items: center; padding: 48px; }
-.wp-live__hint { color: var(--sc-text-secondary); font-size: 12px; }
-.wp-live__section + .wp-live__section { margin-top: 18px; }
-.wp-live__section h3 { margin: 4px 0 10px; color: var(--sc-text-secondary); font-size: 12px; font-weight: 600; letter-spacing: .06em; }
-.wp-live__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
-.wp-live__footnote { margin: 18px 0 0; color: var(--sc-text-secondary); font-size: 12px; }
-
-.wp-live-card { --card-accent: var(--wp-accent); position: relative; min-width: 0; border: 1px solid var(--sc-border-strong); border-radius: 10px; background: var(--sc-bg-elevated); transition: border-color .15s, box-shadow .15s, background-color .15s; }
-.wp-live-card.is-sequence { --card-accent: var(--wp-accent-alt); }
-.wp-live-card:hover { border-color: color-mix(in srgb, var(--card-accent) 55%, transparent); box-shadow: 0 4px 16px color-mix(in srgb, var(--card-accent) 14%, transparent); }
-.wp-live-card:focus-within { border-color: var(--card-accent); }
-.wp-live-card.is-sent { border-color: var(--card-accent); background: color-mix(in srgb, var(--card-accent) 10%, var(--sc-bg-elevated)); }
-.wp-live-card__play { width: 100%; min-height: 76px; display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 12px 40px 12px 12px; border: 0; border-radius: inherit; color: inherit; background: transparent; text-align: left; font: inherit; cursor: pointer; }
-.wp-live-card__play:focus-visible { outline: 2px solid var(--card-accent); outline-offset: 2px; }
-.wp-live-card__icon { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 9px; color: var(--card-accent); background: color-mix(in srgb, var(--card-accent) 14%, transparent); font-size: 20px; }
-.wp-live-card__text { min-width: 0; display: grid; gap: 3px; }
-.wp-live-card__text strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; font-size: 14px; line-height: 1.35; }
-.wp-live-card__text small { overflow: hidden; color: var(--sc-text-secondary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.wp-live-card__trigger { opacity: .85; }
-.wp-live-card__go { display: grid; justify-items: center; gap: 2px; color: var(--card-accent); font-size: 22px; }
-.wp-live-card__go em { font-size: 11px; font-style: normal; }
-.wp-live-card.is-pending .wp-live-card__go { opacity: .6; }
-.wp-live-card__edit { position: absolute; top: 6px; right: 6px; width: 28px; height: 28px; display: grid; place-items: center; border: 0; border-radius: 6px; color: var(--sc-text-secondary); background: transparent; cursor: pointer; opacity: .7; }
-.wp-live-card__edit:hover, .wp-live-card__edit:focus-visible { color: var(--sc-text-primary); background: var(--sc-bg-hover); opacity: 1; }
-
-@media (max-width: 640px) {
-  .wp-live__toolbar { padding: 12px 12px 8px; }
-  .wp-live__search { max-width: none; flex-basis: 100%; }
-  .wp-live__body { padding: 4px 12px 16px; }
-  .wp-live__grid { grid-template-columns: minmax(0, 1fr); }
+.live { display:flex; flex-direction:column; flex:1; min-height:0; padding:12px 18px; gap:10px; font-size:13px; overflow:auto; }
+.line,.row,.main,.layer,nav,button { display:flex; align-items:center; gap:6px; min-width:0; }
+.line { flex-wrap:wrap; }
+.current>strong { max-width:40%; margin-right:auto; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.name { flex:1; min-width:0; text-align:left; }
+.name,.name>* { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.progress { color:var(--wp-accent); }
+progress { height:6px; accent-color:var(--wp-accent); max-width:28%; }
+.layers { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); background:var(--sc-bg-page); border-block:1px solid var(--sc-border-mute); }
+.layer { padding:5px 8px; gap:0; }
+.layer+.layer { border-left:1px solid var(--sc-border-mute); }
+button:not(.n-button) { background:none; padding:5px; border:0; border-radius:4px; cursor:pointer; color:var(--sc-text-secondary); font:inherit; }
+button:not(.n-button):hover:not(:disabled),.row:hover { background:var(--sc-bg-hover); }
+button:disabled { cursor:default; opacity:.6; }
+button .n-icon { font-size:16px; }
+.starred :deep(svg) { fill:var(--wp-accent); color:var(--wp-accent); }
+.name strong { color:var(--sc-text-primary); font-weight:500; }
+small { font-size:12px; color:var(--sc-text-secondary); }
+.toolbar .n-input { flex:1 1 180px; max-width:300px; }
+nav { overflow:auto; flex:1 1 auto; gap:4px; }
+nav button:not(.n-button) { padding:5px 8px; flex:none; }
+nav button[aria-pressed=true]:not(.n-button),.row.active { background:color-mix(in srgb,var(--wp-accent) 10%,transparent); color:var(--wp-accent); }
+.resources { flex:1; min-height:105px; overflow:auto; scrollbar-gutter:stable; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr)); gap:0 24px; align-content:start; }
+.resources:has(>details:only-child) .rows { grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr)); }
+summary { cursor:pointer; font-weight:600; padding:8px 0; }
+details { border-top:1px solid var(--sc-border-mute); padding-bottom:6px; }
+.rows { display:grid; grid-template-columns:minmax(0,1fr); gap:4px 12px; }
+.row { min-height:46px; padding-inline:3px; gap:1px; border-radius:5px; }
+.row .main { flex:1; align-self:stretch; color:var(--wp-accent); font-size:12px; }
+.main strong { font-size:13px; }
+img { width:48px; height:32px; object-fit:cover; border-radius:4px; }
+.compact { padding:8px; }
+.compact .layers { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.compact .row { min-height:36px; }
+@media (max-width:760px) {
+  .live { padding:8px; gap:7px; }
+  .layers { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .layer { padding:2px; }
+  .toolbar .n-input { max-width:none; }
+  nav { flex-basis:100%; }
+  .current .name { flex-basis:45%; }
 }
 </style>

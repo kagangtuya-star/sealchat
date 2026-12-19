@@ -24,6 +24,22 @@ func worldPresentationGet(c *fiber.Ctx) error {
 	return c.JSON(settings)
 }
 
+func worldPresentationSceneGet(c *fiber.Ctx) error {
+	user := getCurUser(c)
+	if user == nil {
+		return c.SendStatus(fiber.StatusForbidden)
+	}
+	scene, err := service.ReadPresentationScene(c.Params("worldId"), c.Params("channelId"), user.ID)
+	if errors.Is(err, service.ErrWorldPermission) {
+		return c.SendStatus(fiber.StatusForbidden)
+	}
+	if err != nil {
+		return wrapError(c, err, "读取频道演出失败")
+	}
+	c.Set("Cache-Control", "no-store")
+	return c.JSON(scene)
+}
+
 func worldPresentationPut(c *fiber.Ctx) error {
 	worldID := c.Params("worldId")
 	user := getCurUser(c)

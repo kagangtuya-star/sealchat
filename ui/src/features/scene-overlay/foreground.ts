@@ -7,6 +7,7 @@ import { foregroundWorld } from '@/composables/useWorldGlassBackground';
 import { useScreenOverlayStore } from '@/features/screen-overlay/store';
 import type { GlassBackgroundChannelNode } from '@/views/chat/components/glassBackgroundTypes';
 import { useParticles, visibleParticles } from './particles';
+import { liveScene } from '@/features/presentation/scene';
 
 export const scenePanelOpen = ref(false);
 export const sceneChannels = shallowRef<GlassBackgroundChannelNode[]>();
@@ -17,6 +18,9 @@ export const normalizeForeground = (input: unknown) => normalizeGlassBackgroundS
 export const personal = shallowRef(normalizeForeground({}));
 export const saved = shallowRef<{ name: string; settings: GlassBackgroundSettings }[]>([]);
 export const effective = computed(() => {
+  const live = liveScene.value?.layers.foreground;
+  if (live?.mode === 'off') return normalizeForeground({});
+  if (live?.preset) return normalizeForeground({ ...live.preset.settings, enabled: true, attachmentId: live.preset.attachmentId });
   const world = foregroundWorld.worldGlassState.value;
   return world?.enabled && world.preset
     ? normalizeForeground({ ...world.preset.settings, enabled: true, attachmentId: world.preset.attachmentId })

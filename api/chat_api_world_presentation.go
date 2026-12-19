@@ -150,21 +150,18 @@ func apiWorldPresentationPlay(ctx *ChatContext, input *struct {
 	worldPresentationChannel
 	Revision   string `json:"revision"`
 	Kind       string `json:"kind"`
+	Mode       string `json:"mode"`
 	TargetID   string `json:"targetId"`
 	MessageID  string `json:"messageId"`
 	Controller string `json:"controller"`
 	RequestID  string `json:"requestId"`
 }) (any, error) {
-	if input == nil || len(input.TargetID) == 0 || len(input.TargetID) > 512 || len(input.MessageID) > 128 ||
+	if input == nil || len(input.TargetID) == 0 || len(input.TargetID) > 512 || len(input.MessageID) > 128 || len(input.Kind) > 32 || len(input.Mode) > 16 ||
 		len(input.Controller) > 128 || len(input.RequestID) > 128 || (input.MessageID == "" && input.RequestID == "") {
 		return nil, errors.New("INVALID_PARAMS")
 	}
 	if !canControlWorldPresentation(ctx, input.worldPresentationChannel) {
 		return nil, errors.New("PERMISSION_DENIED")
-	}
-	settings, err := service.ReadWorldPresentation(input.WorldID)
-	if err != nil || settings.Revision != input.Revision || !settings.CanPlay(input.Kind, input.TargetID) {
-		return nil, errors.New("PRESENTATION_UNAVAILABLE")
 	}
 	source := "manual:" + ctx.User.ID + ":" + input.RequestID
 	if input.MessageID != "" {
@@ -174,13 +171,18 @@ func apiWorldPresentationPlay(ctx *ChatContext, input *struct {
 	if input.MessageID != "" && !worldPresentationControllers.accept(input.ChannelID, ctx.Conn, input.MessageID, input.Controller, key) {
 		return nil, nil
 	}
-	ctx.BroadcastEventInChannel(input.ChannelID, &protocol.Event{
-		Type:    protocol.EventWorldPresentationPlay,
-		Channel: &protocol.Channel{ID: input.ChannelID, WorldID: input.WorldID},
-		WorldPresentationPlayback: &protocol.WorldPresentationPlayback{
-			WorldID: input.WorldID, ChannelID: input.ChannelID, Revision: settings.Revision,
-			Kind: input.Kind, TargetID: input.TargetID, ExecutionID: key,
-		},
-	})
+	if err := service.PlayPresentation(input.WorldID, input.ChannelID, ctx.User.ID, key, input.Revision,
+		input.Kind, input.TargetID, input.Mode, input.MessageID != "", broadcastPresentation); err != nil {
+		return nil, errors.New("PRESENTATION_UNAVAILABLE")
+	}
 	return nil, nil
+}
+
+func broadcastPresentation(play protocol.WorldPresentationPlayback) {
+	ctx := &ChatContext{ChannelUsersMap: channelUsersMapGlobal, UserId2ConnInfo: userId2ConnInfoGlobal}
+	ctx.BroadcastEventInChannel(play.ChannelID, &protocol.Event{
+		Type:                      protocol.EventWorldPresentationPlay,
+		Channel:                   &protocol.Channel{ID: play.ChannelID, WorldID: play.WorldID},
+		WorldPresentationPlayback: &play,
+	})
 }

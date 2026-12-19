@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { api } from '@/stores/_config';
 import { chatEvent } from '@/stores/chat';
+import { liveScene } from '@/features/presentation/scene';
 import type { WorldGlassEffectiveState, WorldGlassState, WorldGlassTrigger } from '@/composables/useWorldGlassBackground';
 import { normalizeStageSceneOverlays, type StageSceneOverlayBinding } from '@/views/theater/shared/stage-types';
 
@@ -47,7 +48,9 @@ export function normalizeParticles(input: unknown): Particle[] {
 export const appliedPreset = computed(() => particleWorld.value?.enabled ? particleWorld.value.preset : null);
 export const visibleParticles = computed(() => {
   if (hiddenParticles.value) return [];
-  const overlays = particlePreview.value ?? appliedPreset.value?.settings.overlays ??
+  const live = liveScene.value?.layers.particles;
+  const selected = live?.mode === 'off' ? [] : live?.preset ? normalizeParticles(live.preset.settings.overlays) : undefined;
+  const overlays = particlePreview.value ?? selected ?? appliedPreset.value?.settings.overlays ??
     (particlesEnabled.value ? personalParticles.value : []);
   return overlays.filter(item => item.enabled && item.opacity > 0);
 });

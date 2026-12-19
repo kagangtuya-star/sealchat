@@ -1,5 +1,6 @@
 import { api } from '@/stores/_config'
 import { normalizeWorldPresentationConfig, type WorldPresentationConfig } from './world-presentation-config'
+import type { Scene } from './composition'
 
 interface WorldPresentationResponse {
   config: unknown
@@ -7,6 +8,9 @@ interface WorldPresentationResponse {
 }
 
 const settingsPath = (worldId: string) => `api/v1/worlds/${encodeURIComponent(worldId)}/presentation`
+
+export const readScene = async (worldId: string, channelId: string, signal: AbortSignal) =>
+  (await api.get<Scene>(`${settingsPath(worldId)}/live/${encodeURIComponent(channelId)}`, { signal })).data
 
 const normalizeResponse = ({ config, revision }: WorldPresentationResponse) => ({
   config: normalizeWorldPresentationConfig(config),

@@ -5,7 +5,7 @@ import type { TheaterSequence, TheaterSequenceTrigger } from './theater-sequence
 
 interface TheaterSequenceRuntimeOptions {
   messageSource?: PresentationMessageSource
-  getSequences: () => readonly TheaterSequence[]
+  getSequences: () => readonly Pick<TheaterSequence, 'id' | 'enabled' | 'triggers'>[]
   onTrigger: (sequenceId: string, triggerId: string, messageId?: string) => void
   now?: () => number
 }

@@ -8,7 +8,8 @@ import { invalidateParticles, normalizeParticles, particleBase, particlePreview,
   type Particle, type ParticleManagement, type ParticlePreset, type ParticleState } from './particles';
 import ParticleEditor from './ParticleEditor.vue';
 
-const props = defineProps<{ portal: HTMLElement; state: ParticleState; channelTree?: GlassBackgroundChannelNode[] }>();
+const props = defineProps<{ portal: HTMLElement; state: ParticleState; channelTree?: GlassBackgroundChannelNode[]; initial?: string; references?: (id: string) => string[] }>();
+let initial = props.initial;
 const chat = useChatStore();
 const dialog = useDialog();
 const message = useMessage();
@@ -52,6 +53,8 @@ async function load() {
     const { data } = await api.get<ParticleManagement>(`${base}/presets`);
     if (token !== generation) return;
     management.value = data;
+    const selected = initial && data.presets.find(p => p.id === initial);
+    if (selected) { initial = ''; edit(selected); }
     error.value = '';
   } catch { if (token === generation) error.value = '预设列表加载失败'; }
 }
@@ -104,6 +107,7 @@ async function mutate(method: 'post' | 'patch' | 'delete' | 'put', path: string,
       draftRevision = data.revision;
       message.success(`已保存「${data.preset.name}」`);
     } else cancel();
+    if (props.references) await load();
   } catch (err) {
     if (!alive) return;
     const response = (err as { response?: { status: number; data?: { message?: string } } }).response;
@@ -117,6 +121,8 @@ function save(keepEditing = false) {
     { name: name.value.trim(), settings: { version: 1, overlays: particlePreview.value } }, draftRevision, keepEditing);
 }
 function remove(p: ParticlePreset) {
+  const refs = props.references?.(p.id);
+  if (refs?.length) { message.warning(`仍被引用：${refs.join('、')}`); return; }
   const revision = management.value?.state.revision;
   dialog.warning({ title: '删除世界预设', content: `删除「${p.name}」及其频道规则？`, positiveText: '删除', negativeText: '取消',
     onPositiveClick: () => mutate('delete', `/presets/${encodeURIComponent(p.id)}`, undefined, revision) });

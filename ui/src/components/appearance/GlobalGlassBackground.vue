@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { liveScene } from '@/features/presentation/scene';
 import { useGlassBackground, useGlassBackgroundRuntime } from '@/composables/useGlassBackground';
 import { useWorldGlassBackgroundRuntime } from '@/composables/useWorldGlassBackground';
 import { useSceneOverlayRuntime } from '@/features/scene-overlay/foreground';
@@ -25,7 +26,8 @@ const overlayStyle = computed(() => buildBackgroundOverlayStyle(presentation.val
 </script>
 
 <template>
-  <div v-if="settings.enabled && settings.attachmentId" class="sc-global-glass-background" aria-hidden="true">
+  <div v-if="settings.enabled && settings.attachmentId" :key="settings.attachmentId" class="sc-global-glass-background" aria-hidden="true"
+    :style="{ animationDuration: `${liveScene?.transitionMs || 0}ms` }">
     <div class="sc-global-glass-background__image" :style="imageStyle" />
     <div v-if="settings.backgroundBlur > 0" class="sc-global-glass-background__blur" :style="blurStyle" />
     <div v-if="overlayStyle" class="sc-global-glass-background__overlay" :style="overlayStyle" />
@@ -36,4 +38,8 @@ const overlayStyle = computed(() => buildBackgroundOverlayStyle(presentation.val
 .sc-global-glass-background { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
 .sc-global-glass-background__image, .sc-global-glass-background__blur, .sc-global-glass-background__overlay { position: absolute; inset: 0; }
 .sc-global-glass-background__blur { pointer-events: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .sc-global-glass-background { animation-name: sc-enter; }
+}
+@keyframes sc-enter { from { opacity: 0; } }
 </style>

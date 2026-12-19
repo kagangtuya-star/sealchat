@@ -2,6 +2,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, readonly, watch } from 
 import { clampBackgroundNumber, normalizeBackgroundPresentationSettings } from '@/utils/backgroundPresentation';
 import { normalizeAttachmentId } from '@/composables/useAttachmentResolver';
 import { worldGlassState } from '@/composables/useWorldGlassBackground';
+import { liveScene } from '@/features/presentation/scene';
 
 export interface GlassBackgroundSettings {
   version: 1;
@@ -65,6 +66,9 @@ function readSettings() {
 
 const settings = reactive(readSettings());
 const effectiveSettings = computed(() => {
+  const live = liveScene.value?.layers.background;
+  if (live?.mode === 'off') return defaults;
+  if (live?.preset) return normalizeGlassBackgroundSettings({ ...live.preset.settings, attachmentId: live.preset.attachmentId, enabled: true });
   const remote = worldGlassState.value;
   return remote?.enabled && remote.preset
     ? normalizeGlassBackgroundSettings({ ...remote.preset.settings, attachmentId: remote.preset.attachmentId, enabled: true })

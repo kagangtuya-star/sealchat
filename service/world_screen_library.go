@@ -252,6 +252,12 @@ func ScreenImage(world, user, id, board string) (*model.AttachmentModel, error) 
 		return nil, ErrWorldClueBoardDenied
 	}
 	if att.UserID != user {
+		if channel, ok := strings.CutPrefix(board, "presentation:"); ok {
+			if !presentationHasImage(world, channel, user, id) {
+				return nil, ErrWorldClueBoardDenied
+			}
+			return &att, nil
+		}
 		q := screenDraftQuery(db, world, actor)
 		if board == protocol.WorldScreenBoardKey {
 			q = db.Model(&model.WorldClueBoardModel{}).Where("world_id = ?", world)

@@ -142,6 +142,9 @@ func DBInit(cfg *utils.AppConfig) {
 	logPhase("迁移记录与前置修复")
 
 	db.AutoMigrate(&ChannelModel{})
+	if err := db.AutoMigrate(&ChannelPresentation{}); err != nil {
+		panic(fmt.Sprintf("初始化频道演出数据表失败: %v", err))
+	}
 	if err := db.AutoMigrate(&ChannelDiscussionModel{}, &ChannelDiscussionFollowModel{}); err != nil {
 		panic(fmt.Sprintf("初始化讨论区数据表失败: %v", err))
 	}
