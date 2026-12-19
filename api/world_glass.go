@@ -105,6 +105,7 @@ func (h glassHandlers) bind(group fiber.Router, base, presets string) {
 	group.Patch(presets+"/:presetId", h.save)
 	group.Delete(presets+"/:presetId", h.mutation("preset-delete"))
 	group.Put(presets+"/:presetId/channel-triggers", h.mutation("channel-triggers-replace"))
+	group.Put(base+"/off-channels", h.mutation("off-channels"))
 	group.Post(base+"/activate", h.mutation("activate"))
 	group.Post(base+"/disable", h.mutation("disable"))
 }
@@ -254,7 +255,7 @@ func (h glassHandlers) mutation(action string) fiber.Handler {
 			revision, err = service.WorldGlassTriggerUpsert(worldID, user.ID, c.Params("triggerId"), body)
 		case "trigger-delete":
 			revision, err = service.WorldGlassTriggerDelete(worldID, user.ID, c.Params("triggerId"))
-		case "channel-triggers-replace":
+		case "channel-triggers-replace", "off-channels":
 			var body struct {
 				ChannelIDs []string `json:"channelIds"`
 				Enabled    *bool    `json:"enabled"`
@@ -262,7 +263,11 @@ func (h glassHandlers) mutation(action string) fiber.Handler {
 			if err := c.BodyParser(&body); err != nil || body.ChannelIDs == nil || body.Enabled == nil {
 				return worldGlassError(c, service.ErrWorldGlassInvalid)
 			}
-			revision, err = layer.ReplaceChannels(worldID, user.ID, c.Params("presetId"), body.ChannelIDs, *body.Enabled)
+			if action == "off-channels" {
+				revision, err = layer.ReplaceOffChannels(worldID, user.ID, body.ChannelIDs, *body.Enabled)
+			} else {
+				revision, err = layer.ReplaceChannels(worldID, user.ID, c.Params("presetId"), body.ChannelIDs, *body.Enabled)
+			}
 		}
 		if err != nil {
 			return worldGlassError(c, err)

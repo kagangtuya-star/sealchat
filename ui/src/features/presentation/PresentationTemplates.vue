@@ -10,6 +10,7 @@ import PresentationPreview from './PresentationPreview.vue'
 
 const props = defineProps<{
   worldId: string; config: WorldPresentationConfig; catalog: Catalog; live?: WorldPresentationLiveControl
+  defaults: Record<Layer, { id: string }>
   capture: () => Record<Layer, Selection>; canEdit: boolean; dirty: boolean; visible: boolean
 }>()
 const emit = defineEmits<{ change: [templates: Composition[]]; preview: [template: Composition] }>()
@@ -122,15 +123,15 @@ defineExpose({ open, create })
           </div>
         </div>
         <div class="sample">
-          <PresentationPreview v-if="visible" :world-id="worldId" :catalog="catalog" :selections="sample" :transition-ms="current.transitionMs" />
+          <PresentationPreview v-if="visible" :world-id="worldId" :catalog="catalog" :defaults="defaults" :selections="sample" :transition-ms="current.transitionMs" />
           <small v-if="issue">{{ issue }}</small>
         </div>
       </div>
       <footer>
-        <NButton v-if="live" size="small" :disabled="!canEdit || !live.scene" title="用当前频道的画面替换模板中的四层设置，保留入场特效" @click="patch({ layers: capture() })">导入当前画面</NButton>
+        <NButton v-if="live" size="small" :disabled="!canEdit || !live.scene" title="用所选范围的画面替换模板中的四层设置，保留入场特效" @click="patch({ layers: capture() })">导入当前画面</NButton>
         <NButton size="small" :disabled="!!issue" @click="emit('preview', current)">本地预览</NButton>
         <NButton v-if="live" size="small" type="primary" :disabled="dirty || !!issue || !live.config?.templates?.some(t => t.id === current.id)"
-          :title="dirty ? '请先保存修改' : issue || `在「${live.channelName}」频道使用此模板`" @click="live.play('template', current.id)">应用模板</NButton>
+          :title="dirty ? '请先保存修改' : issue || `在${live.scope === 'world' ? '整个世界' : '当前频道'}使用此模板`" @click="live.play('template', current.id)">应用模板</NButton>
       </footer>
     </section>
     <div v-else class="blank"><NButton :disabled="!canEdit" @click="create('new')">新建演出模板</NButton></div>

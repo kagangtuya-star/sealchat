@@ -8,15 +8,16 @@ import { SCREEN_DRAWING_PALETTE } from '@/features/screen-drawing/palette'
 import { screenImages } from '@/features/screen-drawing/screenImages'
 import { screenSurface } from '@/features/screen-drawing/screenFrame'
 import type { ScreenBoardDocument } from '@/features/screen-drawing/types'
+import type { Viewer } from './world-presentation-api'
 
-const props = defineProps<{ worldId: string; board: string; document: ScreenBoardDocument }>()
+const props = defineProps<{ worldId: string; board: string; document: ScreenBoardDocument; viewer?: Viewer }>()
 const root = ref<HTMLElement>()
 const canvas = ref<HTMLElement>()
 const { width, height } = useElementSize(root)
 const fit = computed(() => screenSurface(props.document.frame, width.value, height.value))
 let adapter: QuickdrawAdapter | undefined
 const error = ref('')
-const images = screenImages(props.worldId, props.board, () => adapter?.editor.requestRender(), msg => { error.value = msg })
+const images = screenImages(props.worldId, props.board, () => adapter?.editor.requestRender(), msg => { error.value = msg }, props.viewer)
 onMounted(() => {
   if (!canvas.value) return
   adapter = new QuickdrawAdapter(canvas.value, {

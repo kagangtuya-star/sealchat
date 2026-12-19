@@ -1,4 +1,5 @@
 import { api } from '@/stores/_config'
+import { theaterEffectConfigFromObject } from '@/views/theater/effects/theater-effect-types'
 import { normalizeWorldPresentationConfig, type WorldPresentationConfig } from './world-presentation-config'
 import type { Scene } from './composition'
 
@@ -9,8 +10,41 @@ interface WorldPresentationResponse {
 
 const settingsPath = (worldId: string) => `api/v1/worlds/${encodeURIComponent(worldId)}/presentation`
 
-export const readScene = async (worldId: string, channelId: string, signal: AbortSignal) =>
-  (await api.get<Scene>(`${settingsPath(worldId)}/live/${encodeURIComponent(channelId)}`, { signal })).data
+export type PresentationScope = 'channel' | 'world'
+export const readScene = async (worldId: string, channelId: string, signal: AbortSignal, scope: PresentationScope = 'channel') =>
+  (await api.get<Scene>(`${settingsPath(worldId)}/live/${encodeURIComponent(channelId)}`, { signal, params: { scope } })).data
+
+export interface Viewer { channelId: string; slug: string }
+const viewerPath = (viewer: Viewer) => `api/v1/public/ob/channels/${encodeURIComponent(viewer.channelId)}/presentation`
+const viewerHeaders = (viewer: Viewer) => viewer.slug ? { 'X-Observer-Slug': viewer.slug } : {}
+export const readViewerScene = async (viewer: Viewer, signal: AbortSignal) =>
+  (await api.get<Scene>(viewerPath(viewer), { signal, headers: viewerHeaders(viewer) })).data
+
+export const readViewerAsset = async (viewer: Viewer, kind: 'board' | 'particles', id: string, signal: AbortSignal) =>
+  (await api.get<Blob>(`${viewerPath(viewer)}/assets/${kind}/${encodeURIComponent(id)}`, {
+    signal, headers: viewerHeaders(viewer), responseType: 'blob',
+  })).data
+
+export async function readViewerEffect(viewer: Viewer, execution: string, signal: AbortSignal, urls: Map<string, string>) {
+  const path = `${viewerPath(viewer)}/effects/${encodeURIComponent(execution)}`
+  const headers = viewerHeaders(viewer)
+  const { data } = await api.get<unknown>(path, { signal, headers })
+  const effect = normalizeWorldPresentationConfig({ effects: [data] }).effects[0]
+  if (!effect) return
+  for (const image of [effect.image, theaterEffectConfigFromObject(effect).media]) {
+    if (!image || !image.url.includes('/theater/resources/') || urls.has(image.url)) continue
+    try {
+      const media = await api.get<Blob>(`${path}/media/${encodeURIComponent(image.resourceId)}`, {
+        signal, headers, responseType: 'blob',
+      })
+      if (signal.aborted) return
+      if (!urls.has(image.url)) urls.set(image.url, URL.createObjectURL(media.data))
+    } catch {
+      if (signal.aborted) return
+    }
+  }
+  return effect
+}
 
 const normalizeResponse = ({ config, revision }: WorldPresentationResponse) => ({
   config: normalizeWorldPresentationConfig(config),

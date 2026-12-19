@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NAlert, NButton, NEmpty, NIcon, NSpin, NTab, NTabs, useDialog, useThemeVars } from 'naive-ui'
+import { NAlert, NButton, NEmpty, NIcon, NRadioButton, NRadioGroup, NSpin, NTab, NTabs, useDialog, useThemeVars } from 'naive-ui'
 import { useMediaQuery } from '@vueuse/core'
 import { Bolt, DeviceFloppy, Maximize, Minimize, PlayerPlay, PlayerStop, Stars } from '@vicons/tabler'
 import { urlBase } from '@/stores/_config'
@@ -44,20 +44,34 @@ const pendingMediaEffectId = ref('')
 type Tab = 'live' | ResourceKind
 const tab = ref<Tab>(props.live ? 'live' : 'template')
 const target = ref('')
+const scopeName = computed(() => props.live?.scope === 'world' ? `世界 · ${props.live.worldName}` : `频道 · ${props.live?.channelName}`)
+const overrides = computed(() => layers.filter(k => props.live?.overrides?.[k]))
+const following = ref(false)
+async function followWorld() {
+  if (!props.live || following.value) return
+  following.value = true
+  try { await props.live.followWorld() } finally { following.value = false }
+}
 const defaults = computed(() => layerRecord(key => {
+  const inherited = props.live?.inherited?.layers[key]
+  if (inherited) return { id: inherited.presetId || '', name: inherited.preset?.name || '已关闭', source: '世界现场', off: inherited.mode === 'off' }
   const state = key === 'background' ? backgroundWorld.worldGlassState.value : key === 'foreground' ? foregroundWorld.worldGlassState.value :
     key === 'particles' ? particleWorld.value : null
-  const preset = state?.enabled && state.worldId === props.worldId ? state.preset : null
+  const world = props.live?.scope !== 'channel'
+  if (!world && state?.source === 'off') return { id: '', name: '已关闭', source: '频道规则', off: true }
+  const preset = state?.enabled && state.worldId === props.worldId
+    ? world ? catalog.value[key].find(item => item.id === state.activePresetId) : state.preset : null
   return { id: preset?.id || '', name: preset?.name || (key === 'board' ? '未展示' : '个人设置'),
-    source: preset ? (state?.source === 'channel' ? '频道规则' : '世界默认') : '默认' }
+    source: preset ? (!world && state?.source === 'channel' ? '频道规则' : '世界默认') : '默认' }
 }))
 const capture = () => layerRecord<Selection>(key => {
   const layer = props.live?.scene?.layers[key]
-  if (layer?.mode === 'off') return { mode: 'off' }
+  if (layer?.mode === 'off' || (!layer && defaults.value[key].off)) return { mode: 'off' }
   const presetId = layer?.presetId || defaults.value[key].id
   return presetId ? { mode: 'set', presetId } : { mode: 'default' }
 })
 const preview = useCompositionPreview(editor, capture, () => props.live?.scene)
+watch(() => props.live?.scope, preview.stop)
 function references(kind: Layer, id: string) {
   return [
     ...(draft.value.templates || []).filter(t => t.layers[kind].presetId === id).map(t => t.name),
@@ -92,7 +106,7 @@ const status = computed(() => {
 const savedEffect = (id: string) => props.live?.config?.effects.find((effect) => effect.id === id && effect.visible)
 const livePlayTitle = (available: boolean) => (!available
   ? '请先保存并启用此特效'
-  : dirty.value ? '在当前频道播放已保存的版本' : '在当前频道播放此特效')
+  : `在${scopeName.value}播放${dirty.value ? '已保存的版本' : '此特效'}`)
 
 const save = async () => {
   if (await editor.save()) emit('saved', editor.revision.value)
@@ -176,7 +190,7 @@ defineExpose({
         <span class="wp-console__badge"><n-icon><Stars /></n-icon></span>
         <div>
           <strong>演出管理器</strong>
-          <small>{{ live ? `当前频道：${live.channelName}` : '世界资源' }}</small>
+          <small>{{ live ? live.worldName : '世界资源' }}</small>
         </div>
       </div>
 
@@ -211,6 +225,19 @@ defineExpose({
         <slot name="header-extra" />
       </div>
     </header>
+    <div v-if="live" class="wp-scope">
+      <NRadioGroup size="small" aria-label="现场作用范围" :value="live.scope" @update:value="live.selectScope($event === 'world' ? 'world' : 'channel')">
+        <NRadioButton value="world">整个世界</NRadioButton>
+        <NRadioButton value="channel">当前频道</NRadioButton>
+      </NRadioGroup>
+      <strong :title="scopeName">{{ scopeName }}</strong>
+      <div v-if="overrides.length" class="wp-overrides" role="status">
+        <span>「{{ live.channelName }}」未跟随世界：{{ overrides.map(k => labels[k]).join('、') }}</span>
+        <NButton size="tiny" secondary type="warning" :loading="following" @click="followWorld">
+          {{ overrides.length === 1 ? '跟随世界' : '全部跟随世界' }}
+        </NButton>
+      </div>
+    </div>
 
     <div v-if="ready && (stale || error)" class="wp-console__banners">
       <n-alert v-if="stale" type="warning" :show-icon="true" title="其他管理员已保存了更新的演出配置">
@@ -237,11 +264,11 @@ defineExpose({
           @reload="reloadCatalog(); live.retry()"
         />
         <p v-if="live && tab === 'live' && dirty" class="wp-console__note">
-          <n-icon><Bolt /></n-icon>当前频道仍使用已保存的版本。
+          <n-icon><Bolt /></n-icon>现场仍使用已保存的版本。
         </p>
 
         <PresentationTemplates v-show="tab === 'template'" ref="templatePanel" :world-id="worldId" :config="draft"
-          :catalog="catalog" :live="live" :capture="capture" :can-edit="canEdit" :dirty="dirty" :visible="tab === 'template'"
+          :catalog="catalog" :defaults="defaults" :live="live" :capture="capture" :can-edit="canEdit" :dirty="dirty" :visible="tab === 'template'"
           @change="editor.update({ templates: $event })" @preview="preview.start" />
         <div v-if="tab === 'background' || tab === 'foreground' || tab === 'particles'" class="wp-library">
           <n-spin v-if="!portal || catalogLoading && !permissions[tab]" size="small" />
@@ -291,7 +318,7 @@ defineExpose({
                 @click="live.play('effect', object.id)"
               >
                 <template #icon><n-icon><Bolt /></n-icon></template>
-                在频道播放
+                {{ live.scope === 'world' ? '在世界播放' : '在频道播放' }}
               </n-button>
             </template>
           </TheaterEffectPanel>
@@ -307,7 +334,7 @@ defineExpose({
     <WorldPresentationOverlay :world-id="worldId" :playbacks="editor.previewPlaybacks.value" elevated />
     <Teleport to="body">
       <PresentationPreview v-if="preview.selections.value" class="wp-full-preview" :world-id="worldId"
-        :selections="preview.selections.value" :catalog="catalog" :transition-ms="preview.transitionMs.value" />
+        :selections="preview.selections.value" :catalog="catalog" :defaults="defaults" :transition-ms="preview.transitionMs.value" />
       <button
         v-if="preview.selections.value || editor.previewPlaybacks.value.length"
         type="button"
@@ -325,6 +352,12 @@ defineExpose({
 <style scoped>
 .wp-console { height: 100%; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: inherit; color: var(--sc-text-primary); background: var(--sc-bg-surface); }
 .wp-console__media-input { display: none; }
+.wp-scope { display:flex; align-items:center; gap:10px; padding:8px 16px; flex-wrap:wrap; border-bottom:1px solid var(--sc-border-mute); }
+.wp-scope strong { flex:1 1 90px; min-width:0; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; font-size:13px; }
+.wp-overrides { display:flex; align-items:center; gap:8px; min-width:0; font-size:12px; color:v-bind('themeVars.warningColor'); }
+.wp-overrides span { min-width:0; overflow-wrap:anywhere; }
+.wp-overrides .n-button { flex:none; }
+.compact .wp-scope { padding:5px 10px; }
 .wp-console__header { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 18px; padding: 10px 16px; border-bottom: 1px solid var(--sc-border-strong); background: var(--sc-bg-header, var(--sc-bg-surface)); }
 .wp-console__title { min-width: 0; max-width: 210px; display: flex; align-items: center; gap: 10px; }
 .wp-console__title > div { min-width: 0; display: grid; gap: 1px; }
@@ -372,5 +405,9 @@ defineExpose({
 }
 @media (max-width: 480px) {
   .wp-console__status > span { display: none; }
+  .wp-console__badge { display:none; }
+  .wp-console__actions { flex-wrap:wrap; gap:4px; }
+  .wp-console__header { grid-template-columns:minmax(76px, 1fr) minmax(0, auto); }
+  .wp-scope { padding:6px 10px; }
 }
 </style>

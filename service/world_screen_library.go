@@ -252,8 +252,13 @@ func ScreenImage(world, user, id, board string) (*model.AttachmentModel, error) 
 		return nil, ErrWorldClueBoardDenied
 	}
 	if att.UserID != user {
-		if channel, ok := strings.CutPrefix(board, "presentation:"); ok {
-			if !presentationHasImage(world, channel, user, id) {
+		channel, local := strings.CutPrefix(board, "presentation:")
+		sharedChannel, shared := strings.CutPrefix(board, "presentation-world:")
+		if local || shared {
+			if shared {
+				channel = sharedChannel
+			}
+			if !presentationHasImage(world, channel, user, id, shared) {
 				return nil, ErrWorldClueBoardDenied
 			}
 			return &att, nil

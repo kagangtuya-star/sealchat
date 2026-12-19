@@ -215,6 +215,10 @@ func (l GlassLayer) Resolve(ctx WorldGlassTriggerContext) (*WorldGlassEffectiveS
 			if trigger.ID != "" {
 				presetID = trigger.PresetID
 				out.MatchedTrigger = &WorldGlassMatchedTrigger{ID: trigger.ID, TriggerType: trigger.TriggerType}
+				if presetID == "" {
+					out.Source = "off"
+					return nil
+				}
 			}
 		}
 		if presetID == "" {
@@ -506,7 +510,7 @@ func WorldGlassTriggerUpsert(worldID, userID, triggerID string, in WorldGlassTri
 			current.WorldID = worldID
 			current.CreatedBy = userID
 		}
-		enabled := true
+		enabled := current.Enabled
 		if in.Enabled != nil {
 			enabled = *in.Enabled
 		}
@@ -542,6 +546,19 @@ func WorldGlassChannelTriggersReplace(worldID, userID, presetID string, channelI
 	return GlassBackground.ReplaceChannels(worldID, userID, presetID, channelIDs, enabled)
 }
 func (l GlassLayer) ReplaceChannels(worldID, userID, presetID string, channelIDs []string, enabled bool) (uint64, error) {
+	if presetID == "" {
+		return 0, ErrWorldGlassInvalid
+	}
+	return l.replaceChannels(worldID, userID, presetID, channelIDs, enabled)
+}
+
+// Empty preset IDs are reserved for explicit channel opt-outs, independent of
+// the lifetime of any preset. An absent or disabled rule still inherits.
+func (l GlassLayer) ReplaceOffChannels(worldID, userID string, channelIDs []string, enabled bool) (uint64, error) {
+	return l.replaceChannels(worldID, userID, "", channelIDs, enabled)
+}
+
+func (l GlassLayer) replaceChannels(worldID, userID, presetID string, channelIDs []string, enabled bool) (uint64, error) {
 	if len(channelIDs) > 100 {
 		return 0, ErrWorldGlassInvalid
 	}
@@ -558,9 +575,11 @@ func (l GlassLayer) ReplaceChannels(worldID, userID, presetID string, channelIDs
 		}
 	}
 	return l.mutate(worldID, userID, func(tx *gorm.DB, state *model.WorldGlassStateModel) error {
-		var p model.WorldGlassPresetModel
-		if err := l.presets(tx).Where("world_id = ? AND id = ?", worldID, presetID).Take(&p).Error; err != nil {
-			return err
+		if presetID != "" {
+			var p model.WorldGlassPresetModel
+			if err := l.presets(tx).Where("world_id = ? AND id = ?", worldID, presetID).Take(&p).Error; err != nil {
+				return err
+			}
 		}
 		if len(unique) > 0 {
 			var count int64

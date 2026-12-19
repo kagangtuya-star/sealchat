@@ -27,11 +27,11 @@ export function normalizeBackgroundPresentationSettings(input: unknown): Channel
   };
 }
 
-export function buildBackgroundImageStyle(attachmentId: string | undefined, input: unknown): CSSProperties | null {
+export function buildBackgroundImageStyle(attachmentId: string | undefined, input: unknown, fetchMeta = true): CSSProperties | null {
   if (!attachmentId) return null;
   const settings = normalizeBackgroundPresentationSettings(input);
   return {
-    backgroundImage: `url(${JSON.stringify(resolveAttachmentUrl(attachmentId))})`,
+    backgroundImage: `url(${JSON.stringify(resolveAttachmentUrl(attachmentId, { fetchMeta }))})`,
     backgroundSize: settings.mode === 'center' || settings.mode === 'tile' ? 'auto' : settings.mode,
     backgroundRepeat: settings.mode === 'tile' ? 'repeat' : 'no-repeat',
     backgroundPosition: 'center',

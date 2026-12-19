@@ -65,7 +65,7 @@ function remove(item: ScreenDraft) {
         <NButton size="small" quaternary title="重命名" :disabled="current.id === store.draft?.id" @click="name = current.name; editing = true"><NIcon :component="Pencil" /></NButton>
         <NButton size="small" quaternary title="删除" :disabled="current.id === store.draft?.id" @click="remove(current)"><NIcon :component="Trash" /></NButton>
         <NButton size="small" :disabled="!canDraw" :title="dirty ? '请先保存演出配置' : '在聊天页打开画板编辑'" @click="draw(current)">编辑原稿</NButton>
-        <NButton v-if="live" size="small" type="primary" @click="live.play('board', current.id)">在频道展示</NButton>
+        <NButton v-if="live" size="small" type="primary" @click="live.play('board', current.id)">{{ live.scope === 'world' ? '在世界展示' : '在频道展示' }}</NButton>
       </header>
       <PresentationPreview :key="`${current.id}:${current.revision}`" :world-id="worldId" :catalog="catalog"
         :selections="{ board: { mode: 'set', presetId: current.id }, background: { mode:'off' }, foreground: { mode:'off' }, particles: { mode:'off' } }" />

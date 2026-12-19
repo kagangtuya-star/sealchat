@@ -6,6 +6,7 @@ const (
 )
 
 type WorldPresentationPlayback struct {
+	Scope         string                `json:"scope,omitempty"`
 	WorldID       string                `json:"worldId"`
 	ChannelID     string                `json:"channelId"`
 	Revision      string                `json:"revision"`

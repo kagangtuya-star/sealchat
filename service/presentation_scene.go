@@ -1,13 +1,21 @@
 package service
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"sealchat/model"
 	"sealchat/pm"
 	"sealchat/protocol"
 )
+
+// Channel IDs are generated without colons. Keep world snapshots in a
+// disjoint, bounded namespace, never accepting a storage key from the wire.
+func worldSceneKey(world string) string {
+	return fmt.Sprintf("world:%x", sha256.Sum256([]byte(world)))
+}
 
 type presentationLayer struct {
 	layerSelection
@@ -28,7 +36,7 @@ type PresentationScene struct {
 }
 
 func canReadPresentationChannel(world, channel, user string) bool {
-	if channel == "" || !IsWorldMember(world, user) {
+	if channel == "" || strings.HasPrefix(channel, "world:") || !IsWorldMember(world, user) {
 		return false
 	}
 	c, err := model.ChannelGet(channel)
@@ -51,6 +59,19 @@ func ReadPresentationScene(world, channel, user string) (PresentationScene, erro
 	if !canReadPresentationChannel(world, channel, user) {
 		return PresentationScene{}, ErrWorldPermission
 	}
+	return currentPresentationScene(world, channel)
+}
+
+func ReadWorldScene(world, channel, user string) (PresentationScene, error) {
+	if !canReadPresentationChannel(world, channel, user) {
+		return PresentationScene{}, ErrWorldPermission
+	}
+	scene, err := currentPresentationScene(world, worldSceneKey(world))
+	scene.ChannelID = ""
+	return scene, err
+}
+
+func currentPresentationScene(world, channel string) (PresentationScene, error) {
 	room := presentationRoomFor(channel)
 	room.Lock()
 	defer room.Unlock()
@@ -112,14 +133,21 @@ func resolvePresentationPreset(world, user, layer, id string) (json.RawMessage, 
 	return json.Marshal(preset)
 }
 
-// A board snapshot is readable only through the channel currently displaying it.
-func presentationHasImage(world, channel, user, id string) bool {
+// The shared renderer may use a readable channel whose own board is overridden.
+func presentationHasImage(world, channel, user, id string, shared bool) bool {
 	if !canReadPresentationChannel(world, channel, user) {
 		return false
 	}
+	if shared {
+		channel = worldSceneKey(world)
+	}
 	scene, err := readScene(world, channel)
+	return err == nil && scene.hasBoardImage(id)
+}
+
+func (s PresentationScene) hasBoardImage(id string) bool {
 	var draft ScreenDraft
-	if err != nil || json.Unmarshal(scene.Layers["board"].Preset, &draft) != nil || draft.Document == nil {
+	if json.Unmarshal(s.Layers["board"].Preset, &draft) != nil || draft.Document == nil {
 		return false
 	}
 	records, err := worldScreenBoardRecords(*draft.Document)

@@ -18,8 +18,8 @@ const base = particleBase(world);
 const management = shallowRef<ParticleManagement>();
 const draftId = ref('');
 const name = ref('');
-const rules = shallowRef<ParticlePreset>();
-const enabled = ref(true);
+const rules = shallowRef<Pick<ParticlePreset, 'id' | 'name'>>();
+const enabled = ref(false);
 const channels = ref<string[]>([]);
 const busy = ref(false);
 const uploading = ref(false);
@@ -83,11 +83,11 @@ function change(items: Particle[], presetName?: string) {
     save(true);
   }
 }
-async function editRules(preset: ParticlePreset) {
+async function editRules(preset: Pick<ParticlePreset, 'id' | 'name'>) {
   draftRevision = management.value!.state.revision;
   rules.value = preset;
   const existing = management.value!.triggers.filter(t => t.presetId === preset.id);
-  enabled.value = !existing.length || existing.some(t => t.enabled);
+  enabled.value = existing.some(t => t.enabled);
   channels.value = existing.map(t => t.triggerKey);
   if (!props.channelTree && !chat.channelTreeReady[world]) {
     try { await chat.channelList(world, false, { autoSwitch: false, preserveCurrentChannel: true, refreshUnread: false }); }
@@ -138,7 +138,7 @@ function remove(p: ParticlePreset) {
     </div>
     <div v-else-if="rules" class="actions">
       <NButton :loading="busy" :disabled="channels.length > 100"
-        @click="mutate('put', `/presets/${encodeURIComponent(rules.id)}/channel-triggers`, { channelIds: channels, enabled }, draftRevision)">保存</NButton>
+        @click="mutate('put', rules.id ? `/presets/${encodeURIComponent(rules.id)}/channel-triggers` : '/off-channels', { channelIds: channels, enabled }, draftRevision)">保存</NButton>
       <NButton :disabled="busy" @click="cancel">取消</NButton>
     </div>
     <span v-if="error" role="alert">{{ error }} <NButton text @click="load">重试</NButton></span>
@@ -151,13 +151,14 @@ function remove(p: ParticlePreset) {
     <template v-else-if="rules">
       <strong>{{ rules.name }} · 自动应用</strong>
       <label>启用规则 <NSwitch v-model:value="enabled" /></label>
-      <NSelect v-model:value="channels" multiple filterable :options="options" placeholder="选择频道" :to="portal"
+      <NSelect v-if="enabled" v-model:value="channels" multiple filterable :options="options" placeholder="选择频道" :to="portal"
         :menu-props="{ class: 'sc-particle-menu' }" />
-      <small>最多 100 个频道，所选频道已有的粒子规则会被替换。</small>
+      <small v-if="enabled">最多 100 个频道，所选频道已有的粒子规则会被替换。</small>
     </template>
     <template v-else-if="management">
       <div class="actions">
         <NButton size="small" :disabled="busy || management.presets.length >= 20" @click="createPreset">新建预设</NButton>
+        <NButton size="small" :disabled="busy" @click="editRules({ id: '', name: '关闭粒子' })">指定频道关闭</NButton>
         <NButton size="small" :disabled="busy || !management.state.enabled" @click="mutate('post', '/disable')">停用世界特效</NButton>
       </div>
       <section v-for="p in management.presets" :key="p.id">
@@ -165,7 +166,7 @@ function remove(p: ParticlePreset) {
         <small>{{ p.settings.overlays.length }} 个效果 · {{ management.triggers.filter(t => t.presetId === p.id).length }} 个频道</small>
         <div class="actions">
           <NButton size="small" secondary type="primary" :disabled="busy || (state.enabled && state.activePresetId === p.id)"
-            @click="mutate('post', '/activate', { presetId: p.id })">{{ state.enabled && state.activePresetId === p.id ? '当前默认' : '设为默认' }}</NButton>
+            @click="mutate('post', '/activate', { presetId: p.id })">{{ state.enabled && state.activePresetId === p.id ? '世界默认' : '设为世界默认' }}</NButton>
           <NButton size="small" :disabled="busy" @click="edit(p)">编辑</NButton>
           <NButton size="small" :disabled="busy" @click="editRules(p)">频道规则</NButton>
           <NButton size="small" text type="error" :disabled="busy" @click="remove(p)">删除</NButton>

@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowReactive, watch } from 'vue';
 import { usePreferredReducedMotion } from '@vueuse/core';
 import { api } from '@/stores/_config';
+import { readViewerAsset, type Viewer } from '@/features/presentation/world-presentation-api';
 import { registerBuiltInSceneOverlayEffects } from '@/views/theater/overlays/effects';
 import { registerBuiltInSceneOverlayRenderers } from '@/views/theater/overlays/renderers';
 import { SceneOverlayRuntime } from '@/views/theater/overlays/scene-overlay-runtime';
@@ -13,7 +14,7 @@ import { supportsAlpha } from './ForegroundMedia.vue';
 
 registerBuiltInSceneOverlayEffects();
 registerBuiltInSceneOverlayRenderers();
-const props = defineProps<{ preview?: Particle[] }>();
+const props = defineProps<{ preview?: Particle[]; viewer?: Viewer }>();
 const visibleParticles = computed(() => props.preview ?? liveParticles.value);
 const surface = ref<HTMLElement>();
 const preference = usePreferredReducedMotion();
@@ -50,10 +51,11 @@ async function load(id: string) {
   const controller = new AbortController();
   requests.set(id, controller);
   try {
-    const response = await api.get<Blob>(`api/v1/scene-overlay/media/${encodeURIComponent(id)}`, {
+    const blob = props.viewer ? await readViewerAsset(props.viewer, 'particles', id, controller.signal) :
+      (await api.get<Blob>(`api/v1/scene-overlay/media/${encodeURIComponent(id)}`, {
       responseType: 'blob', signal: controller.signal,
-    });
-    if (!controller.signal.aborted) urls.set(id, URL.createObjectURL(response.data));
+    })).data;
+    if (!controller.signal.aborted) urls.set(id, URL.createObjectURL(blob));
   } catch {
     if (!controller.signal.aborted) fail(id);
   } finally {

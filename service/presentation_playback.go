@@ -18,6 +18,7 @@ type presentationRoom struct {
 	running map[string]*presentationRun
 	recent  [128]string
 	next    int
+	effects []presentationEffectGrant
 }
 
 var presentationRooms [128]presentationRoom
@@ -30,6 +31,7 @@ func presentationRoomFor(channel string) *presentationRoom {
 
 type presentationRun struct {
 	world, channel, user, key, revision, sequence string
+	origin                                        string
 	plan                                          presentationPlan
 	step, cursor, serial                          int
 	paused                                        bool
@@ -51,10 +53,17 @@ func (r *presentationRun) progress() *protocol.PresentationProgress {
 
 func (r *presentationRun) send(kind, target string, version int64, progress *protocol.PresentationProgress) {
 	r.serial++
-	r.publish(protocol.WorldPresentationPlayback{
+	event := protocol.WorldPresentationPlayback{
 		WorldID: r.world, ChannelID: r.channel, Revision: r.revision, Kind: kind, TargetID: target,
 		ExecutionID: fmt.Sprintf("%s:%d", r.key, r.serial), SceneRevision: version, Progress: progress,
-	})
+	}
+	if r.channel != r.origin {
+		event.Scope, event.ChannelID = "world", ""
+	}
+	if kind == "effect" || kind == "stop" {
+		presentationRoomFor(r.channel).recordEffect(r.channel, event)
+	}
+	r.publish(event)
 }
 
 func (r *presentationRun) cancel() {
@@ -75,7 +84,7 @@ func (r *presentationRun) schedule(room *presentationRoom, wait time.Duration) {
 		if room.running[r.channel] != r || r.epoch != epoch {
 			return
 		}
-		if r.paused || !IsWorldAdmin(r.world, r.user) || !canReadPresentationChannel(r.world, r.channel, r.user) {
+		if r.paused || !IsWorldAdmin(r.world, r.user) || !canReadPresentationChannel(r.world, r.origin, r.user) {
 			delete(room.running, r.channel)
 			r.send("cancelled", "", 0, nil)
 			return
@@ -229,8 +238,24 @@ func (r *presentationRun) control(room *presentationRoom, command string) error 
 }
 
 func PlayPresentation(world, channel, user, key, revision, kind, id, mode string, automatic bool, publish func(protocol.WorldPresentationPlayback)) (err error) {
+	return PlayScopedPresentation(world, channel, user, key, revision, kind, id, mode, "channel", automatic, publish)
+}
+
+func PlayScopedPresentation(world, channel, user, key, revision, kind, id, mode, scope string, automatic bool, publish func(protocol.WorldPresentationPlayback)) (err error) {
 	if !IsWorldAdmin(world, user) || !canReadPresentationChannel(world, channel, user) {
 		return ErrWorldPermission
+	}
+	origin := channel
+	switch scope {
+	case "", "channel":
+	case "world":
+		// Public messages may only trigger effects inside their own channel.
+		if automatic {
+			return ErrWorldPresentationInvalid
+		}
+		channel = worldSceneKey(world)
+	default:
+		return ErrWorldPresentationInvalid
 	}
 	room := presentationRoomFor(channel)
 	room.Lock()
@@ -253,7 +278,7 @@ func PlayPresentation(world, channel, user, key, revision, kind, id, mode string
 	if room.running == nil {
 		room.running = map[string]*presentationRun{}
 	}
-	run := &presentationRun{world: world, channel: channel, user: user, key: key, revision: revision, publish: publish}
+	run := &presentationRun{world: world, channel: channel, origin: origin, user: user, key: key, revision: revision, publish: publish}
 	if kind == "control" && !automatic {
 		return run.control(room, id)
 	}

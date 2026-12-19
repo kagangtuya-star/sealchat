@@ -148,6 +148,7 @@ func apiWorldPresentationControl(ctx *ChatContext, input *struct {
 
 func apiWorldPresentationPlay(ctx *ChatContext, input *struct {
 	worldPresentationChannel
+	Scope      string `json:"scope"`
 	Revision   string `json:"revision"`
 	Kind       string `json:"kind"`
 	Mode       string `json:"mode"`
@@ -163,16 +164,27 @@ func apiWorldPresentationPlay(ctx *ChatContext, input *struct {
 	if !canControlWorldPresentation(ctx, input.worldPresentationChannel) {
 		return nil, errors.New("PERMISSION_DENIED")
 	}
+	destination := input.ChannelID
+	switch input.Scope {
+	case "", "channel":
+	case "world":
+		if input.MessageID != "" {
+			return nil, errors.New("INVALID_PARAMS")
+		}
+		destination = "world:" + input.WorldID
+	default:
+		return nil, errors.New("INVALID_PARAMS")
+	}
 	source := "manual:" + ctx.User.ID + ":" + input.RequestID
 	if input.MessageID != "" {
 		source = "message:" + input.MessageID
 	}
-	key := fmt.Sprintf("%x", sha256.Sum256([]byte(input.ChannelID+"\x00"+source+"\x00"+input.Kind+"\x00"+input.TargetID)))
+	key := fmt.Sprintf("%x", sha256.Sum256([]byte(destination+"\x00"+source+"\x00"+input.Kind+"\x00"+input.TargetID)))
 	if input.MessageID != "" && !worldPresentationControllers.accept(input.ChannelID, ctx.Conn, input.MessageID, input.Controller, key) {
 		return nil, nil
 	}
-	if err := service.PlayPresentation(input.WorldID, input.ChannelID, ctx.User.ID, key, input.Revision,
-		input.Kind, input.TargetID, input.Mode, input.MessageID != "", broadcastPresentation); err != nil {
+	if err := service.PlayScopedPresentation(input.WorldID, input.ChannelID, ctx.User.ID, key, input.Revision,
+		input.Kind, input.TargetID, input.Mode, input.Scope, input.MessageID != "", broadcastPresentation); err != nil {
 		return nil, errors.New("PRESENTATION_UNAVAILABLE")
 	}
 	return nil, nil
@@ -180,9 +192,14 @@ func apiWorldPresentationPlay(ctx *ChatContext, input *struct {
 
 func broadcastPresentation(play protocol.WorldPresentationPlayback) {
 	ctx := &ChatContext{ChannelUsersMap: channelUsersMapGlobal, UserId2ConnInfo: userId2ConnInfoGlobal}
-	ctx.BroadcastEventInChannel(play.ChannelID, &protocol.Event{
+	event := &protocol.Event{
 		Type:                      protocol.EventWorldPresentationPlay,
-		Channel:                   &protocol.Channel{ID: play.ChannelID, WorldID: play.WorldID},
 		WorldPresentationPlayback: &play,
-	})
+	}
+	if play.Scope == "world" {
+		ctx.BroadcastEventInWorld(play.WorldID, event)
+		return
+	}
+	event.Channel = &protocol.Channel{ID: play.ChannelID, WorldID: play.WorldID}
+	ctx.BroadcastEventInChannel(play.ChannelID, event)
 }

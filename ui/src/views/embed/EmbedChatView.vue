@@ -764,6 +764,8 @@ const postState = (type: 'sealchat.embed.ready' | 'sealchat.embed.state') => {
     stickyNoteVisible: !!chatViewRef.value?.getStickyNoteVisible?.(),
     clueBoxVisible: !!chatViewRef.value?.getClueBoxVisible?.(),
     clueBoardEnabled: clueBoardEnabled.value,
+    presentationEnabled: !chat.observerMode && isOwnerOrAdmin.value && !!chat.curChannel?.id,
+    presentationOpen: !!chatViewRef.value?.presentationOpen,
     battleSummaryEnabled: battleSummaryEnabled.value,
     characterCardVisible: !!chatViewRef.value?.getCharacterCardVisible?.(),
     characterCardEnabled: !!channelId && chat.curChannel?.characterApiEnabled !== false,
@@ -899,6 +901,7 @@ const handleMessage = async (event: MessageEvent) => {
 
   if (data.type === 'sealchat.embed.openPanel') {
     const panel = typeof data.panel === 'string' ? data.panel : '';
+    if (panel === 'world-presentation' && (event.source !== window.parent || data.channelId !== chat.curChannel?.id || data.worldId !== chat.currentWorldId)) return;
     if (panel && chatViewRef.value?.openPanelForShell) {
       chatViewRef.value.openPanelForShell(panel);
     }
@@ -1111,7 +1114,7 @@ watch(
 );
 
 watch(
-  [clueBoardEnabled, battleSummaryEnabled],
+  [clueBoardEnabled, battleSummaryEnabled, isOwnerOrAdmin, () => chatViewRef.value?.presentationOpen],
   () => {
     if (restoringSession.value) return;
     postStateThrottled('sealchat.embed.state');

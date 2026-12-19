@@ -57,9 +57,9 @@ const error = ref('');
 const draft = ref<GlassBackgroundSettings | null>(null);
 const draftId = ref('');
 const draftName = ref('');
-const rulePreset = ref<WorldGlassPreset | null>(null);
+const rulePreset = ref<Pick<WorldGlassPreset, 'id' | 'name'> | null>(null);
 const channelIds = ref<string[]>([]);
-const ruleEnabled = ref(true);
+const ruleEnabled = ref(false);
 const channelLoading = ref(false);
 const channelEnsurePromises = new Map<string, Promise<void>>();
 let generation = 0;
@@ -171,12 +171,12 @@ function remove(preset: WorldGlassPreset) {
     },
   });
 }
-function rules(preset: WorldGlassPreset) {
+function rules(preset: Pick<WorldGlassPreset, 'id' | 'name'>) {
   void ensureWorldChannels();
   draft.value = null; rulePreset.value = preset;
   const triggers = management.value?.triggers.filter(t => t.presetId === preset.id) || [];
   channelIds.value = triggers.map(t => t.triggerKey);
-  ruleEnabled.value = triggers.length === 0 || triggers.some(t => t.enabled);
+  ruleEnabled.value = triggers.some(t => t.enabled);
 }
 const isWorldGlassTriggerChannel = (
   channel: GlassBackgroundChannelNode,
@@ -209,7 +209,8 @@ function saveRules() {
   const selected = [...new Set(channelIds.value)];
   const enabled = ruleEnabled.value;
   void run(async id => {
-    const { data } = await api.put(`${presets(id)}/${encodeURIComponent(preset.id)}/channel-triggers`, { channelIds: selected, enabled });
+    const path = preset.id ? `${presets(id)}/${encodeURIComponent(preset.id)}/channel-triggers` : `${base(id)}/off-channels`;
+    const { data } = await api.put(path, { channelIds: selected, enabled });
     invalidateWorldGlass(id, data.revision);
     if (alive && id === worldId.value) rulePreset.value = null;
   });
@@ -260,12 +261,16 @@ const triggerCount = (id: string) => management.value?.triggers.filter(t => t.pr
         <div v-else-if="rulePreset" class="world-glass__editor">
           <strong>{{ rulePreset.name }} · 自动切换</strong>
           <label>启用 <NSwitch v-model:value="ruleEnabled" :disabled="busy" /></label>
-          <label>频道<NSelect v-model:value="channelIds" :to="portal" multiple filterable :disabled="busy" :loading="channelLoading" :options="channelOptions" :menu-props="glassSelectMenuProps" placeholder="选择频道" /></label>
-          <small v-if="!channelLoading && channelOptions.length === 0">当前世界没有可绑定的频道。</small>
-          <small>最多 100 个频道。保存后，所选频道会改为绑定此预设。</small>
+          <label v-if="ruleEnabled">频道<NSelect v-model:value="channelIds" :to="portal" multiple filterable :disabled="busy" :loading="channelLoading" :options="channelOptions" :menu-props="glassSelectMenuProps" placeholder="选择频道" /></label>
+          <small v-if="ruleEnabled && !channelLoading && channelOptions.length === 0">当前世界没有可绑定的频道。</small>
+          <small v-if="ruleEnabled">最多 100 个频道，所选频道已有的规则会被替换。</small>
         </div>
         <template v-else>
-          <div class="world-glass__actions"><NButton size="small" :disabled="busy || !management || management.presets.length >= 20" @click="edit()">＋ 新建预设</NButton><NButton size="small" :disabled="busy || !management?.state.enabled" @click="disable">停用世界{{ layerName }}</NButton></div>
+          <div class="world-glass__actions">
+            <NButton size="small" :disabled="busy || !management || management.presets.length >= 20" @click="edit()">＋ 新建预设</NButton>
+            <NButton size="small" :disabled="busy || !management" @click="rules({ id: '', name: `关闭${layerName}` })">指定频道关闭</NButton>
+            <NButton size="small" :disabled="busy || !management?.state.enabled" @click="disable">停用世界{{ layerName }}</NButton>
+          </div>
           <span v-if="loading">正在加载预设…</span>
           <div class="world-glass__grid">
             <article v-for="preset in management?.presets || []" :key="preset.id" class="world-glass__card">

@@ -6,9 +6,10 @@ import { NLayout, NLayoutContent, NLayoutHeader, NLayoutSider, NDrawer, NDrawerC
 import { useWindowSize } from '@vueuse/core';
 import { debounce } from 'lodash-es';
 import ChatActionRibbon from '@/views/chat/components/ChatActionRibbon.vue';
+import WorldPresentationHost from '@/features/presentation/WorldPresentationHost.vue';
 import GlassBackgroundPanel from '@/views/chat/components/GlassBackgroundPanel.vue';
-import { scenePanelOpen, sceneChannels } from '@/features/scene-overlay/foreground';
-import { invalidateParticles } from '@/features/scene-overlay/particles';
+import { scenePanelOpen, sceneChannels, temporarilyHidden } from '@/features/scene-overlay/foreground';
+import { hiddenParticles, invalidateParticles } from '@/features/scene-overlay/particles';
 import SplitHeader from '@/views/split/components/SplitHeader.vue';
 import SplitChannelSidebar, { type PaneId, type SplitChannelNode } from '@/views/split/components/SplitChannelSidebar.vue';
 import { replaceChannelTitle } from '@/stores/utils';
@@ -84,6 +85,8 @@ type EmbedStateMessage = {
   stickyNoteVisible?: boolean;
   clueBoxVisible?: boolean;
   clueBoardEnabled?: boolean;
+  presentationEnabled?: boolean;
+  presentationOpen?: boolean;
   battleSummaryEnabled?: boolean;
   characterCardVisible?: boolean;
   characterCardEnabled?: boolean;
@@ -158,6 +161,8 @@ interface PaneState {
   stickyNoteVisible: boolean;
   clueBoxVisible: boolean;
   clueBoardEnabled: boolean;
+  presentationEnabled?: boolean;
+  presentationOpen?: boolean;
   battleSummaryEnabled: boolean;
   characterCardVisible: boolean;
   characterCardEnabled: boolean;
@@ -359,6 +364,18 @@ const panes = computed(() => [paneA, paneB]);
 const getPaneById = (paneId: PaneId) => (paneId === 'A' ? paneA : paneB);
 const activePane = computed(() => (activePaneId.value === 'A' ? paneA : paneB));
 const inactivePane = computed(() => (activePaneId.value === 'A' ? paneB : paneA));
+const sharedHost = ref<InstanceType<typeof WorldPresentationHost>>();
+const sharedPane = computed(() => {
+  if (!paneA.worldId || !panes.value.every(p => p.mode === 'chat' && p.channelId && p.worldId === paneA.worldId)) return;
+  return paneA;
+});
+const framePresentation = computed(() => ({
+  'data-presentation-world': sharedPane.value?.worldId || '',
+  'data-presentation-effects': JSON.stringify(sharedHost.value?.worldEffects ?? []),
+  'data-hide-particles': hiddenParticles.value ? '' : undefined,
+  'data-hide-foreground': temporarilyHidden.value ? '' : undefined,
+}));
+const notifyLayout = () => window.dispatchEvent(new Event('presentation-frames'));
 const glassContextPane = computed<PaneState | null>(() => {
   if (activePane.value.mode === 'chat') {
     return activePane.value;
@@ -420,20 +437,8 @@ const activePaneEmbedPanelActive = computed(() => activePane.value.mode === 'cha
 const activePaneEmbedPanelHasAttention = computed(() => activePane.value.mode === 'chat' && activePane.value.embedPanelHasAttention);
 
 watch(
-  () => [
-    glassContextPane.value?.worldId || '',
-    glassContextPane.value?.channelId || '',
-  ] as const,
-  () => {
-    if (glassContextPane.value) {
-      setWorldGlassExternalContext(
-        glassContextPane.value.worldId,
-        glassContextPane.value.channelId,
-      );
-    } else {
-      clearWorldGlassExternalContext();
-    }
-  },
+  () => sharedPane.value?.worldId || '',
+  world => setWorldGlassExternalContext(world, ''),
   { immediate: true },
 );
 
@@ -471,6 +476,7 @@ const buildPaneSrc = (pane: PaneState) => {
 
 const refreshPaneSrc = (pane: PaneState) => {
   pane.ready = pane.mode !== 'chat';
+  pane.presentationEnabled = pane.presentationOpen = false;
   pane.src = buildPaneSrc(pane);
   pane.iframeKey += 1;
 };
@@ -619,6 +625,18 @@ const handleEmbedMessage = (event: MessageEvent) => {
   if (!data || typeof data !== 'object') return;
   const type = (data as any).type;
   if (typeof type !== 'string') return;
+  if (type === 'sealchat.embed.presentationPlayback' || type === 'sealchat.embed.presentationReload') {
+    const pane = getChatPaneByMessageSource(event.source)
+    const msg = event.data
+    if (!pane || !sharedPane.value || pane.worldId !== sharedPane.value.worldId ||
+        pane.channelId !== msg.channelId || pane.worldId !== msg.worldId) return
+    if (type === 'sealchat.embed.presentationReload') sharedHost.value?.refreshScene()
+    else if (msg.payload?.scope === 'world' && msg.payload.worldId === pane.worldId &&
+        typeof msg.payload.executionId === 'string' && typeof msg.payload.kind === 'string') {
+      void sharedHost.value?.onPlayback({ worldPresentationPlayback: msg.payload })
+    }
+    return
+  }
 
   if (type === 'sealchat.embed.worldGlassInvalidated' || type === 'sealchat.embed.particlesInvalidated') {
     const sourcePane = getChatPaneByMessageSource(event.source);
@@ -657,7 +675,7 @@ const handleEmbedMessage = (event: MessageEvent) => {
   if (type === 'sealchat.embed.state' || type === 'sealchat.embed.ready') {
     const msg = data as EmbedStateMessage;
     const target = msg.paneId === 'A' ? paneA : msg.paneId === 'B' ? paneB : null;
-    if (!target) return;
+    if (!target || getChatPaneByMessageSource(event.source) !== target) return;
     if (target.mode !== 'chat') return;
     const isReadyMessage = type === 'sealchat.embed.ready';
     target.ready = true;
@@ -691,6 +709,8 @@ const handleEmbedMessage = (event: MessageEvent) => {
     }
     if (typeof msg.characterCardEnabled === 'boolean') target.characterCardEnabled = msg.characterCardEnabled;
     if (typeof msg.clueBoardEnabled === 'boolean') target.clueBoardEnabled = msg.clueBoardEnabled;
+    target.presentationEnabled = msg.presentationEnabled === true;
+    target.presentationOpen = msg.presentationOpen === true;
     if (typeof msg.battleSummaryEnabled === 'boolean') target.battleSummaryEnabled = msg.battleSummaryEnabled;
     if (typeof msg.characterCardReason === 'string') target.characterCardReason = msg.characterCardReason;
     if (!target.characterCardEnabled) {
@@ -1142,6 +1162,8 @@ watch(
 
 <template>
   <main class="h-screen sc-app-shell">
+    <WorldPresentationHost v-if="sharedPane" ref="sharedHost" shared :can-manage="false"
+      :key="sharedPane.worldId" :world-id="sharedPane.worldId" :channel-id="sharedPane.channelId" />
     <n-layout-header class="sc-layout-header">
       <SplitHeader
         :sidebar-collapsed="computedCollapsed"
@@ -1225,6 +1247,10 @@ watch(
               :glass-background-active="glassBackgroundPanelVisible"
               scene-overlay-enabled
               :scene-overlay-active="scenePanelOpen"
+              :world-presentation-enabled="activePaneHasChannel && activePane.presentationEnabled && !inactivePane.presentationOpen"
+              :world-presentation-active="activePane.presentationOpen"
+              @open-world-presentation="postToPane(activePane.id, { type: 'sealchat.embed.openPanel', paneId: activePane.id,
+                panel: 'world-presentation', worldId: activePane.worldId, channelId: activePane.channelId })"
               @open-scene-overlay="scenePanelOpen = true"
               :favorite-active="false"
               :channel-images-active="false"
@@ -1283,6 +1309,8 @@ watch(
                   :key="paneA.iframeKey"
                   class="sc-split-iframe"
                   :class="{ 'is-chat': paneA.mode === 'chat' }"
+                  v-bind="paneA.mode === 'chat' ? framePresentation : {}"
+                  @load="notifyLayout"
                   :src="paneA.src"
                   frameborder="0"
                 />
@@ -1311,6 +1339,8 @@ watch(
                   :key="paneB.iframeKey"
                   class="sc-split-iframe"
                   :class="{ 'is-chat': paneB.mode === 'chat' }"
+                  v-bind="paneB.mode === 'chat' ? framePresentation : {}"
+                  @load="notifyLayout"
                   :src="paneB.src"
                   frameborder="0"
                 />
@@ -1440,6 +1470,7 @@ watch(
   display: block;
   background: var(--sc-bg-surface);
 }
+:global(html[data-sc-glass-background] .sc-split-iframe.is-chat) { background: transparent; }
 
 .sc-split-web-placeholder {
   position: absolute;

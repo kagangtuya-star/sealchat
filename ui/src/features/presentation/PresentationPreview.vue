@@ -1,23 +1,22 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, shallowRef, watch } from 'vue'
 import { normalizeGlassBackgroundSettings } from '@/composables/useGlassBackground'
-import { backgroundWorld, foregroundWorld } from '@/composables/useWorldGlassBackground'
 import ForegroundMedia from '@/features/scene-overlay/ForegroundMedia.vue'
-import { normalizeParticles, particleWorld } from '@/features/scene-overlay/particles'
+import { normalizeParticles } from '@/features/scene-overlay/particles'
 import { getDraft } from '@/features/screen-drawing/api'
 import type { ScreenDraft } from '@/features/screen-drawing/types'
 import type { Catalog, Layer, Selection } from './composition'
 
-const props = defineProps<{ worldId: string; selections: Record<Layer, Selection>; catalog: Catalog; transitionMs?: number }>()
+const props = defineProps<{
+  worldId: string; selections: Record<Layer, Selection>; catalog: Catalog; transitionMs?: number
+  defaults?: Record<Layer, { id: string }>
+}>()
 const ParticleHost = defineAsyncComponent(() => import('@/features/scene-overlay/ParticleHost.vue'))
 const PresentationBoard = defineAsyncComponent(() => import('./PresentationBoard.vue'))
 const select = (key: Layer) => {
   const choice = props.selections[key]
   if (choice.mode === 'set') return choice.presetId
-  if (choice.mode !== 'default' || key === 'board') return ''
-  const state = key === 'background' ? backgroundWorld.worldGlassState.value :
-    key === 'foreground' ? foregroundWorld.worldGlassState.value : particleWorld.value
-  return state?.worldId === props.worldId && state.enabled ? state.preset?.id : ''
+  return choice.mode === 'default' ? props.defaults?.[key].id : ''
 }
 const glass = (key: 'background' | 'foreground') => {
   const p = props.catalog[key].find(p => p.id === select(key))

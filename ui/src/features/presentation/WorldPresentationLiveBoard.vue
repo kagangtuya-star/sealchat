@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { NButton, NEmpty, NIcon, NInput, NSpin, useDialog } from 'naive-ui'
+import { NButton, NEmpty, NIcon, NInput, NSpin } from 'naive-ui'
 import { Check, Edit, EyeOff, PlayerPause, PlayerPlay, PlayerSkipForward, PlayerStop, Refresh, Star, X } from '@vicons/tabler'
 import { useUserStore } from '@/stores/user'
 import { resolveAttachmentUrl } from '@/composables/useAttachmentResolver'
@@ -16,7 +16,6 @@ const props = defineProps<{
   compact: boolean
 }>()
 const emit = defineEmits<{ edit: [kind: ResourceKind, id: string]; capture: []; reload: [] }>()
-const dialog = useDialog()
 const search = ref('')
 const filter = ref<'all' | 'favorites' | ResourceKind>('all')
 const kinds: ResourceKind[] = ['template', ...layers, 'effect', 'sequence']
@@ -82,23 +81,19 @@ async function trigger(kind: ResourceKind, row: Row) {
     else await props.live.play(kind, row.id, isLayer(kind) && row.active ? 'off' : 'set')
   } finally { pending.value.delete(key) }
 }
-function clear() {
-  dialog.warning({ title: '清空频道演出', content: '将停止序列和特效，关闭玻璃背景、玻璃前景和粒子特效，并收起演出画板。', positiveText: '清空', negativeText: '取消',
-    onPositiveClick: () => props.live.play('control', 'clear') })
-}
 </script>
 
 <template>
   <div class="live" :class="{ compact }">
-    <div v-if="live.failed" role="alert">现场加载失败 <NButton text @click="live.retry()">重试</NButton></div>
+    <div v-if="live.error" role="alert">{{ live.error }} <NButton text @click="live.retry()">重试</NButton></div>
     <NSpin v-else-if="!live.config || !scene" style="margin: auto" />
     <template v-else>
       <div class="line current">
-        <strong :title="live.channelName">{{ live.channelName }}</strong>
+        <strong>{{ live.scope === 'world' ? '世界现场' : '频道现场' }}</strong>
         <span v-if="template" class="name">{{ template.name }}{{ scene.adjusted ? ' · 已调整' : '' }}</span>
         <NButton v-if="!compact" size="small" @click="emit('capture')">存为模板</NButton>
         <NButton size="small" quaternary @click="live.play('control', 'reset')">恢复默认</NButton>
-        <NButton v-if="!compact" size="small" quaternary @click="clear">清空演出</NButton>
+        <NButton v-if="!compact" size="small" quaternary @click="live.play('control', 'clear')">清空演出</NButton>
         <NButton size="small" secondary type="error" @click="live.play('control', 'stop')">
           <template #icon><NIcon :component="PlayerStop" /></template>停止播放
         </NButton>
@@ -120,6 +115,11 @@ function clear() {
           </button>
           <button v-if="scene.layers[k]" :title="`恢复${labels[k]}默认`" @click="live.play(k, '-', 'default')"><NIcon :component="Refresh" /></button>
           <button v-if="scene.layers[k]?.mode !== 'off'" :title="`关闭${labels[k]}`" @click="live.play(k, '-', 'off')"><NIcon :component="EyeOff" /></button>
+          <div v-if="live.overrides?.[k]" class="override">
+            <small class="name">本频道：{{ live.overrides[k]?.preset?.name || '已关闭' }}</small>
+            <NButton v-if="Object.keys(live.overrides).length > 1" text size="tiny" type="primary"
+              :title="`让本频道的${labels[k]}跟随世界`" @click="live.followWorld(k)">跟随世界</NButton>
+          </div>
         </div>
       </div>
       <div class="line toolbar">
@@ -169,7 +169,8 @@ function clear() {
 .progress { color:var(--wp-accent); }
 progress { height:6px; accent-color:var(--wp-accent); max-width:28%; }
 .layers { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); background:var(--sc-bg-page); border-block:1px solid var(--sc-border-mute); }
-.layer { padding:5px 8px; gap:0; }
+.layer { padding:5px 8px; gap:0; flex-wrap:wrap; align-content:start; }
+.override { display:flex; align-items:center; gap:4px; flex:0 0 100%; min-width:0; padding:0 5px 4px; box-sizing:border-box; }
 .layer+.layer { border-left:1px solid var(--sc-border-mute); }
 button:not(.n-button) { background:none; padding:5px; border:0; border-radius:4px; cursor:pointer; color:var(--sc-text-secondary); font:inherit; }
 button:not(.n-button):hover:not(:disabled),.row:hover { background:var(--sc-bg-hover); }

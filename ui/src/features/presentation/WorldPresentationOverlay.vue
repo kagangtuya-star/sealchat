@@ -6,13 +6,14 @@ import type { StageImageRef } from '@/views/theater/shared/stage-types'
 import { resolveTheaterStageMediaLocation } from '@/views/theater/stage/stage-media'
 
 // Elevated overlays sit above open consoles and modals so admins can see what they play.
-const props = defineProps<{ worldId: string, playbacks: TheaterEffectPlayback[], elevated?: boolean }>()
-const resolveMedia = (image: StageImageRef) => resolveTheaterStageMediaLocation(image, {
-  worldId: props.worldId,
-  channelId: '',
-  scopeType: 'world',
-  urlBase,
-})
+const props = defineProps<{ worldId: string, playbacks: TheaterEffectPlayback[], elevated?: boolean, viewerMedia?: Map<string, string> }>()
+const resolveMedia = (image: StageImageRef) => {
+  if (props.viewerMedia && image.url.includes('/theater/resources/')) {
+    const url = props.viewerMedia.get(image.url)
+    return url ? { url, managed: false, sourceKind: image.mimeType?.startsWith('video/') ? 'video' as const : 'image' as const } : null
+  }
+  return resolveTheaterStageMediaLocation(image, { worldId: props.worldId, channelId: '', scopeType: 'world', urlBase })
+}
 </script>
 
 <template>

@@ -17,7 +17,7 @@ export interface WorldGlassState {
   worldId: string; enabled: boolean; revision: number; activePresetId: string;
 }
 export interface WorldGlassEffectiveState extends WorldGlassState {
-  channelId: string; source: 'default' | 'channel' | 'none'; effectivePresetId: string;
+  channelId: string; source: 'default' | 'channel' | 'off' | 'none'; effectivePresetId: string;
   preset: WorldGlassPreset | null; matchedTrigger: Pick<WorldGlassTrigger, 'id' | 'triggerType'> | null; canManage: boolean;
 }
 export interface WorldGlassManagement {
@@ -87,7 +87,7 @@ function createWorldGlass(foreground: boolean) {
 
   function useRuntime(session: () => string = () => 'background') {
     const chat = useChatStore();
-    const runtimeContext = computed<WorldGlassContext>(() => !session() ? { worldId: '', channelId: '' } : externalContext.value ?? {
+    const runtimeContext = computed<WorldGlassContext>(() => !session() || chat.observerMode ? { worldId: '', channelId: '' } : externalContext.value ?? {
       worldId: chat.currentWorldId || '',
       channelId: chat.curChannel?.id || '',
     });
@@ -96,7 +96,7 @@ function createWorldGlass(foreground: boolean) {
       context = { worldId: worldId.trim(), channelId: channelId.trim() };
       if (foreground) changeParticleContext(context, worldChanged);
       if (worldChanged) wantedRevision = 0;
-      if (worldChanged || foreground) state.value = null;
+      state.value = null;
       loadError.value = '';
       void loadWorldGlassEffective();
     }, { immediate: true, flush: 'sync' });

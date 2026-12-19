@@ -70,6 +70,7 @@ const effectiveSettings = computed(() => {
   if (live?.mode === 'off') return defaults;
   if (live?.preset) return normalizeGlassBackgroundSettings({ ...live.preset.settings, attachmentId: live.preset.attachmentId, enabled: true });
   const remote = worldGlassState.value;
+  if (remote?.source === 'off') return defaults;
   return remote?.enabled && remote.preset
     ? normalizeGlassBackgroundSettings({ ...remote.preset.settings, attachmentId: remote.preset.attachmentId, enabled: true })
     : settings;

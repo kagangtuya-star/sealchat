@@ -3,7 +3,7 @@ import { useRoute } from 'vue-router';
 import { useUserStore } from '@/stores/user';
 import { useChatStore } from '@/stores/chat';
 import { normalizeGlassBackgroundSettings, type GlassBackgroundSettings } from '@/composables/useGlassBackground';
-import { foregroundWorld } from '@/composables/useWorldGlassBackground';
+import { externalContext, foregroundWorld } from '@/composables/useWorldGlassBackground';
 import { useScreenOverlayStore } from '@/features/screen-overlay/store';
 import type { GlassBackgroundChannelNode } from '@/views/chat/components/glassBackgroundTypes';
 import { useParticles, visibleParticles } from './particles';
@@ -12,6 +12,7 @@ import { liveScene } from '@/features/presentation/scene';
 export const scenePanelOpen = ref(false);
 export const sceneChannels = shallowRef<GlassBackgroundChannelNode[]>();
 export const temporarilyHidden = ref(false);
+export const independentPanes = computed(() => externalContext.value?.worldId === '');
 export const allowReducedMotionVideo = ref(true);
 export const videoRetry = ref(0);
 export const normalizeForeground = (input: unknown) => normalizeGlassBackgroundSettings(input, true);
@@ -22,6 +23,7 @@ export const effective = computed(() => {
   if (live?.mode === 'off') return normalizeForeground({});
   if (live?.preset) return normalizeForeground({ ...live.preset.settings, enabled: true, attachmentId: live.preset.attachmentId });
   const world = foregroundWorld.worldGlassState.value;
+  if (world?.source === 'off') return normalizeForeground({});
   return world?.enabled && world.preset
     ? normalizeForeground({ ...world.preset.settings, enabled: true, attachmentId: world.preset.attachmentId })
     : personal.value;
@@ -50,12 +52,11 @@ export function useSceneOverlayRuntime() {
   const user = useUserStore();
   const chat = useChatStore();
   const overlay = useScreenOverlayStore();
-  const active = computed(() => window.parent === window && !!user.info.id && !chat.observerMode &&
-    ['home', 'world-channel', 'split'].includes(String(route.name)));
-  // Embedded chat forwards world invalidations, but never fetches or renders a second layer.
+  const active = computed(() => !!user.info.id && !chat.observerMode &&
+    (['home', 'world-channel', 'split'].includes(String(route.name)) ||
+      (route.name === 'embed' && route.query.mode !== 'theater')));
   foregroundWorld.useRuntime(() => active.value ? user.info.id : '');
   useParticles(() => active.value ? user.info.id : '');
-  if (window.parent !== window) return;
   watch(() => active.value ? user.info.id : '', (id, _, cleanup) => {
     scenePanelOpen.value = temporarilyHidden.value = false;
     if (!id) { restore(null); return; }
@@ -91,8 +92,9 @@ export function useSceneOverlayRuntime() {
       window.removeEventListener('storage', sync);
     });
   }, { immediate: true });
-  watch([active, () => user.info.id, scenePanelOpen,
-    () => visibleParticles.value.length > 0 || (!temporarilyHidden.value && effective.value.enabled && !!effective.value.attachmentId)],
+  const topLevel = computed(() => active.value && route.name !== 'embed' && window === window.parent);
+  watch([topLevel, () => user.info.id, scenePanelOpen,
+    () => !independentPanes.value && (visibleParticles.value.length > 0 || (!temporarilyHidden.value && effective.value.enabled && !!effective.value.attachmentId))],
   ([enabled, , panel, render]) => {
     if (enabled && (panel || render)) overlay.open('scene-overlay', { input: 'passthrough' });
     else void overlay.close('scene-overlay');

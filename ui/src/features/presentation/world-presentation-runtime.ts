@@ -1,18 +1,25 @@
 import { TheaterEffectRuntime } from '@/views/theater/effects/theater-effect-runtime'
 import { TheaterSequenceRuntime } from '@/views/theater/sequences/theater-sequence-runtime'
-import { choiceOf, sequenceIssue, type Scene, type WorldSequence, type WorldStep, type Choice, type ResourceKind } from './composition'
+import { choiceOf, sequenceIssue, type Layer, type Scene, type WorldSequence, type WorldStep, type Choice, type ResourceKind } from './composition'
 import { createPresentationMessageSource } from '@/views/theater/shared/presentation-message-source'
 import type { StageSequenceStep } from '@/views/theater/shared/stage-types'
 import { runStageActionSequence, STAGE_ACTION_CANCELLED } from '@/views/theater/stage/theater-action-sequence-runtime'
 import type { WorldPresentationConfig } from './world-presentation-config'
+import type { PresentationScope } from './world-presentation-api'
 
 export type WorldPresentationTarget = ResourceKind | 'control'
 
 /** Channel live control handed to the console; config is the last saved one (null while it loads). */
 export interface WorldPresentationLiveControl {
   config: WorldPresentationConfig | null
-  failed: boolean
+  error: string
   scene?: Scene
+  inherited?: Scene
+  overrides?: Scene['layers']
+  followWorld: (layer?: Layer) => Promise<boolean>
+  scope: PresentationScope
+  selectScope: (scope: PresentationScope) => void
+  worldName: string
   channelId: string
   channelName: string
   activeEffects: string[]

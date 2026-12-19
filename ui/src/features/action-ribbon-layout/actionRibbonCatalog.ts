@@ -72,7 +72,7 @@ export const ACTION_RIBBON_CATALOG: readonly ActionRibbonCatalogItem[] = Object.
   { key: 'observer-link-management', label: '旁观链接', icon: ObserverLinkIcon },
   { key: 'custom-ui-management', label: '定制界面', icon: CustomUiIcon },
   { key: 'input-stats', label: '输入统计', icon: DocumentTextOutline },
-  { key: 'world-presentation', label: '演出管理器', icon: PresentationIcon, condition: '普通聊天页的世界管理员可见' },
+  { key: 'world-presentation', label: '演出管理器', icon: PresentationIcon, condition: '聊天页和分屏中的世界管理员可见' },
   { key: 'app-notification-settings', label: 'APP 推送', icon: NotificationsOutline },
   { key: 'bridge-status', label: '桥接状态', icon: BridgeStatusIcon },
   { key: 'email-notification', label: '未读提醒', icon: MailOutline, condition: '需频道管理权限' },

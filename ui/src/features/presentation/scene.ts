@@ -1,6 +1,14 @@
-import { shallowRef } from 'vue'
+import { computed, shallowRef } from 'vue'
 import type { Scene } from './composition'
 
-// Only the keyed, non-embedded chat host owns this layer. Personal preferences
-// and the existing world/channel resolvers keep updating underneath it.
-export const liveScene = shallowRef<Scene>()
+// Each document owns one keyed viewport. Never merge across worlds, and never
+// write the resolved layers back into either scheduler's editable snapshot.
+export const worldScene = shallowRef<Scene>()
+export const channelScene = shallowRef<Scene>()
+export const liveScene = computed(() => {
+  const world = worldScene.value
+  const channel = channelScene.value
+  if (!channel || !world || channel.worldId !== world.worldId) return channel ?? world
+  return { ...channel, layers: { ...world.layers, ...channel.layers },
+    transitionMs: Object.keys(channel.layers).length ? channel.transitionMs : world.transitionMs }
+})

@@ -39,7 +39,7 @@ import type { GlassBackgroundSettings } from '@/composables/useGlassBackground';
 import { buildBackgroundImageStyle, buildBackgroundOverlayStyle } from '@/utils/backgroundPresentation';
 import { allowReducedMotionVideo, videoRetry } from './foreground';
 
-const props = defineProps<{ settings: Readonly<GlassBackgroundSettings>; thumbnail?: boolean }>();
+const props = defineProps<{ settings: Readonly<GlassBackgroundSettings>; thumbnail?: boolean; viewer?: boolean }>();
 const emit = defineEmits<{ fallback: [reason: string] }>();
 const video = ref<HTMLVideoElement>();
 const surface = ref<HTMLElement>();
@@ -75,7 +75,7 @@ const mediaStyle = computed(() => {
 });
 const imageStyle = computed(() => {
   const s = props.settings;
-  const image = buildBackgroundImageStyle(webm.value ? s.fallbackAttachmentId : s.attachmentId, s);
+  const image = buildBackgroundImageStyle(webm.value ? s.fallbackAttachmentId : s.attachmentId, s, !props.viewer);
   return { ...image, ...(s.mode === 'stretch' ? { backgroundSize: '100% 100%' } : {}), ...mediaStyle.value };
 });
 const fit = computed(() => props.settings.mode === 'stretch' ? 'fill' : props.settings.mode === 'center' ? 'none' :

@@ -670,9 +670,12 @@ const canManageWorldClues = computed(() => {
 });
 
 const worldPresentationHost = ref<InstanceType<typeof WorldPresentationHost> | null>(null);
+const presentationManager = computed(() => canManageWorldClues.value && (!isEmbedMode.value ||
+  (window.parent !== window && (route.query.paneId === 'A' || route.query.paneId === 'B') &&
+   window.frameElement?.id === `sc-split-iframe-${route.query.paneId}`)));
 const worldPresentationChannel = computed(() => {
   const channel = chat.curChannel;
-  return !isEmbedMode.value && !chat.observerMode && user.info.id &&
+  return !isTheaterEmbedMode.value && (chat.observerMode || user.info.id) &&
     channel?.worldId && channel.worldId === chat.currentWorldId ? { worldId: channel.worldId, channelId: channel.id } : null;
 });
 
@@ -749,6 +752,7 @@ const defaultIFormEmbedLink = computed(() => {
 });
 
 type ExternalPanelKey =
+  | 'world-presentation'
   | 'search'
   | 'archive'
   | 'export'
@@ -772,6 +776,9 @@ type ExternalPanelKey =
 
 const openPanelForShell = (panel: ExternalPanelKey) => {
   switch (panel) {
+    case 'world-presentation':
+      if (presentationManager.value) worldPresentationHost.value?.open();
+      return;
     case 'search':
       channelSearch.togglePanel();
       return;
@@ -1208,6 +1215,7 @@ const openCharacterCardForTheater = async (payload: { identityId: string }) => {
 };
 
 defineExpose({
+  presentationOpen: computed(() => !!worldPresentationHost.value?.isOpen),
   openPanelForShell,
   refreshPresenceForShell,
   setSearchPanelVisibleForShell,
@@ -17357,10 +17365,12 @@ onBeforeUnmount(() => {
     <TTSQuickControl v-if="uiVisible" :channel-id="chat.curChannel?.id || ''" :compact="isTheaterEmbedMode || isMobileInteractionMode" />
     <WorldPresentationHost
       v-if="worldPresentationChannel"
-      :key="`${user.info.id}:${worldPresentationChannel.worldId}:${worldPresentationChannel.channelId}`"
+      :key="`${chat.observerMode ? `viewer:${chat.observerSlug}` : user.info.id}:${worldPresentationChannel.worldId}:${worldPresentationChannel.channelId}:${isEmbedMode}`"
       :world-id="worldPresentationChannel.worldId"
       :channel-id="worldPresentationChannel.channelId"
-      :can-manage="canManageWorldClues"
+      :can-manage="presentationManager"
+      :observer="chat.observerMode"
+      :embed="isEmbedMode"
       ref="worldPresentationHost"
     />
     <template v-if="uiVisible">
@@ -17404,7 +17414,7 @@ onBeforeUnmount(() => {
           :split-active="false"
           :theater-enabled="theaterEntryEnabled"
           :theater-active="false"
-          :world-presentation-enabled="!!worldPresentationChannel && canManageWorldClues"
+          :world-presentation-enabled="!!worldPresentationChannel && presentationManager"
           :world-presentation-active="!!worldPresentationHost?.isOpen"
           @open-world-presentation="worldPresentationHost?.open()"
           :ic-ooc-split-enabled="splitEntryEnabled"

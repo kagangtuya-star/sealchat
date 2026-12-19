@@ -50,7 +50,7 @@ export const visibleParticles = computed(() => {
   if (hiddenParticles.value) return [];
   const live = liveScene.value?.layers.particles;
   const selected = live?.mode === 'off' ? [] : live?.preset ? normalizeParticles(live.preset.settings.overlays) : undefined;
-  const overlays = particlePreview.value ?? selected ?? appliedPreset.value?.settings.overlays ??
+  const overlays = particlePreview.value ?? selected ?? (particleWorld.value?.source === 'off' ? [] : appliedPreset.value?.settings.overlays) ??
     (particlesEnabled.value ? personalParticles.value : []);
   return overlays.filter(item => item.enabled && item.opacity > 0);
 });
@@ -127,14 +127,14 @@ export function useParticles(session: () => string) {
     const { worldId, revision } = event.worldParticleEffects;
     if (window.parent !== window) {
       window.parent.postMessage({ type: 'sealchat.embed.particlesInvalidated', worldId, revision }, window.location.origin);
-    } else invalidateParticles(worldId, revision);
+    }
+    invalidateParticles(worldId, revision);
   };
   chatEvent.on('world-particle-effects-updated', update);
   onBeforeUnmount(() => {
     chatEvent.off('world-particle-effects-updated', update);
     changeParticleContext({ worldId: '', channelId: '' }, true);
   });
-  if (window.parent !== window) return;
   watch(session, (id, _, cleanup) => {
     hiddenParticles.value = false;
     const key = `sealchat.scene-particles.v1:${id}`;

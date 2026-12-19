@@ -120,7 +120,7 @@ defineExpose({ openSequence(id: string) { const item = props.config.sequences.fi
         <small>{{ s.steps.length }} 步 × {{ s.loopCount }} · {{ sequenceIssue(s, config, catalog) || s.triggers.flatMap(t => t.type === 'message' ? t.keywords : []).join(' / ') || '手动执行' }}</small>
       </button>
       <NButton quaternary size="small" title="本地预览" :disabled="!!sequenceIssue(s, config, catalog)" @click="emit('preview', s)"><NIcon :component="PlayerPlay" /></NButton>
-      <NButton v-if="live" quaternary size="small" title="在当前频道执行已保存的序列" :disabled="!playSaved(s.id)" @click="live.play('sequence', s.id)"><NIcon :component="Bolt" /></NButton>
+      <NButton v-if="live" quaternary size="small" :title="`在${live.scope === 'world' ? '整个世界' : '当前频道'}执行已保存的序列`" :disabled="!playSaved(s.id)" @click="live.play('sequence', s.id)"><NIcon :component="Bolt" /></NButton>
       <NButton quaternary size="small" title="删除序列" :disabled="!canEdit" @click="remove(s)"><NIcon :component="Trash" /></NButton>
     </div>
     <TheaterSequenceEditor v-model:show="show" :sequence="editing" :scenes="[]" :persistent-objects="{}" active-scene-id=""
