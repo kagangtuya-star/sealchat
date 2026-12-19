@@ -185,7 +185,7 @@ defineExpose({
         <n-tab name="template">演出模板</n-tab>
         <n-tab v-for="key in layers" :key="key" :name="key">{{ labels[key] }}</n-tab>
         <n-tab name="effect">特效</n-tab>
-        <n-tab name="sequence">序列</n-tab>
+        <n-tab name="sequence">自动化序列</n-tab>
       </n-tabs>
 
       <div class="wp-console__actions">
@@ -297,7 +297,7 @@ defineExpose({
           </TheaterEffectPanel>
         </section>
 
-        <section v-show="tab === 'sequence'" class="wp-console__pane wp-console__pane--sequences" aria-label="序列">
+        <section v-show="tab === 'sequence'" class="wp-console__pane wp-console__pane--sequences" aria-label="自动化序列">
           <WorldSequences ref="sequencePanel" :config="draft" :catalog="catalog" :can-edit="canEdit" :live="live"
             @change="editor.update({ sequences: $event })" @preview="preview.start" />
         </section>
