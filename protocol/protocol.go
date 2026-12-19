@@ -468,6 +468,7 @@ type EventName string
 
 const EventWorldGlassBackgroundUpdated EventName = "world-glass-background-updated"
 const EventWorldGlassForegroundUpdated EventName = "world-glass-foreground-updated"
+const EventWorldParticleEffectsUpdated EventName = "world-particle-effects-updated"
 
 type WorldGlassEventPayload struct {
 	WorldID  string `json:"worldId"`
@@ -620,9 +621,10 @@ type MessageReactionEvent struct {
 }
 
 type Event struct {
-	WorldPresentationController string                             `json:"worldPresentationController,omitempty"`
-	WorldPresentationPlayback   *WorldPresentationPlayback         `json:"worldPresentationPlayback,omitempty"`
+	WorldPresentationController string                              `json:"worldPresentationController,omitempty"`
+	WorldPresentationPlayback   *WorldPresentationPlayback          `json:"worldPresentationPlayback,omitempty"`
 	WorldGlass                  *WorldGlassEventPayload             `json:"worldGlass,omitempty"`
+	WorldParticleEffects        *WorldGlassEventPayload             `json:"worldParticleEffects,omitempty"`
 	ID                          int64                               `json:"id"`
 	Type                        EventName                           `json:"type"`
 	SelfID                      string                              `json:"selfID"`

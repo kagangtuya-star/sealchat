@@ -23,28 +23,38 @@ var (
 	glassColorPattern    = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 )
 
-type GlassLayer bool
+type GlassLayer struct {
+	prefix   string
+	expected *uint64
+}
 
-const (
-	GlassBackground GlassLayer = false
-	GlassForeground GlassLayer = true
+var (
+	GlassBackground     = GlassLayer{}
+	GlassForeground     = GlassLayer{prefix: "world_foreground"}
+	Particles           = GlassLayer{prefix: "world_particle"}
+	ErrParticleConflict = errors.New("particle revision conflict")
 )
 
+func (l GlassLayer) WithRevision(revision uint64) GlassLayer {
+	l.expected = &revision
+	return l
+}
+
 func (l GlassLayer) presets(tx *gorm.DB) *gorm.DB {
-	if l == GlassForeground {
-		return tx.Table("world_foreground_presets")
+	if l.prefix != "" {
+		return tx.Table(l.prefix + "_presets")
 	}
 	return tx
 }
 func (l GlassLayer) states(tx *gorm.DB) *gorm.DB {
-	if l == GlassForeground {
-		return tx.Table("world_foreground_states")
+	if l.prefix != "" {
+		return tx.Table(l.prefix + "_states")
 	}
 	return tx
 }
 func (l GlassLayer) triggers(tx *gorm.DB) *gorm.DB {
-	if l == GlassForeground {
-		return tx.Table("world_foreground_triggers")
+	if l.prefix != "" {
+		return tx.Table(l.prefix + "_triggers")
 	}
 	return tx
 }
@@ -108,10 +118,16 @@ func (l GlassLayer) normalize(raw json.RawMessage) (WorldGlassSettings, error) {
 
 type WorldGlassPreset struct {
 	model.WorldGlassPresetModel
-	Settings WorldGlassSettings `json:"settings"`
+	Settings  WorldGlassSettings `json:"settings"`
+	Particles *ParticleSettings  `json:"particles,omitempty"`
 }
 
 func (l GlassLayer) presetView(p model.WorldGlassPresetModel) (WorldGlassPreset, error) {
+	if l.prefix == Particles.prefix {
+		var settings ParticleSettings
+		err := json.Unmarshal([]byte(p.SettingsJSON), &settings)
+		return WorldGlassPreset{WorldGlassPresetModel: p, Particles: &settings}, err
+	}
 	s, err := l.normalize(json.RawMessage(p.SettingsJSON))
 	return WorldGlassPreset{WorldGlassPresetModel: p, Settings: s}, err
 }
@@ -276,8 +292,16 @@ func (l GlassLayer) mutate(worldID, userID string, mutate func(*gorm.DB, *model.
 		if err := l.states(tx).Clauses(clause.OnConflict{DoNothing: true}).Create(&model.WorldGlassStateModel{WorldID: worldID}).Error; err != nil {
 			return err
 		}
-		if err := l.states(tx).Model(&model.WorldGlassStateModel{}).Where("world_id = ?", worldID).Updates(map[string]any{"revision": gorm.Expr("revision + 1"), "updated_by": userID, "updated_at": time.Now()}).Error; err != nil {
-			return err
+		update := l.states(tx).Model(&model.WorldGlassStateModel{}).Where("world_id = ?", worldID)
+		if l.expected != nil {
+			update = update.Where("revision = ?", *l.expected)
+		}
+		result := update.Updates(map[string]any{"revision": gorm.Expr("revision + 1"), "updated_by": userID, "updated_at": time.Now()})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrParticleConflict
 		}
 		state, err := model.WorldGlassStateGet(l.states(tx), worldID)
 		if err != nil {
@@ -324,6 +348,11 @@ func (l GlassLayer) Save(worldID, userID, presetID string, in WorldGlassPresetIn
 		}
 		if p.Name == "" || utf8.RuneCountInString(p.Name) > 80 {
 			return fmt.Errorf("%w: 预设名称需为 1–80 字", ErrWorldGlassInvalid)
+		}
+		if l.prefix == Particles.prefix {
+			var err error
+			view, err = saveParticlePreset(tx, p, userID, in)
+			return err
 		}
 		if in.AttachmentID != nil {
 			p.AttachmentID = strings.TrimSpace(*in.AttachmentID)
@@ -391,6 +420,11 @@ func (l GlassLayer) Delete(worldID, userID, presetID string) (uint64, error) {
 		if state.ActivePresetID == presetID {
 			state.Enabled = false
 			state.ActivePresetID = ""
+		}
+		if l.prefix == Particles.prefix {
+			if err := releaseParticleAssets(tx, p); err != nil {
+				return err
+			}
 		}
 		return l.presets(tx).Delete(&p).Error
 	})

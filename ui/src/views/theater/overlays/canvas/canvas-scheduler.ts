@@ -9,6 +9,7 @@
 
 export interface FrameTask {
   fps: number
+  capped?: boolean
   run(dt: number, now: number): void
 }
 
@@ -39,6 +40,7 @@ class FrameScheduler {
   private running = false
   private listening = false
   private previousFrame = 0
+  private previousTick = 0
   private workEma = 0
   private intervalEma = 16.7
   private overBudgetSeconds = 0
@@ -82,6 +84,7 @@ class FrameScheduler {
     if (typeof document !== 'undefined' && document.hidden) return
     this.running = true
     this.previousFrame = 0
+    this.previousTick = 0
     for (const state of this.tasks.values()) state.last = -1
     this.handle = requestAnimationFrame(this.loop)
   }
@@ -96,9 +99,11 @@ class FrameScheduler {
     if (!this.running) return
     const started = performance.now()
     let ran = 0
+    let capped = false
     for (const state of this.tasks.values()) {
       const fps = state.task.fps
       if (fps <= 0) continue
+      if (state.task.capped) capped = true
       if (state.last < 0) {
         state.last = now
         state.task.run(0, now)
@@ -112,11 +117,14 @@ class FrameScheduler {
       state.task.run(Math.min(MAX_DT, elapsed / 1000), now)
       ran += 1
     }
-    if (ran) this.govern(performance.now() - started, now)
+    // A budgeted screen may deliberately draw only every second or third tick.
+    // Count that time for hysteresis, but not as browser frame lag.
+    if (ran) this.govern(performance.now() - started, now, capped && this.previousTick ? now - this.previousTick : undefined)
+    this.previousTick = now
     this.handle = requestAnimationFrame(this.loop)
   }
 
-  private govern(work: number, now: number) {
+  private govern(work: number, now: number, tickInterval?: number) {
     const interval = this.previousFrame ? now - this.previousFrame : 16.7
     this.previousFrame = now
     if (interval > 250) return
@@ -124,7 +132,7 @@ class FrameScheduler {
     this.sampleIndex = (this.sampleIndex + 1) % SAMPLE_COUNT
     this.sampleTotal = Math.min(SAMPLE_COUNT, this.sampleTotal + 1)
     this.workEma += (work - this.workEma) * 0.08
-    this.intervalEma += (interval - this.intervalEma) * 0.05
+    this.intervalEma += ((tickInterval ?? interval) - this.intervalEma) * 0.05
     const seconds = interval / 1000
     // A slow frame interval only counts against our budget when our own script work is
     // a meaningful share of it; otherwise the page or display is the bottleneck (or the

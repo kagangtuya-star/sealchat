@@ -60,6 +60,47 @@ type WorldForegroundPreset struct {
 
 type WorldForegroundState WorldGlassStateModel
 
+type WorldParticleState WorldGlassStateModel
+
+type WorldParticlePreset struct {
+	StringPKBaseModel
+	WorldID      string `gorm:"size:100;not null;index:idx_particle_order,priority:1"`
+	Name         string `gorm:"size:80;not null"`
+	SettingsJSON string `gorm:"type:text"`
+	SortOrder    int    `gorm:"default:0;index:idx_particle_order,priority:2"`
+	CreatedBy    string `gorm:"size:100"`
+	UpdatedBy    string `gorm:"size:100"`
+}
+
+type WorldParticleTrigger struct {
+	StringPKBaseModel
+	WorldID     string `gorm:"size:100;not null;uniqueIndex:idx_particle_trigger,priority:1"`
+	PresetID    string `gorm:"size:100;not null;index"`
+	TriggerType string `gorm:"size:32;not null;uniqueIndex:idx_particle_trigger,priority:2"`
+	TriggerKey  string `gorm:"size:120;not null;uniqueIndex:idx_particle_trigger,priority:3"`
+	ConfigJSON  string `gorm:"type:text"`
+	Enabled     bool
+	SortOrder   int    `gorm:"default:0"`
+	CreatedBy   string `gorm:"size:100"`
+	UpdatedBy   string `gorm:"size:100"`
+}
+
+// Private media is deliberately not addressable via the public attachments table.
+type ParticleAsset struct {
+	StringPKBaseModel
+	WorldID         string `gorm:"size:100;index"`
+	UserID          string `gorm:"size:100;index"`
+	MimeType        string `gorm:"size:64"`
+	Size            int64
+	StorageType     StorageType
+	ObjectKey       string
+	FallbackID      string `gorm:"size:100"`
+	IsFallback      bool
+	ReferencesCount int
+	ExpiresAt       *time.Time `gorm:"index"`
+	Deleting        bool
+}
+
 type WorldForegroundTrigger struct {
 	StringPKBaseModel
 	WorldID     string `gorm:"size:100;not null;uniqueIndex:idx_fg_trigger,priority:1"`

@@ -54,7 +54,7 @@ export const mountCanvasProgram = (
     reducedMotion: context.reducedMotion,
     systemReducedMotion: systemPrefersReducedMotion(),
     constrained: frameScheduler.constrained,
-    quality: () => frameScheduler.quality(),
+    quality: () => frameScheduler.quality() * (context.canvasBudget?.quality ?? 1),
   }
 
   let programId = ''
@@ -66,6 +66,7 @@ export const mountCanvasProgram = (
 
   const task: FrameTask = {
     fps: 0,
+    capped: !!context.canvasBudget,
     run(dt) {
       if (!instance || !surface || surface.width < 2 || surface.height < 2) return
       time += dt
@@ -86,7 +87,9 @@ export const mountCanvasProgram = (
     const cssHeight = host.clientHeight
     const dprCap = env.constrained ? 1 : 1.5
     const dpr = clamp(window.devicePixelRatio || 1, 0.5, dprCap)
-    const pixelRatio = dpr * instance.resolution
+    const budget = context.canvasBudget
+    const pixelRatio = Math.min(dpr * instance.resolution,
+      budget ? Math.sqrt(budget.pixels / Math.max(1, cssWidth * cssHeight)) : Infinity)
     const width = Math.max(1, Math.round(cssWidth * pixelRatio))
     const height = Math.max(1, Math.round(cssHeight * pixelRatio))
     if (surface && surface.width === width && surface.height === height && surface.cssWidth === cssWidth) return
@@ -99,8 +102,8 @@ export const mountCanvasProgram = (
   }
 
   const schedule = () => {
-    const wantsLoop = !!instance && instance.fps > 0 && !env.reducedMotion
-    task.fps = instance?.fps ?? 0
+    task.fps = Math.min(instance?.fps ?? 0, context.canvasBudget?.fps ?? Infinity)
+    const wantsLoop = task.fps > 0 && !env.reducedMotion
     if (wantsLoop && !scheduled) {
       frameScheduler.add(task)
       scheduled = true

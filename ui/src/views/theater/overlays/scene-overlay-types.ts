@@ -44,6 +44,8 @@ export type SceneOverlayControl =
 
 export interface SceneOverlayBuildContext {
   reducedMotion: boolean
+  canvasBudget?: { pixels: number, fps: number, quality: number }
+  onMediaError?: (id: string) => void
   resolveResourceUrl(resourceId: string, variant?: string): string
 }
 

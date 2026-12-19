@@ -150,6 +150,9 @@ func DBInit(cfg *utils.AppConfig) {
 	if err := db.AutoMigrate(&WorldForegroundPreset{}, &WorldForegroundState{}, &WorldForegroundTrigger{}, &ForegroundMedia{}); err != nil {
 		panic(fmt.Sprintf("初始化玻璃前景数据表失败: %v", err))
 	}
+	if err := db.AutoMigrate(&WorldParticlePreset{}, &WorldParticleState{}, &WorldParticleTrigger{}, &ParticleAsset{}); err != nil {
+		panic(fmt.Sprintf("初始化粒子特效数据表失败: %v", err))
+	}
 	db.AutoMigrate(&MessageModel{})
 	if err := db.AutoMigrate(&LogProjectModel{}, &LogRouteAliasModel{}, &LogMessageExclusionModel{}, &LogBookmarkModel{}); err != nil {
 		panic(fmt.Sprintf("初始化 LOG 工程数据表失败: %v", err))

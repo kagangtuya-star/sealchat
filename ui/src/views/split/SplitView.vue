@@ -8,6 +8,7 @@ import { debounce } from 'lodash-es';
 import ChatActionRibbon from '@/views/chat/components/ChatActionRibbon.vue';
 import GlassBackgroundPanel from '@/views/chat/components/GlassBackgroundPanel.vue';
 import { scenePanelOpen, sceneChannels } from '@/features/scene-overlay/foreground';
+import { invalidateParticles } from '@/features/scene-overlay/particles';
 import SplitHeader from '@/views/split/components/SplitHeader.vue';
 import SplitChannelSidebar, { type PaneId, type SplitChannelNode } from '@/views/split/components/SplitChannelSidebar.vue';
 import { replaceChannelTitle } from '@/stores/utils';
@@ -115,7 +116,7 @@ type EmbedRefreshPresenceMessage = {
 
 type EmbedWorldGlassInvalidatedMessage = {
   foreground?: boolean;
-  type: 'sealchat.embed.worldGlassInvalidated';
+  type: 'sealchat.embed.worldGlassInvalidated' | 'sealchat.embed.particlesInvalidated';
   worldId: string;
   revision: number;
 };
@@ -619,7 +620,7 @@ const handleEmbedMessage = (event: MessageEvent) => {
   const type = (data as any).type;
   if (typeof type !== 'string') return;
 
-  if (type === 'sealchat.embed.worldGlassInvalidated') {
+  if (type === 'sealchat.embed.worldGlassInvalidated' || type === 'sealchat.embed.particlesInvalidated') {
     const sourcePane = getChatPaneByMessageSource(event.source);
     if (!sourcePane) return;
     const msg = data as EmbedWorldGlassInvalidatedMessage;
@@ -629,7 +630,8 @@ const handleEmbedMessage = (event: MessageEvent) => {
       && typeof msg.revision === 'number'
       && Number.isFinite(msg.revision)
     ) {
-      const invalidate = msg.foreground === true ? foregroundWorld.invalidateWorldGlass : invalidateWorldGlass;
+      const invalidate = type === 'sealchat.embed.particlesInvalidated' ? invalidateParticles :
+        msg.foreground === true ? foregroundWorld.invalidateWorldGlass : invalidateWorldGlass;
       invalidate(msg.worldId.trim(), msg.revision);
     }
     return;

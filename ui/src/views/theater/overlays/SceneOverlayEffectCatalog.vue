@@ -11,6 +11,7 @@ import type { SceneOverlayCategory } from './scene-overlay-types'
 const emit = defineEmits<{
   add: [binding: StageSceneOverlayBinding]
 }>()
+const props = defineProps<{ search?: string }>()
 
 registerBuiltInSceneOverlayEffects()
 
@@ -25,8 +26,9 @@ const categories: SceneOverlayCategory[] = ['weather', 'environment', 'magic', '
 const groupedEffects = computed(() => categories.map((category) => ({
   category,
   label: categoryLabels[category],
-  effects: listSceneOverlayEffects().filter((definition) => definition.catalog !== false && definition.category === category),
-})))
+  effects: listSceneOverlayEffects().filter((definition) => definition.catalog !== false && definition.category === category &&
+    (!props.search || `${categoryLabels[category]} ${definition.name} ${definition.description}`.includes(props.search))),
+})).filter(group => group.effects.length))
 </script>
 
 <template>

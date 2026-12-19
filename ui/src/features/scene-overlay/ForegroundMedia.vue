@@ -3,7 +3,7 @@ import alphaProbe from './alpha-probe.webm?url';
 
 let alphaSupport: Promise<boolean> | undefined;
 // canPlayType cannot distinguish an opaque decoder from one that preserves alpha.
-function supportsAlpha() {
+export function supportsAlpha() {
   return alphaSupport ??= new Promise<boolean>(resolve => {
     const probe = document.createElement('video');
     const finish = (ok: boolean) => {

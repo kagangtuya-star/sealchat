@@ -84,6 +84,10 @@ func DefaultDatabaseCleanupTools() []DatabaseCleanupTool {
 			},
 		},
 		{
+			Name: "particle_asset_retention",
+			Run: cleanupParticleAssets,
+		},
+		{
 			Name: "theater_retention",
 			Run: func(now time.Time) (int64, error) {
 				result, err := RunTheaterRetention(now, 500)

@@ -6,6 +6,7 @@ import { normalizeGlassBackgroundSettings, type GlassBackgroundSettings } from '
 import { foregroundWorld } from '@/composables/useWorldGlassBackground';
 import { useScreenOverlayStore } from '@/features/screen-overlay/store';
 import type { GlassBackgroundChannelNode } from '@/views/chat/components/glassBackgroundTypes';
+import { useParticles, visibleParticles } from './particles';
 
 export const scenePanelOpen = ref(false);
 export const sceneChannels = shallowRef<GlassBackgroundChannelNode[]>();
@@ -49,6 +50,7 @@ export function useSceneOverlayRuntime() {
     ['home', 'world-channel', 'split'].includes(String(route.name)));
   // Embedded chat forwards world invalidations, but never fetches or renders a second layer.
   foregroundWorld.useRuntime(() => active.value ? user.info.id : '');
+  useParticles(() => active.value ? user.info.id : '');
   if (window.parent !== window) return;
   watch(() => active.value ? user.info.id : '', (id, _, cleanup) => {
     scenePanelOpen.value = temporarilyHidden.value = false;
@@ -86,7 +88,7 @@ export function useSceneOverlayRuntime() {
     });
   }, { immediate: true });
   watch([active, () => user.info.id, scenePanelOpen,
-    () => !temporarilyHidden.value && effective.value.enabled && !!effective.value.attachmentId],
+    () => visibleParticles.value.length > 0 || (!temporarilyHidden.value && effective.value.enabled && !!effective.value.attachmentId)],
   ([enabled, , panel, render]) => {
     if (enabled && (panel || render)) overlay.open('scene-overlay', { input: 'passthrough' });
     else void overlay.close('scene-overlay');

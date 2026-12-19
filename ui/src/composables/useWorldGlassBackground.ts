@@ -2,6 +2,7 @@ import { computed, onBeforeUnmount, readonly, shallowRef, watch } from 'vue';
 import { api } from '@/stores/_config';
 import { chatEvent, useChatStore } from '@/stores/chat';
 import type { GlassBackgroundSettings } from './useGlassBackground';
+import { acceptParticles, changeParticleContext, refreshParticles, type ParticleState } from '@/features/scene-overlay/particles';
 
 export type WorldGlassAppearance = Omit<GlassBackgroundSettings, 'enabled' | 'attachmentId'>;
 export interface WorldGlassPreset {
@@ -56,13 +57,20 @@ function createWorldGlass(foreground: boolean) {
     const { worldId, channelId } = context;
     if (!worldId) { state.value = null; return; }
     try {
-      const { data } = await api.get<WorldGlassEffectiveState>(base(worldId), { params: { channelId } });
+      const { data } = await api.get<WorldGlassEffectiveState & { particles?: ParticleState }>(base(worldId), {
+        params: { channelId, include: foreground ? 'particles' : undefined },
+      });
+      if (foreground && token === generation) {
+        acceptParticles(data.particles);
+        delete data.particles;
+      }
       if (token !== generation || data.worldId !== worldId || data.channelId !== channelId || data.revision < wantedRevision) return;
       wantedRevision = data.revision;
       state.value = data;
       loadError.value = '';
     } catch {
       if (token !== generation) return;
+      if (foreground) void refreshParticles();
       if (state.value?.worldId !== worldId) state.value = null;
       loadError.value = state.value
         ? `${title}加载失败，已保留当前${title}`
@@ -86,6 +94,7 @@ function createWorldGlass(foreground: boolean) {
     const stop = watch([() => runtimeContext.value.worldId, () => runtimeContext.value.channelId, session], ([worldId, channelId, account], previous) => {
       const worldChanged = context.worldId !== worldId.trim() || previous?.[2] !== account;
       context = { worldId: worldId.trim(), channelId: channelId.trim() };
+      if (foreground) changeParticleContext(context, worldChanged);
       if (worldChanged) wantedRevision = 0;
       if (worldChanged || foreground) state.value = null;
       loadError.value = '';
