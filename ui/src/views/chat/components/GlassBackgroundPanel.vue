@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { useDraggable, useResizeObserver, useWindowSize } from '@vueuse/core';
+import { useDraggable, usePreferredReducedMotion, useResizeObserver, useWindowSize } from '@vueuse/core';
 import { NButton, NSwitch, NTabs, NTabPane } from 'naive-ui';
 import { useGlassBackground } from '@/composables/useGlassBackground';
 import GlassBackgroundEditor from './GlassBackgroundEditor.vue';
 import WorldGlassPresetManager from './WorldGlassPresetManager.vue';
 import type { GlassBackgroundChannelNode } from './glassBackgroundTypes';
+import PersonalForeground from '@/features/scene-overlay/PersonalForeground.vue';
+import { allowReducedMotionVideo, temporarilyHidden } from '@/features/scene-overlay/foreground';
 
 const props = defineProps<{
+  portal?: HTMLElement;
   worldId?: string;
   channelId?: string;
   channelTree?: GlassBackgroundChannelNode[];
@@ -18,7 +21,10 @@ const panelRef = ref<HTMLElement>();
 const handleRef = ref<HTMLElement>();
 const minimized = ref(false);
 const { width, height } = useWindowSize();
-const key = 'sealchat.glass-background.panel.v1';
+const key = props.portal ? 'sealchat.scene-overlay.panel.v1' : 'sealchat.glass-background.panel.v1';
+const title = props.portal ? '场景叠加' : '玻璃背景';
+const tab = ref('foreground');
+const motion = usePreferredReducedMotion();
 const { x, y } = useDraggable(panelRef, {
   handle: handleRef, initialValue: { x: 24, y: 80 }, preventDefault: true,
   onStart: (_, event) => {
@@ -54,23 +60,36 @@ onBeforeUnmount(persist);
 </script>
 
 <template>
-  <Teleport to="body">
-    <section ref="panelRef" class="sc-glass-settings-panel" role="dialog" aria-label="玻璃背景" :style="{ left: `max(${x}px, env(safe-area-inset-left))`, top: `max(${y}px, env(safe-area-inset-top))` }">
+  <Teleport :to="portal || 'body'">
+    <section ref="panelRef" class="sc-glass-settings-panel" :data-overlay-hit="portal ? '' : undefined" role="dialog" :aria-label="title" :style="{ left: `max(${x}px, env(safe-area-inset-left))`, top: `max(${y}px, env(safe-area-inset-top))` }">
       <header ref="handleRef" class="sc-glass-settings-panel__header">
-        <strong>玻璃背景</strong>
+        <strong>{{ title }}</strong>
         <NButton quaternary size="small" :aria-label="minimized ? '展开' : '最小化'" @click="minimized = !minimized">{{ minimized ? '＋' : '—' }}</NButton>
         <NButton quaternary size="small" aria-label="关闭" @click="emit('close')">×</NButton>
       </header>
       <div v-show="!minimized" class="sc-glass-settings-panel__body">
-        <NTabs type="line" animated>
-          <NTabPane name="personal" tab="个人背景">
+        <NTabs v-if="portal" v-model:value="tab" type="line">
+          <NTabPane name="foreground" tab="玻璃前景">
+            <div class="sc-glass-settings-panel__row"><span>本机暂时隐藏前景</span><NSwitch v-model:value="temporarilyHidden" /></div>
+            <div v-if="motion === 'reduce'" class="sc-glass-settings-panel__row">
+              <span>系统减少动态时仍播放 WebM</span>
+              <NSwitch v-model:value="allowReducedMotionVideo" aria-label="系统减少动态时仍播放 WebM" />
+            </div>
+          </NTabPane>
+          <NTabPane name="particles" tab="粒子特效"><div style="height: 120px" /></NTabPane>
+        </NTabs>
+        <NTabs v-if="tab === 'foreground'" :type="portal ? 'segment' : 'line'" animated>
+          <NTabPane v-if="portal" name="personal" tab="个人前景">
+            <PersonalForeground :portal="portal" :channel-id="channelId" :world-id="worldId" />
+          </NTabPane>
+          <NTabPane v-else name="personal" tab="个人背景">
             <p v-if="worldGlassState?.enabled && worldGlassState.preset">当前由世界预设统一设置，以下个人设置会保留。</p>
             <div class="sc-glass-settings-panel__row"><span>启用玻璃背景</span><NSwitch :value="settings.enabled" @update:value="update({ enabled: $event })" /></div>
             <GlassBackgroundEditor :settings="settings" @update="update" />
             <NButton size="small" @click="reset">恢复默认参数</NButton>
           </NTabPane>
           <NTabPane name="world" tab="世界预设">
-            <WorldGlassPresetManager :world-id="props.worldId" :channel-id="props.channelId" :channel-tree="props.channelTree" />
+            <WorldGlassPresetManager :portal="portal" :world-id="props.worldId" :channel-id="props.channelId" :channel-tree="props.channelTree" />
           </NTabPane>
         </NTabs>
       </div>
@@ -82,6 +101,8 @@ onBeforeUnmount(persist);
 .sc-glass-settings-panel { position: fixed; z-index: 3200; width: 380px; max-width: calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)); max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--sc-border-strong); border-radius: 12px; background: var(--sc-bg-elevated); color: var(--sc-text-primary); box-shadow: 0 12px 36px #0003; }
 .sc-glass-settings-panel__header { display: flex; align-items: center; gap: 4px; padding: 10px 12px; flex-shrink: 0; cursor: grab; touch-action: none; user-select: none; border-bottom: 1px solid var(--sc-border-mute); }
 .sc-glass-settings-panel__header strong { flex: 1; }
+.sc-glass-settings-panel[data-overlay-hit] { z-index: 100; }
+.sc-glass-settings-panel[data-overlay-hit] :deep(.n-tabs) { flex-shrink: 0; }
 .sc-glass-settings-panel__body { padding: 16px; overflow-y: auto; min-height: 0; display: flex; flex-direction: column; gap: 14px; }
 .sc-glass-settings-panel__row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .sc-glass-settings-panel__body :deep(.n-tab-pane) { display: flex; flex-direction: column; gap: 14px; }

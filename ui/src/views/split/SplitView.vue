@@ -7,6 +7,7 @@ import { useWindowSize } from '@vueuse/core';
 import { debounce } from 'lodash-es';
 import ChatActionRibbon from '@/views/chat/components/ChatActionRibbon.vue';
 import GlassBackgroundPanel from '@/views/chat/components/GlassBackgroundPanel.vue';
+import { scenePanelOpen, sceneChannels } from '@/features/scene-overlay/foreground';
 import SplitHeader from '@/views/split/components/SplitHeader.vue';
 import SplitChannelSidebar, { type PaneId, type SplitChannelNode } from '@/views/split/components/SplitChannelSidebar.vue';
 import { replaceChannelTitle } from '@/stores/utils';
@@ -15,6 +16,7 @@ import { useAudioStudioStore } from '@/stores/audioStudio';
 import { characterApiUnsupportedText } from '@/stores/characterCard';
 import {
   clearWorldGlassExternalContext,
+  foregroundWorld,
   invalidateWorldGlass,
   setWorldGlassExternalContext,
 } from '@/composables/useWorldGlassBackground';
@@ -112,6 +114,7 @@ type EmbedRefreshPresenceMessage = {
 };
 
 type EmbedWorldGlassInvalidatedMessage = {
+  foreground?: boolean;
   type: 'sealchat.embed.worldGlassInvalidated';
   worldId: string;
   revision: number;
@@ -365,6 +368,7 @@ const glassContextPane = computed<PaneState | null>(() => {
   return null;
 });
 const glassChannelTree = computed(() => glassContextPane.value?.channelTree || []);
+watch(glassChannelTree, tree => { sceneChannels.value = tree; }, { immediate: true });
 const effectiveTargetPaneId = computed<PaneId>(() => (operationTarget.value === 'follow' ? activePaneId.value : operationTarget.value));
 const operationPane = computed(() => (effectiveTargetPaneId.value === 'A' ? paneA : paneB));
 const effectiveAudioPaneId = computed<PaneId>(() => {
@@ -625,7 +629,8 @@ const handleEmbedMessage = (event: MessageEvent) => {
       && typeof msg.revision === 'number'
       && Number.isFinite(msg.revision)
     ) {
-      invalidateWorldGlass(msg.worldId.trim(), msg.revision);
+      const invalidate = msg.foreground === true ? foregroundWorld.invalidateWorldGlass : invalidateWorldGlass;
+      invalidate(msg.worldId.trim(), msg.revision);
     }
     return;
   }
@@ -660,7 +665,11 @@ const handleEmbedMessage = (event: MessageEvent) => {
     if (typeof msg.channelId === 'string') target.channelId = msg.channelId;
     if (typeof msg.channelName === 'string') target.channelName = msg.channelName;
     if (typeof msg.channelPermType === 'string') target.channelPermType = msg.channelPermType;
-    if (typeof msg.connectState === 'string') target.connectState = msg.connectState;
+    if (typeof msg.connectState === 'string') {
+      if (msg.connectState === 'connected' && (target.connectState === 'reconnecting' || target.connectState === 'disconnected')
+        && glassContextPane.value?.id === target.id) void foregroundWorld.loadWorldGlassEffective();
+      target.connectState = msg.connectState;
+    }
     if (typeof msg.onlineMembersCount === 'number') target.onlineMembersCount = msg.onlineMembersCount;
     if (Array.isArray(msg.members)) target.members = msg.members;
     if (msg.presenceMap && typeof msg.presenceMap === 'object') target.presenceMap = msg.presenceMap;
@@ -1104,6 +1113,7 @@ onBeforeUnmount(() => {
   persistSplitSessionNow();
   schedulePersistSplitSession.cancel();
   clearWorldGlassExternalContext();
+  sceneChannels.value = undefined;
   audioStudio.setPlaybackAuthority(true);
   window.removeEventListener('message', handleEmbedMessage);
 });
@@ -1211,6 +1221,9 @@ watch(
               :gallery-active="false"
               :display-active="false"
               :glass-background-active="glassBackgroundPanelVisible"
+              scene-overlay-enabled
+              :scene-overlay-active="scenePanelOpen"
+              @open-scene-overlay="scenePanelOpen = true"
               :favorite-active="false"
               :channel-images-active="false"
               :can-import="activePane.canImport"

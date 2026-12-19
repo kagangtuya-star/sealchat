@@ -16,6 +16,7 @@ import {
   ScreenShare as ScreenDrawIcon,
   MoodSmile as EmojiIcon,
   Palette,
+  Stack,
   Photo as PhotoIcon,
   Star as StarIcon,
   Stars as PresentationIcon,
@@ -64,6 +65,8 @@ interface Props {
   galleryActive?: boolean
   displayActive?: boolean
   glassBackgroundActive?: boolean
+  sceneOverlayActive?: boolean
+  sceneOverlayEnabled?: boolean
   shortcutCommandActive?: boolean
   favoriteActive?: boolean
   messageFavoritesEnabled?: boolean
@@ -122,6 +125,7 @@ interface Emits {
   (e: 'open-gallery'): void
   (e: 'open-display-settings'): void
   (e: 'open-glass-background'): void
+  (e: 'open-scene-overlay'): void
   (e: 'open-shortcut-command'): void
   (e: 'open-favorites'): void
   (e: 'open-message-favorites'): void
@@ -302,6 +306,9 @@ const defaultActionButtons = computed<ActionButton[]>(() => {
   }
 
   buttons.push({ key: 'glass-background', label: '玻璃背景', icon: Palette, emitEvent: 'open-glass-background', activeKey: 'glassBackgroundActive' })
+  if (props.sceneOverlayEnabled) {
+    buttons.push({ key: 'scene-overlay', label: '场景叠加', icon: Stack, emitEvent: 'open-scene-overlay', activeKey: 'sceneOverlayActive' })
+  }
   buttons.push({ key: 'shortcut-command', label: '快捷命令', icon: ShortcutCommandIcon, emitEvent: 'open-shortcut-command', activeKey: 'shortcutCommandActive' })
   buttons.push({ key: 'log-layout-management', label: 'LOG 排版', icon: LogLayoutIcon, emitEvent: 'open-log-layout-management', activeKey: 'worldManagementActive' })
   buttons.push({ key: 'observer-link-management', label: '旁观链接', icon: ObserverLinkIcon, emitEvent: 'open-observer-link-management', activeKey: 'worldManagementActive' })

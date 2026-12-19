@@ -45,6 +45,40 @@ type WorldGlassTriggerModel struct {
 
 func (*WorldGlassTriggerModel) TableName() string { return "world_glass_triggers" }
 
+// Keep the background's existing index names. SQLite and PostgreSQL require
+// distinct names for the foreground's composite indexes.
+type WorldForegroundPreset struct {
+	StringPKBaseModel
+	WorldID      string `gorm:"size:100;not null;index:idx_fg_order,priority:1"`
+	Name         string `gorm:"size:80;not null"`
+	AttachmentID string `gorm:"size:100;index"`
+	SettingsJSON string `gorm:"type:text"`
+	SortOrder    int    `gorm:"default:0;index:idx_fg_order,priority:2"`
+	CreatedBy    string `gorm:"size:100"`
+	UpdatedBy    string `gorm:"size:100"`
+}
+
+type WorldForegroundState WorldGlassStateModel
+
+type WorldForegroundTrigger struct {
+	StringPKBaseModel
+	WorldID     string `gorm:"size:100;not null;uniqueIndex:idx_fg_trigger,priority:1"`
+	PresetID    string `gorm:"size:100;not null;index"`
+	TriggerType string `gorm:"size:32;not null;uniqueIndex:idx_fg_trigger,priority:2"`
+	TriggerKey  string `gorm:"size:120;not null;uniqueIndex:idx_fg_trigger,priority:3"`
+	ConfigJSON  string `gorm:"type:text"`
+	Enabled     bool
+	SortOrder   int    `gorm:"default:0"`
+	CreatedBy   string `gorm:"size:100"`
+	UpdatedBy   string `gorm:"size:100"`
+}
+
+type ForegroundMedia struct {
+	AttachmentID         string `gorm:"primaryKey;size:100" json:"attachmentId"`
+	FallbackAttachmentID string `gorm:"size:100" json:"fallbackAttachmentId,omitempty"`
+	MimeType             string `gorm:"size:64" json:"mimeType"`
+}
+
 func WorldGlassStateGet(db *gorm.DB, worldID string) (WorldGlassStateModel, error) {
 	state := WorldGlassStateModel{WorldID: worldID}
 	err := db.Where("world_id = ?", worldID).Find(&state).Error

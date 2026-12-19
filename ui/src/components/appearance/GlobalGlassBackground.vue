@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { useGlassBackground, useGlassBackgroundRuntime } from '@/composables/useGlassBackground';
 import { useWorldGlassBackgroundRuntime } from '@/composables/useWorldGlassBackground';
+import { useSceneOverlayRuntime } from '@/features/scene-overlay/foreground';
 import { buildBackgroundImageStyle, buildBackgroundOverlayStyle } from '@/utils/backgroundPresentation';
 
 const { effectiveSettings: settings } = useGlassBackground();
@@ -11,6 +12,7 @@ const presentation = computed(() => ({
 }));
 useGlassBackgroundRuntime();
 useWorldGlassBackgroundRuntime();
+useSceneOverlayRuntime();
 const imageStyle = computed(() => ({
   ...buildBackgroundImageStyle(settings.value.attachmentId, { ...presentation.value, blur: 0 }),
   inset: 0,

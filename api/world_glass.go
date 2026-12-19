@@ -10,18 +10,69 @@ import (
 	"sealchat/service"
 )
 
+type glassHandlers struct {
+	service.GlassLayer
+	event protocol.EventName
+}
+
 func BindWorldGlassRoutes(group fiber.Router) {
-	group.Get("/worlds/:worldId/glass-background", worldGlassEffectiveHandler)
-	group.Get("/worlds/:worldId/glass-presets", worldGlassListHandler)
-	group.Post("/worlds/:worldId/glass-presets", worldGlassPresetSaveHandler)
-	group.Patch("/worlds/:worldId/glass-presets/:presetId", worldGlassPresetSaveHandler)
-	group.Delete("/worlds/:worldId/glass-presets/:presetId", worldGlassMutationHandler("preset-delete"))
-	group.Put("/worlds/:worldId/glass-presets/:presetId/channel-triggers", worldGlassMutationHandler("channel-triggers-replace"))
-	group.Post("/worlds/:worldId/glass-background/activate", worldGlassMutationHandler("activate"))
-	group.Post("/worlds/:worldId/glass-background/disable", worldGlassMutationHandler("disable"))
-	group.Post("/worlds/:worldId/glass-triggers", worldGlassMutationHandler("trigger-save"))
-	group.Patch("/worlds/:worldId/glass-triggers/:triggerId", worldGlassMutationHandler("trigger-save"))
-	group.Delete("/worlds/:worldId/glass-triggers/:triggerId", worldGlassMutationHandler("trigger-delete"))
+	group.Post("/glass-foreground/media", uploadGlassForeground)
+	bg := glassHandlers{service.GlassBackground, protocol.EventWorldGlassBackgroundUpdated}
+	fg := glassHandlers{service.GlassForeground, protocol.EventWorldGlassForegroundUpdated}
+	bg.bind(group, "/worlds/:worldId/glass-background", "/worlds/:worldId/glass-presets")
+	fg.bind(group, "/worlds/:worldId/glass-foreground", "/worlds/:worldId/glass-foreground/presets")
+	group.Post("/worlds/:worldId/glass-triggers", bg.mutation("trigger-save"))
+	group.Patch("/worlds/:worldId/glass-triggers/:triggerId", bg.mutation("trigger-save"))
+	group.Delete("/worlds/:worldId/glass-triggers/:triggerId", bg.mutation("trigger-delete"))
+}
+
+func uploadGlassForeground(c *fiber.Ctx) error {
+	user := getCurUser(c)
+	if user == nil {
+		return c.SendStatus(fiber.StatusUnauthorized)
+	}
+	channelID := c.Get("ChannelId")
+	if channelID != "" {
+		if _, err := service.ResolveChannelIdentityActor(channelID, user.ID, ""); err != nil {
+			return handleChannelIdentityActorErr(c, err)
+		}
+	}
+	file, err := c.FormFile("file")
+	limit := appConfig.ImageSizeLimit * 1024
+	if limit <= 0 {
+		limit = 20 << 20
+	}
+	if err != nil || file.Size <= 0 || file.Size > limit {
+		return c.Status(400).JSON(fiber.Map{"message": "前景文件为空或超过大小限制"})
+	}
+	src, err := file.Open()
+	if err != nil {
+		return c.SendStatus(400)
+	}
+	defer src.Close()
+	media, err := service.UploadGlassForeground(c.Context(), user.ID, channelID, src, limit)
+	switch {
+	case errors.Is(err, service.ErrForegroundBusy):
+		return c.Status(429).JSON(fiber.Map{"message": "前景处理繁忙，请稍后重试"})
+	case errors.Is(err, service.ErrForegroundProcessor):
+		return c.Status(503).JSON(fiber.Map{"message": "处理 WebM 需要服务器配置 FFmpeg 和 FFprobe"})
+	case errors.Is(err, service.ErrWorldGlassInvalid):
+		return c.Status(400).JSON(fiber.Map{"message": "素材无效或超限，WebM 需为无音轨、带透明通道的 VP8 或 VP9 视频"})
+	case err != nil:
+		return c.Status(500).JSON(fiber.Map{"message": "前景素材保存失败"})
+	}
+	return c.JSON(media)
+}
+
+func (h glassHandlers) bind(group fiber.Router, base, presets string) {
+	group.Get(base, h.effective)
+	group.Get(presets, h.list)
+	group.Post(presets, h.save)
+	group.Patch(presets+"/:presetId", h.save)
+	group.Delete(presets+"/:presetId", h.mutation("preset-delete"))
+	group.Put(presets+"/:presetId/channel-triggers", h.mutation("channel-triggers-replace"))
+	group.Post(base+"/activate", h.mutation("activate"))
+	group.Post(base+"/disable", h.mutation("disable"))
 }
 
 func worldGlassError(c *fiber.Ctx, err error) error {
@@ -39,7 +90,7 @@ func worldGlassError(c *fiber.Ctx, err error) error {
 	return c.Status(status).JSON(fiber.Map{"message": message})
 }
 
-func worldGlassEffectiveHandler(c *fiber.Ctx) error {
+func (h glassHandlers) effective(c *fiber.Ctx) error {
 	user := getCurUser(c)
 	if user == nil {
 		return c.SendStatus(fiber.StatusUnauthorized)
@@ -49,7 +100,7 @@ func worldGlassEffectiveHandler(c *fiber.Ctx) error {
 	if err != nil {
 		return worldGlassError(c, err)
 	}
-	state, err := service.ResolveWorldGlassEffectivePreset(service.WorldGlassTriggerContext{WorldID: worldID, ChannelID: c.Query("channelId")})
+	state, err := h.Resolve(service.WorldGlassTriggerContext{WorldID: worldID, ChannelID: c.Query("channelId")})
 	if err != nil {
 		return worldGlassError(c, err)
 	}
@@ -58,12 +109,12 @@ func worldGlassEffectiveHandler(c *fiber.Ctx) error {
 	return c.JSON(state)
 }
 
-func worldGlassListHandler(c *fiber.Ctx) error {
+func (h glassHandlers) list(c *fiber.Ctx) error {
 	user := getCurUser(c)
 	if user == nil {
 		return c.SendStatus(fiber.StatusUnauthorized)
 	}
-	result, err := service.WorldGlassPresetList(c.Params("worldId"), user.ID)
+	result, err := h.List(c.Params("worldId"), user.ID)
 	if err != nil {
 		return worldGlassError(c, err)
 	}
@@ -71,12 +122,12 @@ func worldGlassListHandler(c *fiber.Ctx) error {
 	return c.JSON(result)
 }
 
-func worldGlassBroadcast(worldID string, revision uint64) {
+func (h glassHandlers) broadcast(worldID string, revision uint64) {
 	ctx := &ChatContext{UserId2ConnInfo: userId2ConnInfoGlobal}
-	ctx.BroadcastEventInWorld(worldID, &protocol.Event{Type: protocol.EventWorldGlassBackgroundUpdated, WorldGlass: &protocol.WorldGlassEventPayload{WorldID: worldID, Revision: revision}})
+	ctx.BroadcastEventInWorld(worldID, &protocol.Event{Type: h.event, WorldGlass: &protocol.WorldGlassEventPayload{WorldID: worldID, Revision: revision}})
 }
 
-func worldGlassPresetSaveHandler(c *fiber.Ctx) error {
+func (h glassHandlers) save(c *fiber.Ctx) error {
 	user := getCurUser(c)
 	if user == nil {
 		return c.SendStatus(fiber.StatusUnauthorized)
@@ -85,15 +136,15 @@ func worldGlassPresetSaveHandler(c *fiber.Ctx) error {
 	if err := c.BodyParser(&body); err != nil {
 		return worldGlassError(c, service.ErrWorldGlassInvalid)
 	}
-	preset, revision, err := service.WorldGlassPresetSave(c.Params("worldId"), user.ID, c.Params("presetId"), body)
+	preset, revision, err := h.Save(c.Params("worldId"), user.ID, c.Params("presetId"), body)
 	if err != nil {
 		return worldGlassError(c, err)
 	}
-	worldGlassBroadcast(c.Params("worldId"), revision)
+	h.broadcast(c.Params("worldId"), revision)
 	return c.JSON(fiber.Map{"preset": preset, "revision": revision})
 }
 
-func worldGlassMutationHandler(action string) fiber.Handler {
+func (h glassHandlers) mutation(action string) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		user := getCurUser(c)
 		if user == nil {
@@ -104,9 +155,9 @@ func worldGlassMutationHandler(action string) fiber.Handler {
 		var err error
 		switch action {
 		case "preset-delete":
-			revision, err = service.WorldGlassPresetDelete(worldID, user.ID, c.Params("presetId"))
+			revision, err = h.Delete(worldID, user.ID, c.Params("presetId"))
 		case "disable":
-			revision, err = service.WorldGlassDisable(worldID, user.ID)
+			revision, err = h.Disable(worldID, user.ID)
 		case "activate":
 			var body struct {
 				PresetID string `json:"presetId"`
@@ -114,7 +165,7 @@ func worldGlassMutationHandler(action string) fiber.Handler {
 			if err := c.BodyParser(&body); err != nil || body.PresetID == "" {
 				return worldGlassError(c, service.ErrWorldGlassInvalid)
 			}
-			revision, err = service.WorldGlassActivatePreset(worldID, user.ID, body.PresetID)
+			revision, err = h.Activate(worldID, user.ID, body.PresetID)
 		case "trigger-save":
 			var body service.WorldGlassTriggerInput
 			if err := c.BodyParser(&body); err != nil {
@@ -131,12 +182,12 @@ func worldGlassMutationHandler(action string) fiber.Handler {
 			if err := c.BodyParser(&body); err != nil || body.ChannelIDs == nil || body.Enabled == nil {
 				return worldGlassError(c, service.ErrWorldGlassInvalid)
 			}
-			revision, err = service.WorldGlassChannelTriggersReplace(worldID, user.ID, c.Params("presetId"), body.ChannelIDs, *body.Enabled)
+			revision, err = h.ReplaceChannels(worldID, user.ID, c.Params("presetId"), body.ChannelIDs, *body.Enabled)
 		}
 		if err != nil {
 			return worldGlassError(c, err)
 		}
-		worldGlassBroadcast(worldID, revision)
+		h.broadcast(worldID, revision)
 		return c.JSON(fiber.Map{"revision": revision})
 	}
 }

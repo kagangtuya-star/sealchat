@@ -1,11 +1,20 @@
 # 屏幕叠加层与共享屏幕画板
 
-本文说明两部分：
+本文说明三部分：
 
 1. **屏幕叠加层（Screen Overlay）**：一个通用的前端宿主，让应用以透明图层覆盖在整个浏览器页面之上。
 2. **共享屏幕画板**：第一个叠加层应用。主持人开始共享后，世界成员可以直接在各自屏幕上标注，笔迹实时同步。
+3. **场景叠加**：普通聊天与分屏的玻璃前景，位于画板下方，素材本身始终穿透。粒子特效页签暂留空。
 
-以当前代码为准：前端位于 `ui/src/features/screen-overlay/` 与 `ui/src/features/screen-drawing/`，后端位于 `protocol/world_screen_board.go`、`service/world_screen_board.go`、`api/world_screen_board.go`。
+画板前端位于 `ui/src/features/screen-overlay/` 与 `ui/src/features/screen-drawing/`，后端位于 `protocol/world_screen_board.go`、`service/world_screen_board.go`、`api/world_screen_board.go`。
+
+## 场景叠加
+
+「玻璃背景」后的「场景叠加」打开独立悬浮面板。每个账号在本浏览器可保存 20 个个人预设。世界所有者、管理员可设置 20 个世界预设，每个最多绑定 100 个频道。世界启用时频道规则优先于默认预设，停用后恢复个人设置。本机暂时隐藏不修改预设。分屏由父窗口按玻璃背景的频道上下文渲染一次。小剧场、回放及嵌入页不渲染。
+
+- `POST /api/v1/glass-foreground/media`：登录后以 multipart `file` 上传，沿用附件大小限制与可选 `ChannelId`。PNG、JPEG、WebP、GIF、APNG 走图片路径；透明 WebM 需无音轨、VP8/VP9 及服务端 FFmpeg、FFprobe。返回 `attachmentId`、`mimeType` 及可选 `fallbackAttachmentId`。世界预设大图与列表在可见时播放前景素材，离屏后卸载预览视频。“系统减少动态时仍播放 WebM”默认开启，只影响本机当前账号，不随世界预设同步。关闭后会遵循系统偏好；不支持透明视频或播放失败时使用静态回退图。
+- 世界接口基址为 `/api/v1/worlds/:worldId/glass-foreground`。`GET ?channelId=...` 取有效值，`GET/POST /presets` 列表或新建，`PATCH/DELETE /presets/:presetId` 编辑或删除，`PUT /presets/:presetId/channel-triggers` 用 `{channelIds, enabled}` 替换频道规则，`POST /activate` 用 `{presetId}` 切换默认，`POST /disable` 停用。
+- 预设沿用背景的 `{name, attachmentId, settings}`，附件必须经过前景上传校验，布局额外支持 `stretch`。`world-glass-foreground-updated` 事件携带 `worldGlass: {worldId, revision}`，版本与背景独立；重连后重新读取有效值。前端实现见 `ui/src/features/scene-overlay/`。
 
 ## 1. 使用方式
 

@@ -467,6 +467,7 @@ type Argv struct {
 type EventName string
 
 const EventWorldGlassBackgroundUpdated EventName = "world-glass-background-updated"
+const EventWorldGlassForegroundUpdated EventName = "world-glass-foreground-updated"
 
 type WorldGlassEventPayload struct {
 	WorldID  string `json:"worldId"`

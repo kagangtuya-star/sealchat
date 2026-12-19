@@ -1,21 +1,25 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, h, onBeforeUnmount, ref, watch } from 'vue';
 import { NButton, NDropdown, NIcon, NInput, NSelect, NSwitch, useDialog, useMessage } from 'naive-ui';
 import { Dots } from '@vicons/tabler';
 import { api } from '@/stores/_config';
 import { useChatStore } from '@/stores/chat';
 import { resolveAttachmentUrl } from '@/composables/useAttachmentResolver';
 import { normalizeGlassBackgroundSettings, type GlassBackgroundSettings } from '@/composables/useGlassBackground';
-import { worldGlassState, worldGlassLoadError, worldGlassURL, loadWorldGlassEffective, invalidateWorldGlass,
+import { backgroundWorld, foregroundWorld,
   type WorldGlassPreset, type WorldGlassManagement } from '@/composables/useWorldGlassBackground';
 import GlassBackgroundEditor from './GlassBackgroundEditor.vue';
 import type { GlassBackgroundChannelNode } from './glassBackgroundTypes';
 
 const props = defineProps<{
+  portal?: HTMLElement;
   worldId?: string;
   channelId?: string;
   channelTree?: GlassBackgroundChannelNode[];
 }>();
+const { worldGlassState, worldGlassLoadError, base, presets, loadWorldGlassEffective, invalidateWorldGlass } =
+  props.portal ? foregroundWorld : backgroundWorld;
+const layerName = props.portal ? '前景' : '背景';
 const chat = useChatStore();
 const message = useMessage();
 const dialog = useDialog();
@@ -95,7 +99,7 @@ async function load() {
   if (!id || !canManage.value) { management.value = null; return; }
   loading.value = true;
   try {
-    const { data } = await api.get<WorldGlassManagement>(`${worldGlassURL(id)}/glass-presets`);
+    const { data } = await api.get<WorldGlassManagement>(presets(id));
     if (token === generation && alive) {
       management.value = data;
       error.value = '';
@@ -105,26 +109,24 @@ async function load() {
   finally { if (token === generation && alive) loading.value = false; }
 }
 watch(worldId, () => { generation++; channelLoading.value = false; management.value = null; draft.value = null; rulePreset.value = null; error.value = ''; });
-watch(() => [worldId.value, canManage.value, worldGlassState.value?.revision], () => { void load(); }, { immediate: true });
+watch([worldId, canManage, () => worldGlassState.value?.revision], () => { void load(); }, { immediate: true });
 
 function edit(preset?: WorldGlassPreset) {
   rulePreset.value = null;
   draftId.value = preset?.id || '';
   draftName.value = preset?.name || '';
-  draft.value = normalizeGlassBackgroundSettings({ ...preset?.settings, attachmentId: preset?.attachmentId || '', enabled: true });
+  draft.value = normalizeGlassBackgroundSettings({ ...preset?.settings, attachmentId: preset?.attachmentId || '', enabled: true }, !!props.portal);
 }
 function updateDraft(patch: Partial<GlassBackgroundSettings>) {
-  if (draft.value && !busy.value) draft.value = normalizeGlassBackgroundSettings({ ...draft.value, ...patch });
+  if (draft.value && !busy.value) draft.value = normalizeGlassBackgroundSettings({ ...draft.value, ...patch }, !!props.portal);
 }
 async function run(operation: (id: string) => Promise<void>) {
   if (busy.value || !canManage.value) return;
   const id = worldId.value;
   busy.value = true;
   try {
+    // The mutation revision and WebSocket notification share one invalidation.
     await operation(id);
-    if (!alive || id !== worldId.value) return;
-    await loadWorldGlassEffective();
-    await load();
   } catch (e) {
     if (alive && id === worldId.value) {
       const response = (e as { response?: { data?: { message?: string } } }).response;
@@ -139,24 +141,24 @@ function savePreset() {
   const presetId = draftId.value;
   const body = { name: draftName.value.trim(), attachmentId, settings };
   void run(async id => {
-    const url = `${worldGlassURL(id)}/glass-presets`;
+    const url = presets(id);
     const { data } = presetId ? await api.patch(`${url}/${encodeURIComponent(presetId)}`, body) : await api.post(url, body);
     invalidateWorldGlass(id, data.revision);
     if (alive && id === worldId.value) draft.value = null;
   });
 }
 function activate(preset: WorldGlassPreset) {
-  void run(async id => { const { data } = await api.post(`${worldGlassURL(id)}/glass-background/activate`, { presetId: preset.id }); invalidateWorldGlass(id, data.revision); });
+  void run(async id => { const { data } = await api.post(`${base(id)}/activate`, { presetId: preset.id }); invalidateWorldGlass(id, data.revision); });
 }
 function disable() {
-  void run(async id => { const { data } = await api.post(`${worldGlassURL(id)}/glass-background/disable`); invalidateWorldGlass(id, data.revision); });
+  void run(async id => { const { data } = await api.post(`${base(id)}/disable`); invalidateWorldGlass(id, data.revision); });
 }
 function remove(preset: WorldGlassPreset) {
   const id = worldId.value;
   dialog.warning({ title: '删除预设', content: `删除“${preset.name}”及其频道规则？图片附件会保留。`, positiveText: '删除', negativeText: '取消',
     onPositiveClick: () => {
       if (!alive || id !== worldId.value) return;
-      return run(async current => { const { data } = await api.delete(`${worldGlassURL(current)}/glass-presets/${encodeURIComponent(preset.id)}`); invalidateWorldGlass(current, data.revision); });
+      return run(async current => { const { data } = await api.delete(`${presets(current)}/${encodeURIComponent(preset.id)}`); invalidateWorldGlass(current, data.revision); });
     },
   });
 }
@@ -198,14 +200,25 @@ function saveRules() {
   const selected = [...new Set(channelIds.value)];
   const enabled = ruleEnabled.value;
   void run(async id => {
-    const { data } = await api.put(`${worldGlassURL(id)}/glass-presets/${encodeURIComponent(preset.id)}/channel-triggers`, { channelIds: selected, enabled });
+    const { data } = await api.put(`${presets(id)}/${encodeURIComponent(preset.id)}/channel-triggers`, { channelIds: selected, enabled });
     invalidateWorldGlass(id, data.revision);
     if (alive && id === worldId.value) rulePreset.value = null;
   });
 }
 const menuOptions = [{ label: '编辑', key: 'edit' }, { label: '自动切换规则', key: 'rules' }, { label: '删除', key: 'delete' }];
 function menu(key: string | number, preset: WorldGlassPreset) { if (busy.value) return; if (key === 'edit') edit(preset); else if (key === 'rules') rules(preset); else remove(preset); }
-const preview = (attachmentId: string) => ({ backgroundImage: `url(${JSON.stringify(resolveAttachmentUrl(attachmentId))})` });
+const ForegroundMedia = defineAsyncComponent(() => import('@/features/scene-overlay/ForegroundMedia.vue'));
+const PresetPreview = ({ preset }: { preset: WorldGlassPreset }) => {
+  const { attachmentId, settings } = preset;
+  if (!props.portal) {
+    return h('div', { class: 'world-glass__preview', style: {
+      backgroundImage: `url(${JSON.stringify(resolveAttachmentUrl(attachmentId))})`,
+    } });
+  }
+  return h('div', { class: 'world-glass__preview' }, [
+    h(ForegroundMedia, { thumbnail: true, settings: normalizeGlassBackgroundSettings({ ...settings, attachmentId }, true) }),
+  ]);
+};
 const triggerCount = (id: string) => management.value?.triggers.filter(t => t.presetId === id).length || 0;
 </script>
 
@@ -216,38 +229,38 @@ const triggerCount = (id: string) => management.value?.triggers.filter(t => t.pr
       <p v-if="worldGlassLoadError || error" role="alert">{{ worldGlassLoadError || error }} <NButton text @click="loadWorldGlassEffective(); load()">重试</NButton></p>
       <div v-if="worldGlassState?.enabled && worldGlassState.preset" class="world-glass__current">
         <span>当前由世界预设统一设置</span>
-        <div class="world-glass__preview" :style="preview(worldGlassState.preset.attachmentId)" />
+        <PresetPreview :preset="worldGlassState.preset" />
         <strong>{{ worldGlassState.preset.name }}</strong>
         <small>{{ worldGlassState.source === 'channel' ? '当前频道自动应用' : '世界默认' }}</small>
       </div>
-      <p v-else>世界未应用统一背景，正在使用个人设置。</p>
+      <p v-else>世界未应用统一{{ layerName }}，正在使用个人设置。</p>
       <template v-if="canManage">
         <div v-if="draft" class="world-glass__editor">
           <strong>{{ draftId ? '编辑预设' : '新建预设' }}</strong>
           <NInput v-model:value="draftName" :disabled="busy" placeholder="预设名称" :maxlength="80" />
-          <GlassBackgroundEditor :key="`${worldId}:${draftId}`" :settings="draft" :disabled="busy" :upload-channel-id="props.channelId" @update="updateDraft" @uploading="uploading = $event" />
+          <GlassBackgroundEditor :key="`${worldId}:${draftId}`" :portal="portal" :settings="draft" :disabled="busy" :upload-channel-id="props.channelId" @update="updateDraft" @uploading="uploading = $event" />
           <div class="world-glass__actions"><NButton :loading="busy" :disabled="uploading || !draftName.trim() || !draft.attachmentId" @click="savePreset">保存</NButton><NButton :disabled="busy" @click="draft = null">取消</NButton></div>
         </div>
         <div v-else-if="rulePreset" class="world-glass__editor">
           <strong>{{ rulePreset.name }} · 自动切换</strong>
           <label>启用 <NSwitch v-model:value="ruleEnabled" :disabled="busy" /></label>
-          <label>频道<NSelect v-model:value="channelIds" multiple filterable :disabled="busy" :loading="channelLoading" :options="channelOptions" :menu-props="glassSelectMenuProps" placeholder="选择频道" /></label>
+          <label>频道<NSelect v-model:value="channelIds" :to="portal" multiple filterable :disabled="busy" :loading="channelLoading" :options="channelOptions" :menu-props="glassSelectMenuProps" placeholder="选择频道" /></label>
           <small v-if="!channelLoading && channelOptions.length === 0">当前世界没有可绑定的频道。</small>
           <small>最多 100 个频道。保存后，所选频道会改为绑定此预设。</small>
           <div class="world-glass__actions"><NButton :loading="busy" :disabled="channelIds.length > 100" @click="saveRules">保存</NButton><NButton :disabled="busy" @click="rulePreset = null">取消</NButton></div>
         </div>
         <template v-else>
-          <div class="world-glass__actions"><NButton size="small" :disabled="busy || !management || management.presets.length >= 20" @click="edit()">＋ 新建预设</NButton><NButton size="small" :disabled="busy || !management?.state.enabled" @click="disable">停用世界背景</NButton></div>
+          <div class="world-glass__actions"><NButton size="small" :disabled="busy || !management || management.presets.length >= 20" @click="edit()">＋ 新建预设</NButton><NButton size="small" :disabled="busy || !management?.state.enabled" @click="disable">停用世界{{ layerName }}</NButton></div>
           <span v-if="loading">正在加载预设…</span>
           <div class="world-glass__grid">
             <article v-for="preset in management?.presets || []" :key="preset.id" class="world-glass__card">
               <button class="world-glass__activate" :disabled="busy" :aria-label="`设为世界默认：${preset.name}`" @click="activate(preset)">
-                <div class="world-glass__preview" :style="preview(preset.attachmentId)" />
+                <PresetPreview :preset="preset" />
                 <strong>{{ preset.name }}</strong>
                 <small v-if="management?.state.activePresetId === preset.id">{{ management.state.enabled ? '● 当前默认' : '默认（已停用）' }}</small>
                 <small v-if="triggerCount(preset.id)">{{ triggerCount(preset.id) }} 个频道</small>
               </button>
-              <NDropdown :options="menuOptions" trigger="click" :menu-props="glassDropdownMenuProps" @select="menu($event, preset)">
+              <NDropdown :to="portal" :options="menuOptions" trigger="click" :menu-props="glassDropdownMenuProps" @select="menu($event, preset)">
                 <NButton class="world-glass__menu" quaternary circle size="small" :disabled="busy" :aria-label="`${preset.name} 操作`" title="更多操作">
                   <template #icon><NIcon><Dots /></NIcon></template>
                 </NButton>
@@ -267,7 +280,7 @@ const triggerCount = (id: string) => management.value?.triggers.filter(t => t.pr
 .world-glass__actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .world-glass__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .world-glass__card { position: relative; border: 1px solid var(--sc-border-mute); border-radius: 8px; overflow: hidden; }
-.world-glass__preview { aspect-ratio: 16 / 9; width: 100%; background-size: cover; background-position: center; background-color: var(--sc-bg-page); border-radius: 6px; }
+.world-glass__preview { position: relative; overflow: hidden; aspect-ratio: 16 / 9; width: 100%; background-size: cover; background-position: center; background-color: var(--sc-bg-page); border-radius: 6px; }
 .world-glass__activate { width: 100%; padding: 0 0 10px; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 6px; }
 .world-glass__activate strong, .world-glass__activate small { padding: 0 8px; max-width: 100%; overflow-wrap: anywhere; }
 .world-glass__menu { position: absolute; right: 8px; top: 8px; width: 30px; height: 30px; opacity: .42; transition: opacity 160ms ease, box-shadow 160ms ease; --n-color: var(--sc-bg-elevated) !important; --n-color-hover: var(--sc-bg-page) !important; --n-color-pressed: var(--sc-bg-page) !important; --n-color-focus: var(--sc-bg-elevated) !important; --n-border: 1px solid var(--sc-border-strong) !important; --n-border-hover: 1px solid var(--sc-text-primary) !important; --n-border-pressed: 1px solid var(--sc-text-primary) !important; --n-border-focus: 1px solid var(--sc-text-primary) !important; --n-text-color: var(--sc-text-primary) !important; box-shadow: 0 2px 8px #0005; }

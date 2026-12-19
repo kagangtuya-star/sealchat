@@ -87,7 +87,7 @@ watch(() => overlay.hasInstances, async (open) => {
   if (!open) return
   await nextTick()
   promote()
-}, { flush: 'post' })
+}, { flush: 'post', immediate: true })
 
 // ---- global listeners (only while an overlay is open) ----------------------
 const handleKeydown = (event: KeyboardEvent) => {

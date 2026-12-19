@@ -31,6 +31,7 @@ import GalleryPanel from '@/components/gallery/GalleryPanel.vue'
 import ChatIcOocToggle from './components/ChatIcOocToggle.vue'
 import ChatActionRibbon from './components/ChatActionRibbon.vue'
 import GlassBackgroundPanel from './components/GlassBackgroundPanel.vue'
+import { scenePanelOpen } from '@/features/scene-overlay/foreground'
 import ShortcutCommandModal from '@/features/shortcut-command/ShortcutCommandModal.vue'
 import {
   resolveQuickSuggestRulesFor,
@@ -17383,6 +17384,9 @@ onBeforeUnmount(() => {
           :gallery-active="galleryPanelVisible"
           :display-active="displaySettingsVisible"
           :glass-background-active="glassBackgroundPanelVisible"
+          :scene-overlay-enabled="!isEmbedMode && !chat.observerMode"
+          :scene-overlay-active="scenePanelOpen"
+          @open-scene-overlay="scenePanelOpen = true"
           @open-glass-background="glassBackgroundPanelVisible = true"
           :shortcut-command-active="shortcutCommandVisible"
           @open-shortcut-command="shortcutCommandVisible = true"

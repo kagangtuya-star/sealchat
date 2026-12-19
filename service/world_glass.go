@@ -23,7 +23,35 @@ var (
 	glassColorPattern    = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 )
 
+type GlassLayer bool
+
+const (
+	GlassBackground GlassLayer = false
+	GlassForeground GlassLayer = true
+)
+
+func (l GlassLayer) presets(tx *gorm.DB) *gorm.DB {
+	if l == GlassForeground {
+		return tx.Table("world_foreground_presets")
+	}
+	return tx
+}
+func (l GlassLayer) states(tx *gorm.DB) *gorm.DB {
+	if l == GlassForeground {
+		return tx.Table("world_foreground_states")
+	}
+	return tx
+}
+func (l GlassLayer) triggers(tx *gorm.DB) *gorm.DB {
+	if l == GlassForeground {
+		return tx.Table("world_foreground_triggers")
+	}
+	return tx
+}
+
 type WorldGlassSettings struct {
+	MimeType             string  `json:"mimeType,omitempty"`
+	FallbackAttachmentID string  `json:"fallbackAttachmentId,omitempty"`
 	Version              int     `json:"version"`
 	Mode                 string  `json:"mode"`
 	BackgroundOpacity    float64 `json:"backgroundOpacity"`
@@ -37,14 +65,24 @@ type WorldGlassSettings struct {
 }
 
 func normalizeWorldGlassSettings(raw json.RawMessage) (WorldGlassSettings, error) {
+	return GlassBackground.normalize(raw)
+}
+
+func (l GlassLayer) normalize(raw json.RawMessage) (WorldGlassSettings, error) {
 	s := WorldGlassSettings{Version: 1, Mode: "cover", BackgroundOpacity: 100, BackgroundBrightness: 95, SurfaceOpacity: 55, GlassBlur: 12, Saturation: 110, OverlayColor: "#000000"}
+	if l == GlassForeground {
+		s.BackgroundBrightness, s.Saturation = 100, 100
+	}
 	if !strings.HasPrefix(strings.TrimSpace(string(raw)), "{") {
 		return s, ErrWorldGlassInvalid
 	}
 	if err := json.Unmarshal(raw, &s); err != nil {
 		return s, ErrWorldGlassInvalid
 	}
-	if s.Version != 1 || (s.Mode != "cover" && s.Mode != "contain" && s.Mode != "center" && s.Mode != "tile") {
+	if l == GlassBackground {
+		s.MimeType, s.FallbackAttachmentID = "", ""
+	}
+	if s.Version != 1 || (s.Mode != "cover" && s.Mode != "contain" && s.Mode != "center" && s.Mode != "tile" && !(l == GlassForeground && s.Mode == "stretch")) {
 		return s, ErrWorldGlassInvalid
 	}
 	if s.OverlayColor == "" {
@@ -73,8 +111,8 @@ type WorldGlassPreset struct {
 	Settings WorldGlassSettings `json:"settings"`
 }
 
-func worldGlassPresetView(p model.WorldGlassPresetModel) (WorldGlassPreset, error) {
-	s, err := normalizeWorldGlassSettings(json.RawMessage(p.SettingsJSON))
+func (l GlassLayer) presetView(p model.WorldGlassPresetModel) (WorldGlassPreset, error) {
+	s, err := l.normalize(json.RawMessage(p.SettingsJSON))
 	return WorldGlassPreset{WorldGlassPresetModel: p, Settings: s}, err
 }
 
@@ -136,9 +174,12 @@ func worldGlassCheckChannel(db *gorm.DB, worldID, channelID string) error {
 
 // Channel overrides never write the world default. New trigger kinds belong here.
 func ResolveWorldGlassEffectivePreset(ctx WorldGlassTriggerContext) (*WorldGlassEffectiveState, error) {
+	return GlassBackground.Resolve(ctx)
+}
+func (l GlassLayer) Resolve(ctx WorldGlassTriggerContext) (*WorldGlassEffectiveState, error) {
 	var out WorldGlassEffectiveState
 	err := model.GetDB().Transaction(func(tx *gorm.DB) error {
-		state, err := model.WorldGlassStateGet(tx.Clauses(clause.Locking{Strength: "SHARE"}), ctx.WorldID)
+		state, err := model.WorldGlassStateGet(l.states(tx).Clauses(clause.Locking{Strength: "SHARE"}), ctx.WorldID)
 		if err != nil {
 			return err
 		}
@@ -152,7 +193,7 @@ func ResolveWorldGlassEffectivePreset(ctx WorldGlassTriggerContext) (*WorldGlass
 		presetID := state.ActivePresetID
 		if ctx.ChannelID != "" {
 			var trigger model.WorldGlassTriggerModel
-			if err := tx.Where("world_id = ? AND trigger_type = ? AND trigger_key = ? AND enabled = ?", ctx.WorldID, "channel", ctx.ChannelID, true).Find(&trigger).Error; err != nil {
+			if err := l.triggers(tx).Where("world_id = ? AND trigger_type = ? AND trigger_key = ? AND enabled = ?", ctx.WorldID, "channel", ctx.ChannelID, true).Find(&trigger).Error; err != nil {
 				return err
 			}
 			if trigger.ID != "" {
@@ -164,14 +205,14 @@ func ResolveWorldGlassEffectivePreset(ctx WorldGlassTriggerContext) (*WorldGlass
 			return nil
 		}
 		var preset model.WorldGlassPresetModel
-		if err := tx.Where("world_id = ? AND id = ?", ctx.WorldID, presetID).Take(&preset).Error; err != nil {
+		if err := l.presets(tx).Where("world_id = ? AND id = ?", ctx.WorldID, presetID).Take(&preset).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				out.MatchedTrigger = nil
 				return nil
 			}
 			return err
 		}
-		view, err := worldGlassPresetView(preset)
+		view, err := l.presetView(preset)
 		if err != nil {
 			return err
 		}
@@ -194,28 +235,31 @@ type WorldGlassManagement struct {
 }
 
 func WorldGlassPresetList(worldID, userID string) (*WorldGlassManagement, error) {
+	return GlassBackground.List(worldID, userID)
+}
+func (l GlassLayer) List(worldID, userID string) (*WorldGlassManagement, error) {
 	if _, err := WorldGlassAccess(worldID, userID, true); err != nil {
 		return nil, err
 	}
 	out := &WorldGlassManagement{Presets: []WorldGlassPreset{}, CanManage: true}
 	err := model.GetDB().Transaction(func(tx *gorm.DB) error {
 		var err error
-		out.State, err = model.WorldGlassStateGet(tx.Clauses(clause.Locking{Strength: "SHARE"}), worldID)
+		out.State, err = model.WorldGlassStateGet(l.states(tx).Clauses(clause.Locking{Strength: "SHARE"}), worldID)
 		if err != nil {
 			return err
 		}
-		presets, err := model.WorldGlassPresetList(tx, worldID)
+		presets, err := model.WorldGlassPresetList(l.presets(tx), worldID)
 		if err != nil {
 			return err
 		}
 		for _, p := range presets {
-			view, err := worldGlassPresetView(p)
+			view, err := l.presetView(p)
 			if err != nil {
 				return err
 			}
 			out.Presets = append(out.Presets, view)
 		}
-		out.Triggers, err = model.WorldGlassTriggerList(tx, worldID)
+		out.Triggers, err = model.WorldGlassTriggerList(l.triggers(tx), worldID)
 		return err
 	})
 	return out, err
@@ -223,19 +267,19 @@ func WorldGlassPresetList(worldID, userID string) (*WorldGlassManagement, error)
 
 // The atomic state update serializes mutations (including quota checks) across processes.
 // All writes and the revision increment commit together; callers broadcast only after success.
-func worldGlassMutate(worldID, userID string, mutate func(*gorm.DB, *model.WorldGlassStateModel) error) (uint64, error) {
+func (l GlassLayer) mutate(worldID, userID string, mutate func(*gorm.DB, *model.WorldGlassStateModel) error) (uint64, error) {
 	if _, err := WorldGlassAccess(worldID, userID, true); err != nil {
 		return 0, err
 	}
 	var revision uint64
 	err := model.GetDB().Transaction(func(tx *gorm.DB) error {
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&model.WorldGlassStateModel{WorldID: worldID}).Error; err != nil {
+		if err := l.states(tx).Clauses(clause.OnConflict{DoNothing: true}).Create(&model.WorldGlassStateModel{WorldID: worldID}).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&model.WorldGlassStateModel{}).Where("world_id = ?", worldID).Updates(map[string]any{"revision": gorm.Expr("revision + 1"), "updated_by": userID, "updated_at": time.Now()}).Error; err != nil {
+		if err := l.states(tx).Model(&model.WorldGlassStateModel{}).Where("world_id = ?", worldID).Updates(map[string]any{"revision": gorm.Expr("revision + 1"), "updated_by": userID, "updated_at": time.Now()}).Error; err != nil {
 			return err
 		}
-		state, err := model.WorldGlassStateGet(tx, worldID)
+		state, err := model.WorldGlassStateGet(l.states(tx), worldID)
 		if err != nil {
 			return err
 		}
@@ -243,7 +287,7 @@ func worldGlassMutate(worldID, userID string, mutate func(*gorm.DB, *model.World
 			return err
 		}
 		revision = state.Revision
-		return tx.Model(&model.WorldGlassStateModel{}).Where("world_id = ?", worldID).Updates(map[string]any{"enabled": state.Enabled, "active_preset_id": state.ActivePresetID}).Error
+		return l.states(tx).Model(&model.WorldGlassStateModel{}).Where("world_id = ?", worldID).Updates(map[string]any{"enabled": state.Enabled, "active_preset_id": state.ActivePresetID}).Error
 	})
 	return revision, err
 }
@@ -256,16 +300,19 @@ type WorldGlassPresetInput struct {
 }
 
 func WorldGlassPresetSave(worldID, userID, presetID string, in WorldGlassPresetInput) (*WorldGlassPreset, uint64, error) {
+	return GlassBackground.Save(worldID, userID, presetID, in)
+}
+func (l GlassLayer) Save(worldID, userID, presetID string, in WorldGlassPresetInput) (*WorldGlassPreset, uint64, error) {
 	var view WorldGlassPreset
-	revision, err := worldGlassMutate(worldID, userID, func(tx *gorm.DB, state *model.WorldGlassStateModel) error {
+	revision, err := l.mutate(worldID, userID, func(tx *gorm.DB, state *model.WorldGlassStateModel) error {
 		p := model.WorldGlassPresetModel{WorldID: worldID, CreatedBy: userID}
 		if presetID != "" {
-			if err := tx.Where("world_id = ? AND id = ?", worldID, presetID).Take(&p).Error; err != nil {
+			if err := l.presets(tx).Where("world_id = ? AND id = ?", worldID, presetID).Take(&p).Error; err != nil {
 				return err
 			}
 		} else {
 			var count int64
-			if err := tx.Model(&model.WorldGlassPresetModel{}).Where("world_id = ?", worldID).Count(&count).Error; err != nil {
+			if err := l.presets(tx).Model(&model.WorldGlassPresetModel{}).Where("world_id = ?", worldID).Count(&count).Error; err != nil {
 				return err
 			}
 			if count >= 20 {
@@ -288,16 +335,26 @@ func WorldGlassPresetSave(worldID, userID, presetID string, in WorldGlassPresetI
 			}
 			return err
 		}
-		if !strings.HasPrefix(attachment.MimeType, "image/") {
+		if l == GlassBackground && !strings.HasPrefix(attachment.MimeType, "image/") {
 			return fmt.Errorf("%w: 附件必须是图片", ErrWorldGlassInvalid)
 		}
 		raw := in.Settings
 		if len(raw) == 0 {
 			raw = json.RawMessage(p.SettingsJSON)
 		}
-		settings, err := normalizeWorldGlassSettings(raw)
+		settings, err := l.normalize(raw)
 		if err != nil {
 			return err
+		}
+		if l == GlassForeground {
+			var media model.ForegroundMedia
+			if err := tx.Where("attachment_id = ?", p.AttachmentID).Take(&media).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return ErrWorldGlassInvalid
+				}
+				return err
+			}
+			settings.MimeType, settings.FallbackAttachmentID = media.MimeType, media.FallbackAttachmentID
 		}
 		encoded, err := json.Marshal(settings)
 		if err != nil {
@@ -309,9 +366,9 @@ func WorldGlassPresetSave(worldID, userID, presetID string, in WorldGlassPresetI
 			p.SortOrder = *in.SortOrder
 		}
 		if presetID == "" {
-			err = tx.Create(&p).Error
+			err = l.presets(tx).Create(&p).Error
 		} else {
-			err = tx.Model(&p).Updates(map[string]any{"name": p.Name, "attachment_id": p.AttachmentID, "settings_json": p.SettingsJSON, "sort_order": p.SortOrder, "updated_by": userID}).Error
+			err = l.presets(tx).Model(&p).Updates(map[string]any{"name": p.Name, "attachment_id": p.AttachmentID, "settings_json": p.SettingsJSON, "sort_order": p.SortOrder, "updated_by": userID}).Error
 		}
 		view = WorldGlassPreset{WorldGlassPresetModel: p, Settings: settings}
 		return err
@@ -320,26 +377,32 @@ func WorldGlassPresetSave(worldID, userID, presetID string, in WorldGlassPresetI
 }
 
 func WorldGlassPresetDelete(worldID, userID, presetID string) (uint64, error) {
-	return worldGlassMutate(worldID, userID, func(tx *gorm.DB, state *model.WorldGlassStateModel) error {
+	return GlassBackground.Delete(worldID, userID, presetID)
+}
+func (l GlassLayer) Delete(worldID, userID, presetID string) (uint64, error) {
+	return l.mutate(worldID, userID, func(tx *gorm.DB, state *model.WorldGlassStateModel) error {
 		var p model.WorldGlassPresetModel
-		if err := tx.Where("world_id = ? AND id = ?", worldID, presetID).Take(&p).Error; err != nil {
+		if err := l.presets(tx).Where("world_id = ? AND id = ?", worldID, presetID).Take(&p).Error; err != nil {
 			return err
 		}
-		if err := tx.Where("world_id = ? AND preset_id = ?", worldID, presetID).Delete(&model.WorldGlassTriggerModel{}).Error; err != nil {
+		if err := l.triggers(tx).Where("world_id = ? AND preset_id = ?", worldID, presetID).Delete(&model.WorldGlassTriggerModel{}).Error; err != nil {
 			return err
 		}
 		if state.ActivePresetID == presetID {
 			state.Enabled = false
 			state.ActivePresetID = ""
 		}
-		return tx.Delete(&p).Error
+		return l.presets(tx).Delete(&p).Error
 	})
 }
 
 func WorldGlassActivatePreset(worldID, userID, presetID string) (uint64, error) {
-	return worldGlassMutate(worldID, userID, func(tx *gorm.DB, state *model.WorldGlassStateModel) error {
+	return GlassBackground.Activate(worldID, userID, presetID)
+}
+func (l GlassLayer) Activate(worldID, userID, presetID string) (uint64, error) {
+	return l.mutate(worldID, userID, func(tx *gorm.DB, state *model.WorldGlassStateModel) error {
 		var p model.WorldGlassPresetModel
-		if err := tx.Where("world_id = ? AND id = ?", worldID, presetID).Take(&p).Error; err != nil {
+		if err := l.presets(tx).Where("world_id = ? AND id = ?", worldID, presetID).Take(&p).Error; err != nil {
 			return err
 		}
 		state.Enabled = true
@@ -349,7 +412,10 @@ func WorldGlassActivatePreset(worldID, userID, presetID string) (uint64, error) 
 }
 
 func WorldGlassDisable(worldID, userID string) (uint64, error) {
-	return worldGlassMutate(worldID, userID, func(tx *gorm.DB, state *model.WorldGlassStateModel) error { state.Enabled = false; return nil })
+	return GlassBackground.Disable(worldID, userID)
+}
+func (l GlassLayer) Disable(worldID, userID string) (uint64, error) {
+	return l.mutate(worldID, userID, func(tx *gorm.DB, state *model.WorldGlassStateModel) error { state.Enabled = false; return nil })
 }
 
 type WorldGlassTriggerInput struct {
@@ -367,7 +433,7 @@ func WorldGlassTriggerUpsert(worldID, userID, triggerID string, in WorldGlassTri
 	if in.TriggerType != "channel" || strings.TrimSpace(in.TriggerKey) == "" || len(in.TriggerKey) > 100 || in.Config.Version != 1 {
 		return 0, ErrWorldGlassInvalid
 	}
-	return worldGlassMutate(worldID, userID, func(tx *gorm.DB, state *model.WorldGlassStateModel) error {
+	return GlassBackground.mutate(worldID, userID, func(tx *gorm.DB, state *model.WorldGlassStateModel) error {
 		if err := worldGlassCheckChannel(tx, worldID, in.TriggerKey); err != nil {
 			return err
 		}
@@ -425,7 +491,7 @@ func WorldGlassTriggerUpsert(worldID, userID, triggerID string, in WorldGlassTri
 }
 
 func WorldGlassTriggerDelete(worldID, userID, triggerID string) (uint64, error) {
-	return worldGlassMutate(worldID, userID, func(tx *gorm.DB, state *model.WorldGlassStateModel) error {
+	return GlassBackground.mutate(worldID, userID, func(tx *gorm.DB, state *model.WorldGlassStateModel) error {
 		result := tx.Where("world_id = ? AND id = ?", worldID, triggerID).Delete(&model.WorldGlassTriggerModel{})
 		if result.Error != nil {
 			return result.Error
@@ -439,6 +505,9 @@ func WorldGlassTriggerDelete(worldID, userID, triggerID string) (uint64, error) 
 
 // Replace a preset's channel selection atomically, including transfers from other presets.
 func WorldGlassChannelTriggersReplace(worldID, userID, presetID string, channelIDs []string, enabled bool) (uint64, error) {
+	return GlassBackground.ReplaceChannels(worldID, userID, presetID, channelIDs, enabled)
+}
+func (l GlassLayer) ReplaceChannels(worldID, userID, presetID string, channelIDs []string, enabled bool) (uint64, error) {
 	if len(channelIDs) > 100 {
 		return 0, ErrWorldGlassInvalid
 	}
@@ -454,29 +523,37 @@ func WorldGlassChannelTriggersReplace(worldID, userID, presetID string, channelI
 			unique = append(unique, id)
 		}
 	}
-	return worldGlassMutate(worldID, userID, func(tx *gorm.DB, state *model.WorldGlassStateModel) error {
+	return l.mutate(worldID, userID, func(tx *gorm.DB, state *model.WorldGlassStateModel) error {
 		var p model.WorldGlassPresetModel
-		if err := tx.Where("world_id = ? AND id = ?", worldID, presetID).Take(&p).Error; err != nil {
+		if err := l.presets(tx).Where("world_id = ? AND id = ?", worldID, presetID).Take(&p).Error; err != nil {
 			return err
 		}
-		for _, id := range unique {
-			if err := worldGlassCheckChannel(tx, worldID, id); err != nil {
+		if len(unique) > 0 {
+			var count int64
+			if err := tx.Model(&model.ChannelModel{}).Where("world_id = ? AND id IN ?", worldID, unique).Count(&count).Error; err != nil {
 				return err
 			}
+			if count != int64(len(unique)) {
+				return ErrWorldGlassInvalid
+			}
 		}
-		remove := tx.Where("world_id = ? AND preset_id = ? AND trigger_type = ?", worldID, presetID, "channel")
+		remove := l.triggers(tx).Where("world_id = ? AND preset_id = ? AND trigger_type = ?", worldID, presetID, "channel")
 		if len(unique) > 0 {
 			remove = remove.Where("trigger_key NOT IN ?", unique)
 		}
 		if err := remove.Delete(&model.WorldGlassTriggerModel{}).Error; err != nil {
 			return err
 		}
+		triggers := make([]model.WorldGlassTriggerModel, 0, len(unique))
 		for _, id := range unique {
 			trigger := model.WorldGlassTriggerModel{WorldID: worldID, PresetID: presetID, TriggerType: "channel", TriggerKey: id, ConfigJSON: `{"version":1}`, Enabled: enabled, CreatedBy: userID, UpdatedBy: userID}
-			if err := tx.Clauses(clause.OnConflict{
+			triggers = append(triggers, trigger)
+		}
+		if len(triggers) > 0 {
+			if err := l.triggers(tx).Clauses(clause.OnConflict{
 				Columns:   []clause.Column{{Name: "world_id"}, {Name: "trigger_type"}, {Name: "trigger_key"}},
 				DoUpdates: clause.Assignments(map[string]any{"preset_id": presetID, "config_json": `{"version":1}`, "enabled": enabled, "updated_by": userID, "updated_at": time.Now()}),
-			}).Create(&trigger).Error; err != nil {
+			}).CreateInBatches(&triggers, 50).Error; err != nil {
 				return err
 			}
 		}
