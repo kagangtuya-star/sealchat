@@ -400,6 +400,18 @@ func StartTheaterReplayRecording(actorID, worldID, channelID string) (*model.The
 			return err
 		}
 		take.BaseEventID = ev.ID
+		var row model.NetworkMusicState
+		if err := tx.Where("world_id = ?", worldID).Find(&row).Error; err != nil {
+			return err
+		}
+		var music musicDocument
+		if row.Document != "" && json.Unmarshal([]byte(row.Document), &music) == nil {
+			if b := music.current(channelID); b != nil {
+				if err := writeReplayMusic(tx, worldID, anchorsJSON, now, b); err != nil {
+					return err
+				}
+			}
+		}
 		return recordStageResourceRefsTx(tx, worldID, rawUncompressed, entities)
 	}); err != nil {
 		return nil, err

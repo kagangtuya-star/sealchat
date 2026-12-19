@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { NButton, NIcon, NPopover, NSelect, NSlider, NTooltip } from 'naive-ui'
 import {
   ArrowLeft,
@@ -42,6 +42,8 @@ const emit = defineEmits<{
   exit: []
   prev: []
   next: []
+  seek: [index: number]
+  scrubbing: [active: boolean]
   toggleAutoplay: []
   toggleFastForward: []
   changeSpeed: [speed: number]
@@ -61,9 +63,10 @@ const speedOptions = [
   { label: '2×', value: 2 },
 ]
 
+const preview = ref<number>()
 const progressText = computed(() => {
   if (props.totalBeats <= 0) return '0 / 0 拍'
-  return `第 ${Math.max(0, props.currentIndex + 1)} / ${props.totalBeats} 拍`
+  return `第 ${Math.max(0, (preview.value ?? props.currentIndex) + 1)} / ${props.totalBeats} 拍`
 })
 
 const audioVolumePercent = computed(() => Math.round(Math.max(0, Math.min(1, props.audioVolume ?? 1)) * 100))
@@ -219,13 +222,16 @@ const audioVolumePercent = computed(() => Math.round(Math.max(0, Math.min(1, pro
         隐藏界面 (H)
       </n-tooltip>
     </div>
-    <div
-      class="progress-track" role="progressbar" aria-label="播放进度"
-      :aria-valuenow="Math.max(0, currentIndex + 1)" :aria-valuemax="totalBeats"
-      :aria-valuetext="progressText"
-    >
-      <div :style="{ width: `${totalBeats ? (currentIndex + 1) / totalBeats * 100 : 0}%` }" />
-    </div>
+    <output v-if="preview !== undefined" class="progress-preview">{{ progressText }}</output>
+    <input class="progress-track" type="range" aria-label="播放进度" :aria-valuetext="progressText"
+      :min="0" :max="Math.max(0, totalBeats - 1)" :disabled="totalBeats < 2 || loading"
+      :value="preview ?? currentIndex"
+      @input="preview = ($event.target as HTMLInputElement).valueAsNumber"
+      @pointerdown="emit('scrubbing', true)"
+      @pointerup="emit('scrubbing', false)"
+      @lostpointercapture="preview = undefined; emit('scrubbing', false)"
+      @pointercancel="preview = undefined; emit('scrubbing', false)"
+      @change="emit('seek', ($event.target as HTMLInputElement).valueAsNumber); preview = undefined" />
   </div>
 </template>
 
@@ -254,15 +260,22 @@ const audioVolumePercent = computed(() => Math.round(Math.max(0, Math.min(1, pro
 
 .progress-track {
   position: absolute;
-  inset: auto 0 0;
-  height: 2px;
-  background: #e6cc9140;
+  inset: auto 0 -9px;
+  width: 100%;
+  height: 14px;
+  margin: 0;
+  accent-color: #ebce8d;
+  cursor: pointer;
+  touch-action: none;
 }
-
-.progress-track div {
-  height: 100%;
-  background: #ebce8d;
-  transition: width .2s ease;
+.progress-preview {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 3px 8px;
+  background: rgb(21 18 22 / 90%);
+  pointer-events: none;
 }
 
 .replay-controls-group {

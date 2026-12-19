@@ -45,6 +45,8 @@ import {
 import ReplayControls from './ReplayControls.vue'
 import ReplayBacklog from './ReplayBacklog.vue'
 import ReplayChannelPicker from './ReplayChannelPicker.vue'
+import NetworkMusicReceiver from '@/components/audio/NetworkMusicReceiver.vue'
+import { useReplayMusic } from './replay-music'
 
 const route = useRoute()
 const router = useRouter()
@@ -110,6 +112,19 @@ const audioPaused = ref(false)
 const audioVolume = ref(1)
 
 const engineState = ref<ReplayEngineState | null>(null)
+const receiverVolume = computed(() => audioMuted.value ? 0 : audioVolume.value)
+const music = useReplayMusic(engineState, audioPaused, receiverVolume)
+watch(() => Boolean(music.current && music.following && receiverVolume.value > 0 &&
+  !engineState.value?.finished && !music.current.paused && ['playing', 'delivered'].includes(music.status)),
+  active => audioPlayer.duckForNetworkMusic(active))
+const progressKey = computed(() => `sealchat.replay.position:${isPublicMode.value ? 'public' : 'private'}:${publicSlug.value || worldId.value}`)
+watch(() => engineState.value?.currentBeatIndex, index => {
+  const state = engineState.value
+  if (!state || index == null || index < 0) return
+  try {
+    sessionStorage.setItem(progressKey.value, JSON.stringify({ takeId: state.takeId, index }))
+  } catch { /* storage disabled */ }
+})
 let engine: ReplayEngine | null = null
 let unsubscribeEngine: (() => void) | null = null
 let unsubscribeFx: (() => void) | null = null
@@ -330,7 +345,7 @@ const initEngine = (dataSource: ReturnType<typeof createPrivateReplayDataSource>
 
 const unsubscribeDialoguePlayback = dialogueRuntime.subscribe(syncMessagePlayback)
 
-const selectTake = async (takeId: string) => {
+const selectTake = async (takeId: string, index = 0) => {
   if (!engine || !takeId) return
   stopTts()
   audioPlayer.stopAll()
@@ -339,10 +354,11 @@ const selectTake = async (takeId: string) => {
   lastAppliedSnapshotRef = null
   lastRenderedMessageId = ''
   lastRenderedBeatIndex = -1
-  await engine.loadTake(takeId, 0)
+  await engine.loadTake(takeId, index)
 }
 
 const loadArchive = async () => {
+  music.following = false
   pickerOpen.value = false
   backlogOpen.value = false
   const gen = ++archiveLoadGen
@@ -375,14 +391,17 @@ const loadArchive = async () => {
     overviewLoading.value = false
     initEngine(pubMode ? createPublicReplayDataSource(slug) : createPrivateReplayDataSource(wid))
 
-    const targetTake = initialTakeId.value && data.takes.some((t) => t.id === initialTakeId.value)
-      ? initialTakeId.value
+    let saved: { takeId?: string; index?: number } | null = null
+    try { saved = JSON.parse(sessionStorage.getItem(progressKey.value) || 'null') } catch { /* no progress */ }
+    const preferred = initialTakeId.value || saved?.takeId
+    const targetTake = preferred && data.takes.some((t) => t.id === preferred)
+      ? preferred
       : data.takes[0]?.id || ''
     if (targetTake) {
       // Wait for StageApp to mount before loading beat 0 so offset-0 FX and keyword effects are never dropped.
       await nextTick()
       if (isUnmounted || gen !== archiveLoadGen) return
-      await selectTake(targetTake)
+      await selectTake(targetTake, saved?.takeId === targetTake && Number.isSafeInteger(saved.index) ? saved.index : 0)
     }
   } catch (err: unknown) {
     if (isUnmounted || gen !== archiveLoadGen) return
@@ -588,6 +607,8 @@ onBeforeUnmount(() => {
     </div>
 
     <template v-else-if="overview">
+      <NetworkMusicReceiver v-if="music.current && !engineState?.finished" replay
+        :music="music" :skipping="engineState?.fastForward" :volume="receiverVolume" @volume="handleChangeAudioVolume" />
       <section class="replay-stage-layer">
         <StageApp
           ref="stageAppRef"
@@ -637,7 +658,9 @@ onBeforeUnmount(() => {
         :audio-muted="audioMuted"
         :audio-paused="audioPaused"
         :audio-volume="audioVolume"
-        :has-audio="hasAudioTracks"
+        :has-audio="hasAudioTracks || !!music.current"
+        @seek="handleJumpBeat"
+        @scrubbing="engine?.setScrubbing($event)"
         :ui-hidden="uiHidden"
         :loading="engineState?.loading ?? false"
         :show-exit="!isPublicMode"

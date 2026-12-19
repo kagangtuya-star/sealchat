@@ -96,15 +96,17 @@ type TheaterReplayPublicMessage struct {
 }
 
 type TheaterReplayPublicBeat struct {
-	Kind    string                      `json:"kind"` // "message" | "stage"
-	Index   int                         `json:"index"`
-	Prelude []TheaterReplayBeatEvent    `json:"prelude,omitempty"`
-	Events  []TheaterReplayBeatEvent    `json:"events,omitempty"`
-	Message *TheaterReplayPublicMessage `json:"message,omitempty"`
-	Audio   *TheaterReplayAudioState    `json:"audio"`
+	NetworkMusic *ReplayMusic                `json:"networkMusic,omitempty"`
+	Kind         string                      `json:"kind"` // "message" | "stage"
+	Index        int                         `json:"index"`
+	Prelude      []TheaterReplayBeatEvent    `json:"prelude,omitempty"`
+	Events       []TheaterReplayBeatEvent    `json:"events,omitempty"`
+	Message      *TheaterReplayPublicMessage `json:"message,omitempty"`
+	Audio        *TheaterReplayAudioState    `json:"audio"`
 }
 
 type TheaterReplayPublicPageResponse struct {
+	PageStartMusic *ReplayMusic                   `json:"pageStartMusic,omitempty"`
 	Take           TheaterReplayPublicTakeSummary `json:"take"`
 	Version        string                         `json:"version"`
 	Cursor         string                         `json:"cursor"`
@@ -406,9 +408,10 @@ func GetPublicTheaterReplayBeats(slug, takeID, cursor string, limit int) (*Theat
 		for _, b := range pageSkeletons {
 			addAudioState(b.Audio)
 			beat := TheaterReplayPublicBeat{
-				Kind:  b.Kind,
-				Index: b.Index,
-				Audio: projectReplayAudioStateForPublic(b.Audio),
+				NetworkMusic: b.NetworkMusic,
+				Kind:         b.Kind,
+				Index:        b.Index,
+				Audio:        projectReplayAudioStateForPublic(b.Audio),
 			}
 			if b.Kind == "message" {
 				beat.Prelude = projectReplayBeatEventsForPublic(b.Prelude, resolvedSlug, pageAudioIDs)
@@ -443,6 +446,7 @@ func GetPublicTheaterReplayBeats(slug, takeID, cursor string, limit int) (*Theat
 			PageStartIndex: startIndex,
 			PageStartState: projectedState,
 			PageStartAudio: projectReplayAudioStateForPublic(pageStartAudio),
+			PageStartMusic: compiled.musicBeforeBeat(startIndex),
 			AudioFormats:   audioFormats,
 			Beats:          beats,
 		}, nil
@@ -1252,6 +1256,10 @@ func projectReplayBeatEventsForPublic(events []TheaterReplayBeatEvent, slug stri
 }
 
 func projectReplayEventPayloadForPublic(kind string, raw json.RawMessage, slug string, audioIDs map[string]struct{}) json.RawMessage {
+	if kind == model.TheaterReplayEventKindMusic {
+		_, encoded := decodeReplayMusic(raw)
+		return encoded
+	}
 	if len(raw) == 0 || !json.Valid(raw) {
 		return raw
 	}

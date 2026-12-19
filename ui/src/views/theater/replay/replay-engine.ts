@@ -51,6 +51,25 @@ export interface ReplayBeatEvent {
   payload: Record<string, unknown>
 }
 
+export interface ReplayMusic {
+  id: string
+  title: string
+  platform: string
+  url: string
+  position: number
+  started: number
+  paused: boolean
+}
+
+export function normalizeReplayMusic(raw: unknown): ReplayMusic | null {
+  if (!isRecord(raw)) return null
+  const { id, title, platform, url, position, started, paused } = raw
+  if (typeof id !== 'string' || !id || typeof title !== 'string' || typeof platform !== 'string' ||
+    typeof url !== 'string' || typeof paused !== 'boolean' || typeof started !== 'number' ||
+    typeof position !== 'number' || !Number.isSafeInteger(position) || position < 0) return null
+  return { id, title, platform, url, position, started, paused }
+}
+
 export interface ReplayMessageTTS {
   status?: string
   audioUrl?: string
@@ -165,6 +184,7 @@ export interface ReplayBeat {
   events?: ReplayBeatEvent[]
   message?: ReplayMessageData | null
   audio?: ReplayAudioState | null
+  networkMusic?: ReplayMusic | null
 }
 
 export interface ReplayPageResponse {
@@ -176,6 +196,7 @@ export interface ReplayPageResponse {
   pageStartIndex: number
   pageStartState: ReplayEntityMap
   pageStartAudio: ReplayAudioState | null
+  pageStartMusic?: ReplayMusic | null
   audioFormats?: Record<string, string>
   beats: ReplayBeat[]
 }
@@ -229,6 +250,8 @@ export interface ReplayEngineState {
   currentBeat: ReplayBeat | null
   currentMessage: ReplayMessageData | null
   currentAudio: ReplayAudioState | null
+  currentMusic: ReplayMusic | null
+  playbackPaused: boolean
   currentEntities: ReplayEntityMap
   currentSnapshot: ReplayTheaterSnapshot
   animateTransition: boolean
@@ -640,6 +663,11 @@ export class ReplayEngine {
   private currentBeat: ReplayBeat | null = null
   private currentMessage: ReplayMessageData | null = null
   private currentAudio: ReplayAudioState | null = null
+  private currentMusic: ReplayMusic | null = null
+  private playbackPaused = false
+  private scrubbing = false
+  private pauseCluster: (() => void) | null = null
+  private resumeCluster: (() => void) | null = null
   private currentEntities: ReplayEntityMap = {}
   private currentSnapshot: ReplayTheaterSnapshot = unflattenEntitiesToSnapshot({})
   private stageDirty = false
@@ -713,6 +741,8 @@ export class ReplayEngine {
       currentBeat: this.currentBeat,
       currentMessage: this.currentMessage,
       currentAudio: this.currentAudio,
+      currentMusic: this.currentMusic,
+      playbackPaused: this.playbackPaused,
       currentEntities: this.currentEntities,
       currentSnapshot: this.currentSnapshot,
       animateTransition: this.animateTransition,
@@ -776,6 +806,7 @@ export class ReplayEngine {
         this.currentSnapshot = unflattenEntitiesToSnapshot(this.currentEntities)
         this.stageDirty = true
         const beat0 = page.beats.find((b) => b.index === 0)
+        this.currentMusic = normalizeReplayMusic(page.pageStartMusic)
         const beat0Audio = normalizeReplayAudioState(beat0?.audio)
         const startAudio = normalizeReplayAudioState(page.pageStartAudio)
         if (beat0Audio === null && startAudio !== null) {
@@ -841,7 +872,8 @@ export class ReplayEngine {
     if (this.disposed || this.totalBeats === 0) return
     const clamped = Math.max(0, Math.min(targetIndex, this.totalBeats - 1))
     this.clearAllTimers()
-    const gen = this.loadGeneration
+    const gen = ++this.loadGeneration
+    this.loading = false
 
     const loadResult = await this.ensureBeatLoaded(clamped, gen, {
       advanceFromCurrentOnStale: false,
@@ -881,6 +913,7 @@ export class ReplayEngine {
     this.pendingDialogueAfterPrelude = null
     this.finished = clamped >= this.totalBeats - 1 && !this.messagePlaybackPending
     const targetAudio = normalizeReplayAudioState(targetBeat.audio)
+    this.currentMusic = normalizeReplayMusic(targetBeat.networkMusic)
     this.emitAudio('seek', targetAudio, 'jump')
     this.emit()
     this.scheduleAutoplayIfActive()
@@ -894,7 +927,7 @@ export class ReplayEngine {
       return true
     }
 
-    const gen = this.loadGeneration
+    const gen = ++this.loadGeneration
     this.clearAllTimers()
     this.loading = true
     this.emit()
@@ -924,7 +957,26 @@ export class ReplayEngine {
     }
   }
 
+  setScrubbing(active: boolean): void {
+    if (active === this.scrubbing) return
+    this.scrubbing = active
+    if (active) {
+      this.clearAutoplayTimer()
+      this.pauseCluster?.()
+    } else if (!this.playbackPaused) {
+      this.resumeCluster?.()
+      this.scheduleAutoplayIfActive()
+    }
+  }
+
   setAutoplay(enabled: boolean): void {
+    if (!enabled && this.autoplay) {
+      this.playbackPaused = true
+      this.pauseCluster?.()
+    } else if (enabled) {
+      this.playbackPaused = false
+      this.resumeCluster?.()
+    }
     this.autoplay = enabled
     if (!enabled) {
       this.fastForward = false
@@ -936,8 +988,13 @@ export class ReplayEngine {
   }
 
   setFastForward(enabled: boolean): void {
+    if (this.fastForward && !enabled && !this.pendingRemainingEvents.length) {
+      this.currentMusic = normalizeReplayMusic(this.currentBeat?.networkMusic)
+    }
     this.fastForward = enabled
     if (enabled) {
+      this.playbackPaused = false
+      this.resumeCluster?.()
       this.autoplay = true
       this.clearAutoplayTimer()
       if (!this.finished) {
@@ -982,6 +1039,9 @@ export class ReplayEngine {
     this.currentBeat = null
     this.currentMessage = null
     this.currentAudio = null
+    this.currentMusic = null
+    this.scrubbing = false
+    this.playbackPaused = false
     this.currentEntities = {}
     this.currentSnapshot = unflattenEntitiesToSnapshot({})
     this.stageDirty = false
@@ -1112,6 +1172,7 @@ export class ReplayEngine {
           this.currentBeat = anchorBeat
           this.currentMessage = anchorBeat?.kind === 'message' ? (anchorBeat.message ?? null) : null
           this.currentAudio = normalizeReplayAudioState(anchorBeat?.audio ?? page.pageStartAudio)
+          this.currentMusic = normalizeReplayMusic(anchorBeat ? anchorBeat.networkMusic : page.pageStartMusic)
 
           const nextTarget = advanceFromCurrent ? loc.beatIndex + 1 : Math.min(fallbackIndex, Math.max(0, this.totalBeats - 1))
           if (nextTarget >= this.totalBeats) {
@@ -1190,6 +1251,11 @@ export class ReplayEngine {
     this.finished = beatIndex >= this.totalBeats - 1 && !((beat.kind === 'message' ? beat.prelude : beat.events)?.length)
 
     const events = (beat.kind === 'message' ? beat.prelude : beat.events) || []
+    if (!events.some(ev => ev.kind === 'network_music')) {
+      if (isInitialEnter || beat.networkMusic?.id !== this.currentMusic?.id) {
+        this.currentMusic = normalizeReplayMusic(beat.networkMusic)
+      }
+    }
     const hasInlineAudioEvent = events.some((ev) => ev.kind === 'audio')
     const beatAudio = normalizeReplayAudioState(beat.audio)
     let skipInlineAudio = false
@@ -1277,16 +1343,31 @@ export class ReplayEngine {
         const targetMs = Math.max(elapsedMs, Math.max(0, Math.round((next.offsetMs || 0) / safeSpeed)))
         const delta = targetMs - elapsedMs
         if (delta > 0) {
-          const handle = this.scheduler.setTimeout(() => {
+          const fire = () => {
             if (this.disposed) return
+            this.pauseCluster = null
             this.eventTimers = []
             elapsedMs = targetMs
             drainDue()
             if (this.pendingRemainingEvents.length > 0) {
               this.emit()
             }
-          }, delta)
-          this.eventTimers = [handle]
+          }
+          const arm = (remaining: number) => {
+            this.resumeCluster = null
+            const start = Date.now()
+            const handle = this.scheduler.setTimeout(fire, remaining)
+            this.eventTimers = [handle]
+            this.pauseCluster = () => {
+              this.scheduler.clearTimeout(handle)
+              this.eventTimers = []
+              this.pauseCluster = null
+              const left = Math.max(0, remaining - (Date.now() - start))
+              this.resumeCluster = () => arm(left)
+            }
+          }
+          arm(delta)
+          if (this.playbackPaused || this.scrubbing) this.pauseCluster?.()
           return
         }
         this.pendingRemainingEvents.shift()
@@ -1324,6 +1405,12 @@ export class ReplayEngine {
       this.currentSnapshot = unflattenEntitiesToSnapshot(this.currentEntities)
       this.stageDirty = true
       this.animateTransition = true
+    } else if (ev.kind === 'network_music') {
+      this.currentMusic = normalizeReplayMusic(ev.payload?.current)
+      const at = ev.payload?.at
+      if (this.currentMusic && !this.currentMusic.paused && typeof at === 'number' && Number.isSafeInteger(at)) {
+        this.currentMusic.position += Math.max(0, at - this.currentMusic.started)
+      }
     } else if (ev.kind === 'audio') {
       if (skipInlineAudio) return
       const nextAudio = normalizeReplayAudioState(ev.payload)
@@ -1360,7 +1447,7 @@ export class ReplayEngine {
 
   private scheduleAutoplayIfActive(): void {
     this.clearAutoplayTimer()
-    if (!this.autoplay || this.disposed || this.loading || this.preludePending || this.pendingRemainingEvents.length > 0) {
+    if (!this.autoplay || this.disposed || this.loading || this.scrubbing || this.preludePending || this.pendingRemainingEvents.length > 0) {
       return
     }
     if (this.currentBeatIndex >= this.totalBeats - 1 || !this.currentBeat) {
@@ -1386,6 +1473,7 @@ export class ReplayEngine {
   }
 
   private clearEventTimers(): void {
+    this.pauseCluster = this.resumeCluster = null
     for (const handle of this.eventTimers) {
       this.scheduler.clearTimeout(handle)
     }

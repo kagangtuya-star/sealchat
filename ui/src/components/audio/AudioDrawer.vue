@@ -1,5 +1,5 @@
 <template>
-  <NetworkMusicReceiver :music="music" />
+  <NetworkMusicReceiver :music="music" :volume="audio.masterVolume" @volume="audio.setMasterVolume" />
   <n-drawer
     :show="audio.drawerVisible"
     placement="right"

@@ -127,6 +127,10 @@ type TheaterReplayResourceRefModel struct {
  "tracks":[/* model.AudioTrackState */],"isPlaying":true,"position":0,"basePositionSec":0,
  "capturedAtMs":0,"loopEnabled":false,"playbackRate":1,"worldPlaybackEnabled":true,"revision":0}
 
+// network_music：本分段有效的广播；停止时 current 为 null。at 是采样时间，started 是播放时钟基点，单位均为毫秒。
+{"v":1,"at":1797700001000,"current":{"id":"broadcast-id","title":"曲名","platform":"网易云音乐",
+ "url":"https://music.163.com/song?id=123","started":1797700000000,"position":0,"paused":false}}
+
 // fx：动作触发的特效；配置从当时的舞台状态中取，triggerId 作随机种子
 {"v":1,"effectId":"","sceneId":"","triggerId":""}
 ```
@@ -160,6 +164,8 @@ type TheaterReplayResourceRefModel struct {
 - **清洗**：去掉编辑器状态、管理员后台施工内容（与非管理员一致：开启施工遮罩时锁定为成员可见的施工替身场景）、交互能力（对象与场景 `surfaceEmbeds` 交互位、URL 动作、绑定等）。资源只保留 `resourceId` 和公开元数据，去掉临时签名 URL。
 
 ### 4.3 非舞台事件
+
+- **网络音乐**：开录事务在初始关键帧后写入当时有效的广播。之后仅在广播操作成功后，冲刷待写的舞台差量，按分段记录 `network_music`。频道替换世界广播时，其他在录频道收到停止；不恢复先前被替换的广播。详见 [网络音乐](network-music.md)。
 
 - **音频**：在 `AudioUpsertPlaybackState` 成功之后录制。世界作用域的音频锚定到全部在录分段；频道作用域的音频只锚定到该频道的在录分段；没有匹配的分段时不写。
 - **音频去噪**：按分段和作用域比较回放状态，忽略 revision、采样时间、世界音频的提交来源频道及无素材轨道；连续空状态不录。按上一状态的时钟推导进度，250ms 内的正常推进不录，保留真实的播放、暂停、清空、切歌、音量、循环、速率和跳转变化。世界停止状态只在此前存在世界音频时记录；切回已配置的另一作用域仍记录。重启时从已有事件恢复比较基线，写入失败不推进基线。
@@ -204,6 +210,8 @@ type TheaterReplayResourceRefModel struct {
 - 音频状态同样按落位顺序取"最近一条作用域覆盖本频道的 `audio` 事件"（世界作用域 `scopeId == worldId` 或频道作用域 `scopeId/channelId == channelId`）。P2 起编译按 5.4 节填充 `pageStartAudio` 与每拍的 `audio`。
 
 ### 5.4 音频定位（P2）
+
+网络音乐独立于 `audio`。私有和公开分页均可携带 `pageStartMusic`（首拍前）和 `beats[].networkMusic`（本拍事件全部执行后），结构同 `network_music.current`，缺省表示无广播。按落位顺序取最近一次状态，未暂停时在 `position` 上加 `max(0, t_ref_ms - started)`。顺播按 `prelude` / `events` 的 `offsetMs` 应用；跳转使用目标拍最终状态，不依赖实时接口。旧档案没有此字段，不需要迁移。
 
 节拍 `b` 的参考时间 `t_ref`：纯舞台节拍取簇首 `At`；消息节拍取消息的 `created_at`，按直接相邻节拍夹逼——以前一拍 `t_ref` 为下界 `lo`、下一拍原始时间为上界 `hi`：当 `lo ≤ hi` 时夹在 `[lo, hi]` 之间；当下一拍本身时间倒序（`hi < lo`）时仅保留下界 `≥ lo`，不被远处非相邻节拍拉偏。
 

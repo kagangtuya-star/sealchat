@@ -159,6 +159,7 @@ export class ReplayAudioPlayer {
   private slots = new Map<string, TrackSlot>()
   private fadingOut = new Set<FadingPlayer>()
   private masterVolume = 1
+  private musicDucked = false
   private masterMuted = false
   private userPaused = false
   private disposed = false
@@ -365,7 +366,14 @@ export class ReplayAudioPlayer {
     return !this.disposed && !this.userPaused && slot.recordedPlaying
   }
 
+  duckForNetworkMusic(active: boolean): void {
+    if (this.musicDucked === active) return
+    this.musicDucked = active
+    this.syncAllSlotVolumes()
+  }
+
   private effectiveSlotVolume(slot: TrackSlot): number {
+    if (this.musicDucked && slot.type === 'music') return 0
     if (this.masterMuted || slot.effectiveMuted) return 0
     return clamp01(slot.volume) * clamp01(this.masterVolume)
   }

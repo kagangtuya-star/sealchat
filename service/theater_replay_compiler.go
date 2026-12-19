@@ -105,15 +105,17 @@ type TheaterReplayAudioState struct {
 }
 
 type TheaterReplayBeat struct {
-	Kind    string                   `json:"kind"` // "message" | "stage"
-	Index   int                      `json:"index"`
-	Prelude []TheaterReplayBeatEvent `json:"prelude,omitempty"`
-	Events  []TheaterReplayBeatEvent `json:"events,omitempty"`
-	Message *protocol.Message        `json:"message,omitempty"`
-	Audio   *TheaterReplayAudioState `json:"audio"`
+	NetworkMusic *ReplayMusic             `json:"networkMusic,omitempty"`
+	Kind         string                   `json:"kind"` // "message" | "stage"
+	Index        int                      `json:"index"`
+	Prelude      []TheaterReplayBeatEvent `json:"prelude,omitempty"`
+	Events       []TheaterReplayBeatEvent `json:"events,omitempty"`
+	Message      *protocol.Message        `json:"message,omitempty"`
+	Audio        *TheaterReplayAudioState `json:"audio"`
 }
 
 type TheaterReplayPageResponse struct {
+	PageStartMusic *ReplayMusic               `json:"pageStartMusic,omitempty"`
 	Take           TheaterReplayTakeSummary   `json:"take"`
 	Version        string                     `json:"version"`
 	Cursor         string                     `json:"cursor"`
@@ -181,13 +183,15 @@ type replayMessageSkeleton struct {
 }
 
 type replayCompiledBeatSkeleton struct {
-	Kind       string
-	Index      int
-	MessageID  string
-	Prelude    []TheaterReplayBeatEvent
-	Events     []TheaterReplayBeatEvent
-	StartAudio *TheaterReplayAudioState
-	Audio      *TheaterReplayAudioState
+	StartMusic   *ReplayMusic
+	NetworkMusic *ReplayMusic
+	Kind         string
+	Index        int
+	MessageID    string
+	Prelude      []TheaterReplayBeatEvent
+	Events       []TheaterReplayBeatEvent
+	StartAudio   *TheaterReplayAudioState
+	Audio        *TheaterReplayAudioState
 }
 
 type replayCompiledTake struct {
@@ -207,6 +211,7 @@ type replayCompiledTake struct {
 }
 
 type replayDecodedEvent struct {
+	Music          *ReplayMusic
 	ID             int64
 	At             time.Time
 	Kind           string
@@ -666,9 +671,10 @@ func GetTheaterReplayBeats(actorID, worldID, takeID, cursor string, limit int) (
 		beats := make([]TheaterReplayBeat, 0, len(pageSkeletons))
 		for _, b := range pageSkeletons {
 			beat := TheaterReplayBeat{
-				Kind:  b.Kind,
-				Index: b.Index,
-				Audio: b.Audio,
+				NetworkMusic: b.NetworkMusic,
+				Kind:         b.Kind,
+				Index:        b.Index,
+				Audio:        b.Audio,
 			}
 			if b.Kind == "message" {
 				beat.Prelude = b.Prelude
@@ -700,6 +706,7 @@ func GetTheaterReplayBeats(actorID, worldID, takeID, cursor string, limit int) (
 			PageStartIndex: startIndex,
 			PageStartState: pageStartState,
 			PageStartAudio: pageStartAudio,
+			PageStartMusic: compiled.musicBeforeBeat(startIndex),
 			Beats:          beats,
 		}, nil
 	}
@@ -1096,7 +1103,9 @@ func compileTheaterReplayTake(db *gorm.DB, worldID, takeID string) (*replayCompi
 
 	curState := cloneEntities(baseState)
 	var curAudio *replayAudioSource
+	var music *ReplayMusic
 	for idx := range beats {
+		beats[idx].StartMusic = music.at(refTimes[idx])
 		if idx%theaterReplayCheckpointStride == 0 {
 			checkpoints[idx] = cloneEntities(curState)
 		}
@@ -1108,6 +1117,9 @@ func compileTheaterReplayTake(db *gorm.DB, worldID, takeID string) (*replayCompi
 		for _, ev := range evList {
 			decoded := decodedByID[ev.ID]
 			applyDecodedEventToState(&curState, decoded)
+			if decoded.Kind == model.TheaterReplayEventKindMusic {
+				music = decoded.Music
+			}
 			if decoded.Kind == model.TheaterReplayEventKindAudio && decoded.AudioPayload != nil {
 				curAudio = &replayAudioSource{
 					Payload: *decoded.AudioPayload,
@@ -1116,6 +1128,7 @@ func compileTheaterReplayTake(db *gorm.DB, worldID, takeID string) (*replayCompi
 			}
 		}
 		beats[idx].Audio = computeReplayAudioStateAt(curAudio, refTimes[idx], assetMeta)
+		beats[idx].NetworkMusic = music.at(refTimes[idx])
 	}
 	if len(beats)%theaterReplayCheckpointStride == 0 {
 		checkpoints[len(beats)] = cloneEntities(curState)
@@ -1142,6 +1155,16 @@ func compileTheaterReplayTake(db *gorm.DB, worldID, takeID string) (*replayCompi
 	}
 	replayCompilerCache.put(cacheKey, take.WorldID, compiled)
 	return compiled, nil
+}
+
+func (c *replayCompiledTake) musicBeforeBeat(index int) *ReplayMusic {
+	if index < len(c.Beats) {
+		return c.Beats[index].StartMusic
+	}
+	if index > 0 && len(c.Beats) > 0 {
+		return c.Beats[len(c.Beats)-1].NetworkMusic
+	}
+	return nil
 }
 
 func (c *replayCompiledTake) audioBeforeBeat(beatIndex int) *TheaterReplayAudioState {
@@ -1527,6 +1550,8 @@ func decodeReplayEventForCompiler(ev model.TheaterReplayEventModel, anchorMsgID 
 		AnchorMsgID: strings.TrimSpace(anchorMsgID),
 	}
 	switch ev.Kind {
+	case model.TheaterReplayEventKindMusic:
+		out.Music, out.DecodedPayload = decodeReplayMusic(ev.Payload)
 	case model.TheaterReplayEventKindKeyframe:
 		kf, err := decodeReplayKeyframe(ev.Payload)
 		if err != nil {

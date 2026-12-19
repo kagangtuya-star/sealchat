@@ -15,6 +15,7 @@ const (
 	TheaterReplayEventKindKeyframe  = "keyframe"
 	TheaterReplayEventKindStageDiff = "stage_diff"
 	TheaterReplayEventKindAudio     = "audio"
+	TheaterReplayEventKindMusic     = "network_music"
 	TheaterReplayEventKindFX        = "fx"
 
 	TheaterReplayResourceKindTheater = "theater_resource"

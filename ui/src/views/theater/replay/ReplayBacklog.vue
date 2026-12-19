@@ -3,7 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { NDrawer, NIcon } from 'naive-ui'
 import { Book, Bookmark, Focus2, Movie, Search, Volume, X } from '@vicons/tabler'
 import RichTextContent from '@/components/rich-text/RichTextContent.vue'
-import { extractVisibleText, type ReplayBeat } from './replay-engine'
+import { extractVisibleText, normalizeReplayMusic, type ReplayBeat, type ReplayBeatEvent } from './replay-engine'
 import { hasReplayVoice, replayMessageSpeakerName } from './replay-dialogue-adapter'
 import { bookmarkId, readBookmarks, toggleBookmark, type ReplayBookmark } from './replay-bookmarks'
 
@@ -71,9 +71,17 @@ const toggle = (beat: ReplayBeat, speaker: string, text: string) => {
   }
 }
 
+function musicSummary(event: ReplayBeatEvent) {
+  const song = normalizeReplayMusic(event.payload?.current)
+  const at = event.payload?.at
+  const time = typeof at === 'number' && at > 0 ? new Date(at).toLocaleTimeString() + ' ' : ''
+  return time + (song ? `${song.paused ? '暂停' : song.platform} · ${song.title}` : '停止网络音乐')
+}
+
 const stageSummary = (beat: ReplayBeat) => {
   const labels = new Set((beat.events || []).map((event) => (
-    event.kind === 'audio' ? '音频变化' : event.kind === 'fx' ? '特效演出' : '场景或舞台变化'
+    event.kind === 'network_music' ? musicSummary(event) :
+      event.kind === 'audio' ? '音频变化' : event.kind === 'fx' ? '特效演出' : '场景或舞台变化'
   )))
   return [...labels].join('、') || '舞台演出'
 }
@@ -81,9 +89,10 @@ const stageSummary = (beat: ReplayBeat) => {
 const entries = computed(() => [...props.beats].sort((a, b) => a.index - b.index).map(beat => {
   const speaker = beat.kind === 'stage' ? '舞台' : beat.message ? replayMessageSpeakerName(beat.message) : '消息'
   const text = beat.kind === 'stage' ? stageSummary(beat) : extractVisibleText(beat.message?.content)
+  const music = beat.prelude?.filter(event => event.kind === 'network_music').map(musicSummary).join('、') || ''
   const ms = beat.message?.createdAt ?? beat.message?.created_at
   const time = ms ? new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''
-  return { beat, speaker, text, time, id: bookmarkId(beat), search: `${speaker} ${text}`.toLowerCase() }
+  return { beat, speaker, text, time, music, id: bookmarkId(beat), search: `${speaker} ${text} ${music}`.toLowerCase() }
 }))
 
 const bookmarkedEntries = computed(() => {
@@ -96,7 +105,7 @@ const bookmarkedEntries = computed(() => {
     const beat: ReplayBeat = messageId
       ? { kind: 'message', index, message: { id: messageId, content: '' } }
       : { kind: 'stage', index }
-    return { beat, speaker, text, id, time: '', search: `${speaker} ${text}`.toLowerCase() }
+    return { beat, speaker, text, id, time: '', music: '', search: `${speaker} ${text}`.toLowerCase() }
   }).sort((a, b) => a.beat.index - b.beat.index)
 })
 
@@ -146,7 +155,7 @@ const currentId = computed(() => entries.value.find(entry => entry.beat.index ==
 
       <p v-if="storageError" role="alert" class="storage-error">{{ storageError }}</p>
       <div ref="list" class="replay-scroll">
-        <div v-for="{ beat, speaker, text, time, id } in visibleEntries" :key="id" class="entry-row">
+        <div v-for="{ beat, speaker, text, time, music, id } in visibleEntries" :key="id" class="entry-row">
           <button
             class="entry" :class="{ stage: beat.kind === 'stage' }"
             :aria-current="id === currentId"
@@ -159,6 +168,7 @@ const currentId = computed(() => entries.value.find(entry => entry.beat.index ==
               {{ speaker }}
             </span>
             <div class="line">
+              <div v-if="music" class="stage">{{ music }}</div>
               <RichTextContent
                 v-if="beat.kind === 'message' && beat.message?.content"
                 :content="beat.message.content"

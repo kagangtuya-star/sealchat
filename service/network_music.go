@@ -202,6 +202,17 @@ func NetworkMusic(world, channel string, manage bool, cmd *MusicCommand) (MusicS
 	var row model.NetworkMusicState
 	var doc musicDocument
 	db := model.GetDB()
+	// Serialize broadcast changes with take start/stop and anchor capture.
+	var recorder *theaterReplayWorldRecorder
+	if cmd != nil && manage {
+		switch cmd.Action {
+		case "play", "stop", "pause", "resume", "seek":
+			replayRecorder.ensureLoaded()
+			recorder = replayRecorder.worldRecorder(world)
+			recorder.mu.Lock()
+			defer recorder.mu.Unlock()
+		}
+	}
 	err := db.Where("world_id = ?", world).Take(&row).Error
 	if err == nil {
 		if err = json.Unmarshal([]byte(row.Document), &doc); err != nil {
@@ -218,6 +229,7 @@ func NetworkMusic(world, channel string, manage bool, cmd *MusicCommand) (MusicS
 		if row.Revision != cmd.Revision {
 			return result, ErrMusicConflict
 		}
+		wasWorld, wasActive := doc.World != nil, doc.current(channel) != nil
 		if err = doc.apply(channel, *cmd, now); err != nil {
 			return result, err
 		}
@@ -237,6 +249,9 @@ func NetworkMusic(world, channel string, manage bool, cmd *MusicCommand) (MusicS
 		}
 		if tx.RowsAffected != 1 {
 			return result, ErrMusicConflict
+		}
+		if recorder != nil && (wasActive || doc.current(channel) != nil) {
+			recordReplayMusicLocked(db, recorder, world, channel, wasWorld, doc, now)
 		}
 	}
 	result = MusicSnapshot{Revision: row.Revision, Now: now, Current: doc.current(channel)}
