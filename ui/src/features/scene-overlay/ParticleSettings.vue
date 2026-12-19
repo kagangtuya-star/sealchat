@@ -64,6 +64,11 @@ function remove() {
         <small v-else>进入世界后可查看世界预设。</small>
       </NTabPane>
       <NTabPane name="personal" tab="个人特效">
+        <div class="fx-row">
+          <NInput v-model:value="name" placeholder="个人预设名称" :maxlength="80" />
+          <NButton :disabled="!name.trim() || uploading || !personalParticles.length || (!saved && options.length >= 20) || (!!matching && matching.id !== savedId)"
+            @click="save">{{ saved ? '更新预设' : '保存预设' }}</NButton>
+        </div>
         <label>启用个人特效<NSwitch v-model:value="particlesEnabled" /></label>
         <small v-if="appliedPreset">世界预设优先，个人组合会保留。</small>
         <div v-if="options.length" class="fx-row">
@@ -71,11 +76,6 @@ function remove() {
             placeholder="切换个人预设" :disabled="uploading" @update:value="select" />
           <NButton :disabled="!saved" @click="select(null)">另存</NButton>
           <NButton :disabled="!saved" @click="remove">删除</NButton>
-        </div>
-        <div class="fx-row">
-          <NInput v-model:value="name" placeholder="个人预设名称" :maxlength="80" />
-          <NButton :disabled="!name.trim() || uploading || !personalParticles.length || (!saved && options.length >= 20) || (!!matching && matching.id !== savedId)"
-            @click="save">{{ saved ? '更新预设' : '保存预设' }}</NButton>
         </div>
         <ParticleEditor :portal="portal" :items="personalParticles" @change="change" @uploading="uploading = $event" />
       </NTabPane>

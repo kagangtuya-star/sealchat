@@ -34,15 +34,15 @@ function remove() {
 </script>
 
 <template>
+  <div class="preset-row">
+    <NInput v-model:value="name" :maxlength="80" placeholder="个人预设名称" />
+    <NButton :disabled="uploading || !name.trim() || !personal.attachmentId || (!existing && saved.length >= 20)" @click="save">{{ existing ? '更新预设' : '保存预设' }}</NButton>
+  </div>
   <span v-if="worldGlassState?.enabled && worldGlassState.preset">世界预设「{{ worldGlassState.preset.name }}」生效中，个人设置会保留。</span>
   <label>启用玻璃前景<NSwitch :value="personal.enabled" @update:value="updatePersonal({enabled: $event})" /></label>
   <div v-if="options.length" class="preset-row">
     <NSelect :to="portal" :menu-props="{ class: 'sc-glass-popup-menu' }" :value="existing?.name || null" :options="options" :disabled="uploading" placeholder="切换个人预设" @update:value="select" />
     <NButton :disabled="!existing" @click="remove">删除</NButton>
-  </div>
-  <div class="preset-row">
-    <NInput v-model:value="name" :maxlength="80" placeholder="个人预设名称" />
-    <NButton :disabled="uploading || !name.trim() || !personal.attachmentId || (!existing && saved.length >= 20)" @click="save">{{ existing ? '更新预设' : '保存预设' }}</NButton>
   </div>
   <GlassBackgroundEditor :key="worldId" :settings="personal" :portal="portal" :upload-channel-id="channelId" @update="updatePersonal" @uploading="uploading = $event" />
   <NButton size="small" @click="resetPersonal">恢复默认参数</NButton>

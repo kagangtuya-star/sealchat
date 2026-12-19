@@ -226,6 +226,14 @@ const triggerCount = (id: string) => management.value?.triggers.filter(t => t.pr
   <div class="world-glass">
     <p v-if="!worldId">进入世界后可查看世界预设。</p>
     <template v-else>
+      <div v-if="canManage && draft" class="world-glass__actions">
+        <NButton :loading="busy" :disabled="uploading || !draftName.trim() || !draft.attachmentId" @click="savePreset">保存</NButton>
+        <NButton :disabled="busy" @click="draft = null">取消</NButton>
+      </div>
+      <div v-else-if="canManage && rulePreset" class="world-glass__actions">
+        <NButton :loading="busy" :disabled="channelIds.length > 100" @click="saveRules">保存</NButton>
+        <NButton :disabled="busy" @click="rulePreset = null">取消</NButton>
+      </div>
       <p v-if="worldGlassLoadError || error" role="alert">{{ worldGlassLoadError || error }} <NButton text @click="loadWorldGlassEffective(); load()">重试</NButton></p>
       <div v-if="worldGlassState?.enabled && worldGlassState.preset" class="world-glass__current">
         <span>当前由世界预设统一设置</span>
@@ -239,7 +247,6 @@ const triggerCount = (id: string) => management.value?.triggers.filter(t => t.pr
           <strong>{{ draftId ? '编辑预设' : '新建预设' }}</strong>
           <NInput v-model:value="draftName" :disabled="busy" placeholder="预设名称" :maxlength="80" />
           <GlassBackgroundEditor :key="`${worldId}:${draftId}`" :portal="portal" :settings="draft" :disabled="busy" :upload-channel-id="props.channelId" @update="updateDraft" @uploading="uploading = $event" />
-          <div class="world-glass__actions"><NButton :loading="busy" :disabled="uploading || !draftName.trim() || !draft.attachmentId" @click="savePreset">保存</NButton><NButton :disabled="busy" @click="draft = null">取消</NButton></div>
         </div>
         <div v-else-if="rulePreset" class="world-glass__editor">
           <strong>{{ rulePreset.name }} · 自动切换</strong>
@@ -247,7 +254,6 @@ const triggerCount = (id: string) => management.value?.triggers.filter(t => t.pr
           <label>频道<NSelect v-model:value="channelIds" :to="portal" multiple filterable :disabled="busy" :loading="channelLoading" :options="channelOptions" :menu-props="glassSelectMenuProps" placeholder="选择频道" /></label>
           <small v-if="!channelLoading && channelOptions.length === 0">当前世界没有可绑定的频道。</small>
           <small>最多 100 个频道。保存后，所选频道会改为绑定此预设。</small>
-          <div class="world-glass__actions"><NButton :loading="busy" :disabled="channelIds.length > 100" @click="saveRules">保存</NButton><NButton :disabled="busy" @click="rulePreset = null">取消</NButton></div>
         </div>
         <template v-else>
           <div class="world-glass__actions"><NButton size="small" :disabled="busy || !management || management.presets.length >= 20" @click="edit()">＋ 新建预设</NButton><NButton size="small" :disabled="busy || !management?.state.enabled" @click="disable">停用世界{{ layerName }}</NButton></div>

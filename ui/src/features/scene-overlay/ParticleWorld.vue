@@ -126,16 +126,21 @@ function remove(p: ParticlePreset) {
 <template>
   <small v-if="!state.canManage">{{ state.preset ? `${state.preset.settings.overlays.length} 个效果` : '世界未启用粒子特效' }}</small>
   <template v-else>
+    <div v-if="particlePreview" class="actions">
+      <NButton :loading="busy" :disabled="uploading || !name.trim() || !particlePreview.length" @click="save()">保存</NButton>
+      <NButton :disabled="busy" @click="cancel">取消</NButton>
+    </div>
+    <div v-else-if="rules" class="actions">
+      <NButton :loading="busy" :disabled="channels.length > 100"
+        @click="mutate('put', `/presets/${encodeURIComponent(rules.id)}/channel-triggers`, { channelIds: channels, enabled }, draftRevision)">保存</NButton>
+      <NButton :disabled="busy" @click="cancel">取消</NButton>
+    </div>
     <span v-if="error" role="alert">{{ error }} <NButton text @click="load">重试</NButton></span>
     <template v-if="particlePreview">
       <strong>仅本机预览</strong>
       <NInput v-model:value="name" :disabled="busy" placeholder="世界预设名称" :maxlength="80" />
       <ParticleEditor :inert="busy" :portal="portal" :items="particlePreview" :world-id="world"
         @change="change" @uploading="uploading = $event" />
-      <div class="actions">
-        <NButton :loading="busy" :disabled="uploading || !name.trim() || !particlePreview.length" @click="save()">保存</NButton>
-        <NButton :disabled="busy" @click="cancel">取消</NButton>
-      </div>
     </template>
     <template v-else-if="rules">
       <strong>{{ rules.name }} · 自动应用</strong>
@@ -143,11 +148,6 @@ function remove(p: ParticlePreset) {
       <NSelect v-model:value="channels" multiple filterable :options="options" placeholder="选择频道" :to="portal"
         :menu-props="{ class: 'sc-particle-menu' }" />
       <small>最多 100 个频道，所选频道已有的粒子规则会被替换。</small>
-      <div class="actions">
-        <NButton :loading="busy" :disabled="channels.length > 100"
-          @click="mutate('put', `/presets/${encodeURIComponent(rules.id)}/channel-triggers`, { channelIds: channels, enabled }, draftRevision)">保存</NButton>
-        <NButton :disabled="busy" @click="cancel">取消</NButton>
-      </div>
     </template>
     <template v-else-if="management">
       <div class="actions">
