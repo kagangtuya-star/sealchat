@@ -531,12 +531,16 @@ func testWorldTheaterActionChatSendUsesInputChannel(t *testing.T, kind string) {
 	t.Cleanup(func() { SetTheaterChatSender(nil) })
 	if _, err := TriggerTheaterAction(context.Background(), actorID, TheaterActionCommand{
 		ActionRequestID: "world-action", WorldID: worldID, InputChannelID: inputChannelID,
+		IdentityID: "selected-role", IdentityVariantID: "selected-portrait",
 		ObjectID: "world-" + kind, ActionID: "send", ExpectedRevision: 2,
 	}, TheaterRequestMeta{}); err != nil {
 		t.Fatal(err)
 	}
 	if received.ChannelID != inputChannelID {
 		t.Fatalf("chat channel = %q", received.ChannelID)
+	}
+	if received.IdentityID != "selected-role" || received.IdentityVariantID != "selected-portrait" {
+		t.Fatalf("unexpected identity %q / %q", received.IdentityID, received.IdentityVariantID)
 	}
 }
 

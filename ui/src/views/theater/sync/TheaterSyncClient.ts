@@ -125,6 +125,7 @@ interface TheaterSyncOptions {
   worldId: string
   channelId: string
   inputChannelId?: string
+  getChatIdentity?: () => { identityId: string; identityVariantId?: string } | undefined
   scopeType?: 'channel' | 'world'
   store: TheaterStageStore
   readOnly?: boolean
@@ -1301,6 +1302,9 @@ export class TheaterSyncClient {
   private postAction(payload: StageActionTriggeredPayload, entryId?: string) {
     return api.post(`${this.theaterBase()}/actions/trigger`, {
       actionRequestId: mutationId('action'),
+      ...(payload.action.type === 'chat.send' || payload.action.type === 'chat.random-table'
+        ? this.options.getChatIdentity?.()
+        : {}),
       objectId: payload.objectId,
       actionId: payload.actionId,
       ...(payload.embedEvent ? { embedEvent: payload.embedEvent } : {}),

@@ -1365,6 +1365,11 @@ const startTheaterSync = async () => {
     worldId: targetWorldId,
     channelId: '',
     inputChannelId: channelId.value,
+    getChatIdentity: () => {
+      const { activeIdentityId, characters } = characterSnapshot.value
+      const active = characters.find(character => character.identityId === activeIdentityId)
+      return active && { identityId: active.identityId, identityVariantId: active.activeVariantId ?? undefined }
+    },
     scopeType: 'world',
     store: stageStore,
     readOnly: presentationOnly.value,

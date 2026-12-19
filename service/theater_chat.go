@@ -188,7 +188,8 @@ func normalizeTheaterChatSendPayload(payload theaterChatSendPayload) (theaterCha
 	return payload, nil
 }
 
-func sendTheaterChat(ctx context.Context, actorID, worldID, channelID, actionRequestID string, raw []byte) (*TheaterChatSendResult, error) {
+func sendTheaterChat(ctx context.Context, actorID string, command TheaterActionCommand, channelID, actionRequestID string, raw []byte) (*TheaterChatSendResult, error) {
+	worldID := command.WorldID
 	var payload theaterChatSendPayload
 	if err := decodeStrictJSON(raw, &payload); err != nil {
 		return nil, theaterPayloadError(err.Error())
@@ -196,6 +197,10 @@ func sendTheaterChat(ctx context.Context, actorID, worldID, channelID, actionReq
 	payload, err := normalizeTheaterChatSendPayload(payload)
 	if err != nil {
 		return nil, err
+	}
+	if payload.IdentityID == "" && payload.IdentityVariantID == "" && (payload.ChannelID == "" || payload.ChannelID == channelID) {
+		payload.IdentityID = strings.TrimSpace(command.IdentityID)
+		payload.IdentityVariantID = strings.TrimSpace(command.IdentityVariantID)
 	}
 	if payload.ChannelID != "" {
 		channelID = payload.ChannelID
@@ -229,11 +234,11 @@ func evaluateTheaterRandomTableFormula(formula string) (int, error) {
 	return value, nil
 }
 
-func sendTheaterRandomTable(ctx context.Context, actorID, worldID, channelID, actionRequestID string, raw []byte) (*TheaterChatSendResult, error) {
-	return sendTheaterRandomTableWithRoller(ctx, actorID, worldID, channelID, actionRequestID, raw, evaluateTheaterRandomTableFormula)
+func sendTheaterRandomTable(ctx context.Context, actorID string, command TheaterActionCommand, channelID, actionRequestID string, raw []byte) (*TheaterChatSendResult, error) {
+	return sendTheaterRandomTableWithRoller(ctx, actorID, command, channelID, actionRequestID, raw, evaluateTheaterRandomTableFormula)
 }
 
-func sendTheaterRandomTableWithRoller(ctx context.Context, actorID, worldID, channelID, actionRequestID string, raw []byte, roller func(string) (int, error)) (*TheaterChatSendResult, error) {
+func sendTheaterRandomTableWithRoller(ctx context.Context, actorID string, command TheaterActionCommand, channelID, actionRequestID string, raw []byte, roller func(string) (int, error)) (*TheaterChatSendResult, error) {
 	var payload theaterRandomTablePayload
 	if err := decodeStrictJSON(raw, &payload); err != nil {
 		return nil, theaterPayloadError("chat.random-table action payload 无效")
@@ -260,5 +265,5 @@ func sendTheaterRandomTableWithRoller(ctx context.Context, actorID, worldID, cha
 	message, _ := json.Marshal(theaterChatSendPayload{
 		Content: fmt.Sprintf("%s\n%s = %d\n%s", payload.Name, payload.Formula, result, matched.Text),
 	})
-	return sendTheaterChat(ctx, actorID, worldID, channelID, actionRequestID, message)
+	return sendTheaterChat(ctx, actorID, command, channelID, actionRequestID, message)
 }

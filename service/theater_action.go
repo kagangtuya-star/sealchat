@@ -210,7 +210,7 @@ func TriggerTheaterAction(ctx context.Context, actorID string, command TheaterAc
 		if inputChannelID == "" {
 			inputChannelID = strings.TrimSpace(command.ChannelID)
 		}
-		chat, err := sendTheaterChat(ctx, actorID, command.WorldID, inputChannelID, mutationID, selected.Payload)
+		chat, err := sendTheaterChat(ctx, actorID, command, inputChannelID, mutationID, selected.Payload)
 		if err != nil {
 			return nil, err
 		}
@@ -220,7 +220,7 @@ func TriggerTheaterAction(ctx context.Context, actorID string, command TheaterAc
 		if inputChannelID == "" {
 			inputChannelID = strings.TrimSpace(command.ChannelID)
 		}
-		chat, err := sendTheaterRandomTable(ctx, actorID, command.WorldID, inputChannelID, mutationID, selected.Payload)
+		chat, err := sendTheaterRandomTable(ctx, actorID, command, inputChannelID, mutationID, selected.Payload)
 		if err != nil {
 			return nil, err
 		}
