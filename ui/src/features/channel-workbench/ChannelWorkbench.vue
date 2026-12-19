@@ -850,6 +850,7 @@ const enterTheater = async () => {
 const moreOptions = computed<DropdownOption[]>(() => {
   const options: DropdownOption[] = [{ key: 'theater', label: '进入小剧场' }]
   if (canManage.value) {
+    if (props.isMobile) options.unshift({ key: 'preview', label: mode.value === 'preview' ? '退出玩家视角' : '玩家视角' })
     options.push({ key: 'transfer', label: '模板与导入导出' })
     if (spotlight.value) options.push({ key: 'clear-spotlight', label: '结束聚焦' })
     options.push({ key: 'reset-presentation', label: '重置展示状态' })
@@ -869,6 +870,9 @@ const moreOptions = computed<DropdownOption[]>(() => {
 })
 const handleMore = (key: string) => {
   switch (key) {
+    case 'preview':
+      if (canManage.value) mode.value = mode.value === 'preview' ? 'view' : 'preview'
+      break
     case 'theater': void enterTheater(); break
     case 'transfer': transferVisible.value = true; break
     case 'clear-spotlight': clearSpotlight(); break
@@ -948,7 +952,7 @@ onBeforeUnmount(() => {
     :data-sc-immersive="immersive ? 'true' : undefined"
     :style="rootStyle"
   >
-    <Teleport v-if="useHeaderIntegration && headerStatusTarget && (mode === 'preview' || devicePreference !== 'auto')" :to="headerStatusTarget">
+    <Teleport v-if="useHeaderIntegration && headerStatusTarget && (mode === 'preview' || devicePreference !== 'auto')" :to="isMobile && headerActionsTarget ? headerActionsTarget : headerStatusTarget">
       <span class="wb-hdr-group" :style="rootStyle">
         <button
           v-if="mode === 'preview'"
@@ -985,7 +989,7 @@ onBeforeUnmount(() => {
           </template>
           进入小剧场
         </NTooltip>
-        <template v-if="canManage">
+        <template v-if="canManage && !isMobile">
           <NTooltip placement="bottom">
             <template #trigger>
               <button
@@ -1127,7 +1131,7 @@ onBeforeUnmount(() => {
         <span>{{ DEVICE_NAMES[appliedDevice] }}</span>
         <NIcon size="12" aria-hidden="true"><X /></NIcon>
       </button>
-      <template v-if="canManage">
+      <template v-if="canManage && !isMobile">
         <NTooltip placement="bottom">
           <template #trigger>
             <button
@@ -1161,7 +1165,7 @@ onBeforeUnmount(() => {
             @click="setImmersive(false)"
           >
             <NIcon size="15"><Minimize /></NIcon>
-            <span class="wb-hdr-btn__label">退出沉浸</span>
+            <span>{{ isMobile ? '退出' : '退出沉浸' }}</span>
           </button>
         </template>
         退出沉浸（Esc）
@@ -1443,10 +1447,13 @@ onBeforeUnmount(() => {
   .wb-immersive-dock { opacity: 1; }
 }
 @media (max-width: 899px) {
-  .wb-hdr-btn--pill { width: 30px; padding: 0; border-color: transparent; background: transparent; }
+  .wb-hdr-group .wb-hdr-btn--pill { width: 30px; padding: 0; border-color: transparent; background: transparent; }
   .wb-hdr-btn__label { display: none; }
 }
 @media (max-width: 699px) {
+  .wb-immersive-dock { opacity: 1; max-width: calc(100% - 20px); }
+  .wb-immersive-dock .wb-hdr-btn--pill { flex: none; min-height: 36px; }
+  .wb-hdr-group .wb-hdr-btn { min-width: 40px; min-height: 40px; }
   .wb-toolbar { padding: 4px 8px; }
   .wb-scroll { padding: var(--sc-workbench-padding, 4px); }
   .wb-scroll.is-flush { padding: 0; }

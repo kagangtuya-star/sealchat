@@ -2,7 +2,7 @@
 import { chatEvent, useChatStore } from '@/stores/chat';
 import { useUserStore } from '@/stores/user';
 import { api } from '@/stores/_config';
-import { LayoutSidebarLeftCollapse, LayoutSidebarLeftExpand, Plus, Users, Palette, Photo, Send } from '@vicons/tabler';
+import { ArrowLeft, LayoutSidebarLeftCollapse, LayoutSidebarLeftExpand, Plus, Users, Palette, Photo, Send } from '@vicons/tabler';
 import { AppsOutline, MusicalNotesOutline, SearchOutline, BrowsersOutline, NotificationsOutline, DocumentTextOutline, ChatbubblesOutline } from '@vicons/ionicons5';
 import { NIcon, useDialog, useMessage } from 'naive-ui';
 import { computed, ref, shallowRef, type Component, h, defineAsyncComponent, onBeforeUnmount, onMounted, watch, withDefaults } from 'vue';
@@ -1058,7 +1058,8 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
           aria-label="切换频道栏"
           @click="emit('toggle-sidebar')"
         >
-          <n-icon :component="sidebarToggleIcon" size="20" />
+          <n-icon class="sc-sidebar-icon" :component="sidebarToggleIcon" size="20" />
+          <n-icon v-if="props.workbenchActive" class="sc-back-icon" :component="ArrowLeft" size="20" />
         </button>
         <div class="sc-channel-title-group">
           <button v-if="isMobileUa" ref="channelTitleButton" type="button" class="sc-channel-title sc-channel-title--button text-sm font-bold sm:text-xl"
@@ -1096,6 +1097,7 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
     </div>
 
     <div v-if="!isObserver" class="sc-actions flex items-center">
+      <div class="sc-action-strip">
       <div
         v-if="props.workbenchActive"
         id="sc-workbench-header-actions"
@@ -1249,6 +1251,7 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
         <span>更新通知</span>
       </n-tooltip>
 
+      </div>
       <n-dropdown :overlap="usernameOverlap" placement="bottom-end" trigger="click" :options="options"
         @select="handleSelect" @update:show="onUserMenuShow">
         <n-tooltip trigger="hover">
@@ -1676,6 +1679,14 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
 
 .sc-actions {
   gap: 0.45rem;
+}
+
+.sc-action-strip {
+  display: contents;
+}
+
+.sc-sidebar-toggle-button .sc-back-icon {
+  display: none;
 }
 
 .sc-workbench-header-status {
@@ -2118,6 +2129,63 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
     height: 16px !important;
     min-width: 16px !important;
     min-height: 16px !important;
+  }
+}
+@media (max-width: 699px) {
+  .sc-header--workbench:not(.sc-header--observer) {
+    .sc-channel-heading {
+      flex: 0 0 auto;
+      max-width: 40%;
+    }
+
+    .sc-sidebar-toggle-button {
+      flex: none;
+      margin-right: 0;
+    }
+
+    .sc-sidebar-icon { display: none; }
+    .sc-sidebar-toggle-button .sc-back-icon { display: inline-flex; }
+
+    &:not(.sc-header--title-expanded) {
+      .sc-channel-title-group { max-width: 4rem; }
+      .sc-channel-heading { overflow: visible; }
+      .sc-channel-heading__row { max-width: 100%; }
+    }
+
+    &.sc-header--title-expanded .sc-channel-heading { max-width: 100%; }
+
+    .sc-actions {
+      min-width: 0;
+      flex: 1 1 0;
+      gap: 0;
+    }
+
+    .sc-action-strip {
+      display: flex;
+      align-items: center;
+      justify-content: safe flex-end;
+      flex: 1 1 0;
+      min-width: 0;
+      height: 3.25rem;
+      padding-inline: 8px;
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      scrollbar-width: none;
+      mask-image: linear-gradient(to right, transparent, black 8px, black calc(100% - 8px), transparent);
+    }
+
+    .sc-action-strip::-webkit-scrollbar { display: none; }
+    .sc-action-strip > * { flex: none; }
+    .sc-icon-button {
+      min-width: 40px;
+      min-height: 40px;
+      flex: none;
+    }
+
+    .sc-user-button :deep(.avatar-shell) {
+      width: 24px !important;
+      height: 24px !important;
+    }
   }
 }
 </style>
