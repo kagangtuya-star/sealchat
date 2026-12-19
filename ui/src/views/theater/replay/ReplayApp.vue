@@ -647,6 +647,9 @@ onBeforeUnmount(() => {
       </section>
 
       <ReplayControls
+        :zoom="stageStore.state.camera.zoom"
+        @zoom="stageAppRef?.zoomView($event)"
+        @fit="stageAppRef?.fitSceneView()"
         :can-switch-take="canSwitchTake"
         :take-title="takeTitle"
         :current-index="engineState?.currentBeatIndex ?? -1"

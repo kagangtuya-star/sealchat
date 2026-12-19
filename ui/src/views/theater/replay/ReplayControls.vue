@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { NButton, NIcon, NPopover, NSelect, NSlider, NTooltip } from 'naive-ui'
 import {
   ArrowLeft,
@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  Focus,
   Headphones,
   HeadphonesOff,
   History,
@@ -20,6 +21,7 @@ import {
 
 const props = withDefaults(defineProps<{
   takeTitle: string
+  zoom: number
   canSwitchTake: boolean
   currentIndex: number
   totalBeats: number
@@ -39,6 +41,8 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{
+  zoom: [factor: number]
+  fit: []
   exit: []
   prev: []
   next: []
@@ -64,6 +68,8 @@ const speedOptions = [
 ]
 
 const preview = ref<number>()
+const zoomOpen = ref(false)
+watch(() => props.uiHidden, () => { zoomOpen.value = false })
 const progressText = computed(() => {
   if (props.totalBeats <= 0) return '0 / 0 拍'
   return `第 ${Math.max(0, (preview.value ?? props.currentIndex) + 1)} / ${props.totalBeats} 拍`
@@ -100,6 +106,20 @@ const audioVolumePercent = computed(() => Math.round(Math.max(0, Math.min(1, pro
         <span class="replay-take-label">{{ takeTitle }}</span>
       </n-button>
       <span v-else class="replay-take-label" :title="takeTitle">{{ takeTitle }}</span>
+      <n-popover v-model:show="zoomOpen" trigger="click" placement="bottom">
+        <template #trigger>
+          <n-button quaternary size="small" aria-label="舞台缩放" title="舞台缩放"
+            :aria-expanded="zoomOpen" @keydown.esc.stop="zoomOpen = false">
+            <template #icon><n-icon><Focus /></n-icon></template>
+          </n-button>
+        </template>
+        <div class="replay-zoom-actions" role="group" aria-label="舞台缩放" @click.stop @keydown.esc.stop="zoomOpen = false">
+          <n-button size="small" quaternary aria-label="缩小舞台" @click="emit('zoom', 1 / 1.2)">−</n-button>
+          <span>{{ Math.round(zoom * 100) }}%</span>
+          <n-button size="small" quaternary aria-label="放大舞台" @click="emit('zoom', 1.2)">+</n-button>
+          <n-button size="small" quaternary aria-label="适应舞台大小" @click="emit('fit')">适应</n-button>
+        </div>
+      </n-popover>
     </div>
 
     <div class="replay-controls-group">
@@ -307,6 +327,18 @@ const audioVolumePercent = computed(() => Math.round(Math.max(0, Math.min(1, pro
 
 .replay-controls-bar :deep(.n-button) {
   color: #fff6e2;
+}
+
+.replay-zoom-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.replay-zoom-actions span {
+  min-width: 6ch;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .replay-audio-popover {

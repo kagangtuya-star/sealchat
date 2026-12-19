@@ -6589,6 +6589,7 @@ const captureRenderer = async (command: TheaterRendererCommand, signal: AbortSig
   }
 }
 defineExpose({
+  zoomView, fitSceneView,
   preloadScenes, appendPointerTrace, playEffect, stopEffects, playSceneAudio, playVisibilityTransitions,
   getRendererView, applyRendererView, captureRenderer, setRendererDisplayStream,
   ...(import.meta.env.DEV ? { getMainStageLayerCount } : {}),
@@ -10614,7 +10615,7 @@ onBeforeUnmount(() => {
 
     <div ref="workspaceRef" class="theater-stage-workspace">
       <div
-        v-if="props.presentationOnly"
+        v-if="props.presentationOnly && !props.replayMode"
         class="theater-surface-view-controls"
         :class="{ 'is-expanded': surfaceViewControlsExpanded }"
         @keydown.esc.stop="surfaceViewControlsExpanded = false"
