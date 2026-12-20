@@ -204,6 +204,8 @@ type TheaterResourceProcessing struct {
 }
 
 type TheaterActionCommand struct {
+	SceneSequence *TheaterSceneSequenceTrigger `json:"sceneSequence,omitempty"`
+
 	IdentityID        string                    `json:"identityId,omitempty"`
 	IdentityVariantID string                    `json:"identityVariantId,omitempty"`
 	ActionRequestID   string                    `json:"actionRequestId"`
@@ -218,6 +220,13 @@ type TheaterActionCommand struct {
 	EmbedEvent        *TheaterEmbedEventContext `json:"embedEvent,omitempty"`
 	// Set only by the authenticated MCP execution entry, never decoded from JSON.
 	actionSource theaterActionSource
+}
+
+type TheaterSceneSequenceTrigger struct {
+	SceneID    string `json:"sceneId"`
+	SequenceID string `json:"sequenceId"`
+	TriggerID  string `json:"triggerId"`
+	Loop       int    `json:"loop"`
 }
 
 type TheaterActionBatchCommand struct {

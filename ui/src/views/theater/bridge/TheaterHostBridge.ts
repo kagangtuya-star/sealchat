@@ -63,6 +63,7 @@ interface TheaterHostBridgeOptions {
   onChatMessageRemoved?: (payload: TheaterDialogueMessageRemovedPayload) => void
   triggerStageAction?: (payload: StageActionTriggeredPayload) => Promise<boolean | StageAction | typeof STAGE_ACTION_CANCELLED>
   triggerStageActionBatch?: (payloads: readonly StageActionTriggeredPayload[]) => Promise<boolean>
+  triggerSequenceScene?: (payload: StageSequenceTriggeredPayload, sceneId: string, stepId: string, loop: number) => Promise<void>
   playStageEffect?: (effectId: string, triggerId?: string) => boolean
   onSceneApplied?: (sceneId: string) => void
 }
@@ -771,6 +772,8 @@ export class TheaterHostBridge {
     if (this.runningSequenceActions.has(key)) return
     const generation = this.sequenceGeneration
     let expectedSceneId = this.options.stageStore.state.activeSceneId
+    const sourceSceneId = expectedSceneId
+    const trigger = sequence.triggers.find(item => item.id === payload.triggerId)
     this.runningSequenceActions.add(key)
     try {
       for (let loopIndex = 0; loopIndex < sequence.loopCount; loopIndex += 1) {
@@ -786,8 +789,14 @@ export class TheaterHostBridge {
           if (step.action.type === 'object.trigger' && step.sceneId && step.sceneId !== expectedSceneId) {
             return STAGE_ACTION_CANCELLED
           }
-          // Every client evaluates triggers; clients without scene switching rely on scene sync.
+          // A click is local to its originator. Only message triggers can rely on
+          // another client evaluating the same event and switching the scene.
           if (step.action.type === 'scene.apply' && !this.options.permissions.includes('stage.scene.switch')) {
+            if (trigger?.type === 'component.click') {
+              if (!sourceSceneId || !this.options.triggerSequenceScene) return STAGE_ACTION_CANCELLED
+              await this.options.triggerSequenceScene(payload, sourceSceneId, step.id, loopIndex)
+              if (this.options.stageStore.state.activeSceneId !== step.action.payload.sceneId) return STAGE_ACTION_CANCELLED
+            }
             expectedSceneId = step.action.payload.sceneId
             return
           }

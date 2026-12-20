@@ -7,7 +7,7 @@ import { isSafeStageImageUrl, normalizeStageAudioRef, normalizeStageObjectCoordi
 import { createInitialTheaterStageState, type TheaterStageStore } from '../stage/StageStore'
 import { normalizeSurfaceVariantState } from '../shared/stage-surface-variants'
 import { STAGE_ACTION_CANCELLED } from '../stage/theater-action-sequence-runtime'
-import { stageActionSchema } from '../bridge/theater-bridge-protocol'
+import { stageActionSchema, type StageSequenceTriggeredPayload } from '../bridge/theater-bridge-protocol'
 import { defaultDialogueController, publishDialogueController, registerDialogueControllerWriter, type DialogueController, type DialogueControllerTemplate, type DialogueControllerPatch } from '../dialogue/theater-dialogue-controller'
 import type { DialoguePosition } from '../dialogue/theater-dialogue-layout'
 
@@ -1090,26 +1090,48 @@ export class TheaterSyncClient {
     if (payload.action.type !== 'scene.apply' && payload.action.type !== 'object.toggle' && payload.action.type !== 'effect.play') {
       return this.triggerActionNow(payload)
     }
+    return this.queueMutationAction(() => this.triggerActionNow(payload))
+  }
+
+  private async queueMutationAction<T>(run: () => Promise<T>) {
     const previous = this.mutationActionQueue
     let release!: () => void
     this.mutationActionQueue = new Promise<void>((resolve) => { release = resolve })
     await previous
     try {
-      return await this.triggerActionNow(payload)
+      return await run()
     } finally {
       release()
     }
+  }
+
+  async triggerSequenceScene({ sequenceId, triggerId, executionId }: StageSequenceTriggeredPayload, sceneId: string, stepId: string, loop: number) {
+    return this.queueMutationAction(async () => {
+      await this.flushPendingChanges()
+      const post = () => {
+        if (this.options.readOnly || !this.started) throw new Error('场景序列已停止')
+        return api.post(`${this.theaterBase()}/actions/trigger`, {
+          actionRequestId: executionId, stepId, expectedRevision: this.revision,
+          sceneSequence: { sceneId, sequenceId, triggerId, loop },
+        })
+      }
+      const response = await post().catch(async (error) => {
+        if (!isRevisionConflict(error)) throw error
+        await this.reload(true)
+        return post()
+      })
+      const mutation = response.data?.result?.mutation
+      this.revision = Math.max(this.revision, finite(mutation?.revision, this.revision))
+      await this.reload(true)
+      return this.started && !mutation?.idempotent && mutation?.payload?.sceneId === this.options.store.state.activeSceneId
+    })
   }
 
   async triggerActionBatch(payloads: readonly StageActionTriggeredPayload[]) {
     if (this.options.readOnly) return false
     if (!payloads.length || !payloads.every((payload) => payload.action.type === 'object.toggle')) return false
     const first = payloads[0]
-    const previous = this.mutationActionQueue
-    let release!: () => void
-    this.mutationActionQueue = new Promise<void>((resolve) => { release = resolve })
-    await previous
-    try {
+    return this.queueMutationAction(async () => {
       await this.waitForSaving()
       await this.flushNow()
       await this.waitForSaving()
@@ -1131,9 +1153,7 @@ export class TheaterSyncClient {
       this.notifyMutationVisibility(response.data?.result?.mutation)
       await this.reload(true)
       return true
-    } finally {
-      release()
-    }
+    })
   }
 
   async flushPendingChanges() {

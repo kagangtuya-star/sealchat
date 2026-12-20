@@ -1279,6 +1279,18 @@ const startTheaterBridge = () => {
         void runSceneSwitchSideEffects(sceneId)
       }
     },
+    triggerSequenceScene: async (payload, sceneId, stepId, loop) => {
+      if (!theaterSync || !canFollowSceneSwitch()) throw new Error('当前无法切换场景')
+      try {
+        const applied = await theaterSync.triggerSequenceScene(payload, sceneId, stepId, loop)
+        if (applied && generation === theaterBridgeGeneration && theaterBridge === bridge) {
+          await runSceneSwitchSideEffects(stageStore.state.activeSceneId)
+        }
+      } catch (error) {
+        message.warning(theaterActionErrorMessage(error, '场景序列切换失败'))
+        throw error
+      }
+    },
     triggerStageAction: async (payload) => {
       if (!theaterSync) return false
       try {

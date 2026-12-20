@@ -61,6 +61,9 @@ func TriggerTheaterAction(ctx context.Context, actorID string, command TheaterAc
 	if err != nil {
 		return nil, err
 	}
+	if command.SceneSequence != nil {
+		return triggerTheaterSequenceScene(ctx, actorID, room, command, meta)
+	}
 	object, err := loadTheaterObject(model.GetDB(), room.ID, command.ObjectID)
 	if err != nil {
 		return nil, err

@@ -662,6 +662,62 @@ func TestWorldTheaterMemberActionUsesComponentGrant(t *testing.T) {
 	}
 }
 
+func TestWorldTheaterMemberSequenceSceneGrant(t *testing.T) {
+	owner, world, _ := initWorldTheaterServiceTest(t)
+	member := utils.NewID()
+	if err := model.GetDB().Create(&model.WorldMemberModel{
+		StringPKBaseModel: model.StringPKBaseModel{ID: utils.NewID()}, WorldID: world, UserID: member, Role: model.WorldRoleMember, JoinedAt: time.Now(),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	mutate := func(revision int64, kind, raw string) {
+		t.Helper()
+		if _, err := ApplyTheaterMutation(nil, owner, TheaterMutationCommand{
+			WorldID: world, MutationID: utils.NewID(), Type: kind, ExpectedRevision: revision, Payload: json.RawMessage(raw),
+		}, TheaterRequestMeta{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mutate(0, TheaterMutationSceneCreate, `{"sceneId":"a","name":"A","state":{}}`)
+	mutate(1, TheaterMutationSceneCreate, `{"sceneId":"b","name":"B","state":{}}`)
+	mutate(2, TheaterMutationObjectCreate, `{"sceneId":"a","object":{"id":"button","kind":"button","name":"Go","width":10,"height":10,"orderKey":"a","visible":true,"interactive":true,"content":{},"actions":[],"metadata":{}}}`)
+	mutate(3, TheaterMutationSceneUpdate, `{"sceneId":"a","fields":{"state":{"theaterSequences":[{
+		"version":1,"id":"route","enabled":true,"loopCount":1,
+		"triggers":[{"id":"click","type":"component.click","objectId":"button"},{"id":"message","type":"message"}],
+		"steps":[{"id":"go","action":{"type":"scene.apply","payload":{"sceneId":"b"}}},
+		         {"id":"back","action":{"type":"scene.apply","payload":{"sceneId":"a"}}}]
+	}]}}}`)
+	cmd := TheaterActionCommand{WorldID: world, ActionRequestID: "run", ExpectedRevision: 4, StepID: "go",
+		SceneSequence: &TheaterSceneSequenceTrigger{SceneID: "a", SequenceID: "route", TriggerID: "message"}}
+	trigger := func(want string) *TheaterActionResult {
+		t.Helper()
+		result, err := TriggerTheaterAction(context.Background(), member, cmd, TheaterRequestMeta{})
+		if want == "" && err != nil || want != "" && !IsTheaterErrorCode(err, want) {
+			t.Fatalf("expected %q, got %v", want, err)
+		}
+		return result
+	}
+	trigger(TheaterErrorPermissionDenied)
+	cmd.SceneSequence.TriggerID = "click"
+	cmd.StepID = "back"
+	trigger(TheaterErrorPermissionDenied)
+	cmd.StepID = "go"
+	cmd.ExpectedRevision = 3
+	trigger(TheaterErrorRevisionConflict)
+	cmd.ExpectedRevision = 4
+	trigger("")
+	if !trigger("").Mutation.Idempotent || worldTheaterRoom(t, world, "").ActiveSceneID != "b" {
+		t.Fatal("retry must not repeat the scene switch")
+	}
+	cmd.ExpectedRevision, cmd.StepID, cmd.ActionRequestID = 5, "back", "another-run"
+	trigger(TheaterErrorPermissionDenied)
+	cmd.ActionRequestID = "run"
+	trigger("")
+	if room := worldTheaterRoom(t, world, ""); room.ActiveSceneID != "a" || room.Revision != 6 {
+		t.Fatalf("wrong final scene/revision: %s/%d", room.ActiveSceneID, room.Revision)
+	}
+}
+
 func TestWorldTheaterPortraitBinding(t *testing.T) {
 	owner, _, channel := initWorldTheaterServiceTest(t)
 	p := protocol.DefaultTheaterPresentation()

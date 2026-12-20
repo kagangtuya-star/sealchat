@@ -70,6 +70,8 @@ control 只执行已保存的动作（objectId，可选 actionId）或当前场�
 
 `object.trigger` 属于现有场景序列器步骤（触发目标对象已保存动作），不是普通对象可保存的原子点击动作；catalog 分别列出 actions 和 sceneSequenceActions，不扩展原生动作 schema。
 
+浏览器成员点击组件触发场景序列时，原生 `POST .../actions/trigger` 支持 `{actionRequestId, expectedRevision, stepId, sceneSequence: {sceneId, sequenceId, triggerId, loop}}`。`sceneId` 为起始场景，`loop` 从 0 开始，同次执行沿用同一 `actionRequestId`。服务端从保存的点击触发器解析切换目标，并检查前序切换记录。触发次数、间隔和冷却仍由点击端计算。此入口不授权消息触发、手动预览或任意场景切换，不改变 MCP control 的鉴权。
+
 返回任务 `requestId`（作为 executionId/captureId）、rendererId、scope、sceneId、revision 和 pending/running/stopping/completed/failed/cancelled。查询/取消须保留同一账号、MCP 凭证和 Theater room（worldId/scopeType/channelId）；execute 还须保留 inputChannelId，view/capture 不要求同一聊天上下文。任务 scope 保留 MCP 调用方上下文，视觉命令使用 renderer 自己登记的完整 scope。服务端 descriptor 不是完成状态；只有浏览器回应完成且各 leaf 已确认才 completed。视觉 effect 仅发给指定 renderer，不广播重复播放。MCP scene.apply 只提交原生切换，不调用手动切场景附带的聊天/共享音频副作用。取消停止后续步骤，不能回滚已发生的业务副作用；超时、断线、revision/场景变化、未提交编辑均拒绝或失败。
 
 若取消、超时或断线发生在服务端步骤执行期间，任务先进入 `stopping`，待该步骤返回后再变为终态，期间拒绝新步骤。`inFlightStepId` 表示正在运行的步骤，`completedStepIds` 记录已确认的服务端步骤，`partialSideEffectsPossible` 表示失败/取消后可能仍有部分业务效果（即使服务端操作曾返回错误也不能保证零副作用）。视觉渲染或本地动作失败不清除已确认步骤；不能直接重放整个 execution，应先检查当前房间状态，再明确决定后续动作。
