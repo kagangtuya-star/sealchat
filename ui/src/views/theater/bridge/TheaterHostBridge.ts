@@ -336,9 +336,19 @@ export class TheaterHostBridge {
 
   applyChatAudioPlaybackSnapshot(payload: AudioPlaybackSnapshotApplyPayload) {
     this.assertChatBridgeEnabled()
+    const capability = 'chat.audio.playback.snapshot.apply'
+    if (!this.options.permissions.includes(capability)) {
+      throw new TheaterBridgeRequestError('PERMISSION_DENIED', '当前账号没有音乐控制权限')
+    }
+    if (!this.chatOnline) {
+      throw new TheaterBridgeRequestError('BRIDGE_NOT_READY', '聊天桥接尚未连接')
+    }
+    if (!this.stageClient.supports('chat', capability)) {
+      throw new TheaterBridgeRequestError('CAPABILITY_UNAVAILABLE', '当前聊天端不支持应用场景音乐')
+    }
     return this.stageClient.request<AudioPlaybackSnapshotApplyPayload, AudioPlaybackSnapshotApplyResult>(
       'chat',
-      'chat.audio.playback.snapshot.apply',
+      capability,
       payload,
     )
   }

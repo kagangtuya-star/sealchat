@@ -35,6 +35,7 @@ const (
 const (
 	TheaterPermissionView                = "stage.view"
 	TheaterPermissionSceneSwitch         = "stage.scene.switch"
+	TheaterPermissionPublishedSwitch     = "stage.scene.switch.published"
 	TheaterPermissionObjectEdit          = "stage.object.edit"
 	TheaterPermissionObjectEditDelegated = "stage.object.edit.delegated"
 	TheaterPermissionCharacterEdit       = "stage.character.edit"
@@ -54,6 +55,7 @@ type TheaterRequestMeta struct {
 }
 
 type TheaterMutationCommand struct {
+	InputChannelID   string          `json:"inputChannelId,omitempty"`
 	MutationID       string          `json:"mutationId"`
 	WorldID          string          `json:"worldId"`
 	ChannelID        string          `json:"channelId"`
@@ -63,13 +65,15 @@ type TheaterMutationCommand struct {
 }
 
 type TheaterMutationResult struct {
-	MutationID     string          `json:"mutationId"`
-	RevisionBefore int64           `json:"revisionBefore"`
-	Revision       int64           `json:"revision"`
-	Type           string          `json:"type"`
-	Payload        json.RawMessage `json:"payload"`
-	Checksum       string          `json:"checksum"`
-	Idempotent     bool            `json:"idempotent,omitempty"`
+	SceneMusic      *AudioPlaybackStateSnapshot `json:"-"`
+	SceneMusicError string                      `json:"sceneMusicError,omitempty"`
+	MutationID      string                      `json:"mutationId"`
+	RevisionBefore  int64                       `json:"revisionBefore"`
+	Revision        int64                       `json:"revision"`
+	Type            string                      `json:"type"`
+	Payload         json.RawMessage             `json:"payload"`
+	Checksum        string                      `json:"checksum"`
+	Idempotent      bool                        `json:"idempotent,omitempty"`
 }
 
 type TheaterSnapshotOptions struct {

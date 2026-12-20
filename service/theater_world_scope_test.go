@@ -662,8 +662,91 @@ func TestWorldTheaterMemberActionUsesComponentGrant(t *testing.T) {
 	}
 }
 
+func memberMusicScene(t *testing.T) string {
+	t.Helper()
+	tracks := []map[string]any{}
+	for _, kind := range []string{"music", "ambience", "sfx"} {
+		track := map[string]any{"type": kind, "asset": nil, "volume": 0.8, "fadeIn": 100, "fadeOut": 200, "loopEnabled": true, "playbackRate": 1, "playlistMode": nil, "playlist": []any{}, "playlistIndex": 0}
+		if kind == "music" {
+			track["asset"] = map[string]string{"assetId": "intro", "name": "Intro"}
+			track["playlist"] = []any{track["asset"]}
+		}
+		tracks = append(tracks, track)
+	}
+	return string(worldTheaterPayload(t, map[string]any{"sceneId": "b", "name": "B", "state": map[string]any{"musicSnapshot": map[string]any{"version": 1, "tracks": tracks}}}))
+}
+
+func TestWorldTheaterMemberPublishedScene(t *testing.T) {
+	owner, world, channel := initWorldTheaterServiceTest(t)
+	member := utils.NewID()
+	if err := model.GetDB().Create(&model.WorldMemberModel{StringPKBaseModel: model.StringPKBaseModel{ID: utils.NewID()}, WorldID: world, UserID: member, Role: model.WorldRoleMember, JoinedAt: time.Now()}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := model.MemberGetByUserIDAndChannelID(member, channel, "member"); err != nil {
+		t.Fatal(err)
+	}
+	meta := TheaterRequestMeta{Source: "http"}
+	apply := func(actor string, rev int64, kind, raw string, want string) {
+		t.Helper()
+		_, err := ApplyTheaterMutation(nil, actor, TheaterMutationCommand{WorldID: world, InputChannelID: channel, MutationID: utils.NewID(), ExpectedRevision: rev, Type: kind, Payload: json.RawMessage(raw)}, meta)
+		if want == "" && err != nil || want != "" && !IsTheaterErrorCode(err, want) {
+			t.Fatalf("%s expected %q, got %v", kind, want, err)
+		}
+	}
+	apply(owner, 0, TheaterMutationSceneCreate, `{"sceneId":"a","name":"A","state":{}}`, "")
+	apply(owner, 1, TheaterMutationSceneCreate, memberMusicScene(t), "")
+	apply(member, 2, TheaterMutationSceneApply, `{"sceneId":"b"}`, TheaterErrorPermissionDenied)
+	apply(owner, 2, TheaterMutationSceneUpdate, `{"sceneId":"b","fields":{"published":true}}`, "")
+	spectator := utils.NewID()
+	if err := model.GetDB().Create(&model.WorldMemberModel{StringPKBaseModel: model.StringPKBaseModel{ID: utils.NewID()}, WorldID: world, UserID: spectator, Role: model.WorldRoleSpectator, JoinedAt: time.Now()}).Error; err != nil {
+		t.Fatal(err)
+	}
+	apply(spectator, 3, TheaterMutationSceneApply, `{"sceneId":"b"}`, TheaterErrorPermissionDenied)
+	apply(member, 3, TheaterMutationSceneApply, `{"sceneId":"b"}`, "")
+	check := func(actor, scene string) {
+		t.Helper()
+		result, err := GetTheaterSnapshot(nil, actor, world, "", TheaterSnapshotOptions{})
+		if err != nil || derefString(result.Snapshot.ActiveSceneID) != scene {
+			t.Fatalf("expected scene %s: %v, %v", scene, result, err)
+		}
+	}
+	check(owner, "b")
+	check(member, "b")
+	checkMemberSceneMusic(t, channel)
+	if CanReceiveFullTheaterState(member, world, "") {
+		t.Fatal("switching a published scene must not grant full access")
+	}
+	apply(owner, 4, TheaterMutationSceneApply, `{"sceneId":"a"}`, "")
+	check(member, "a")
+	apply(owner, 5, TheaterMutationRoomConstructionSet, `{"sceneId":"a"}`, "")
+	apply(member, 6, TheaterMutationSceneApply, `{"sceneId":"b"}`, TheaterErrorPermissionDenied)
+	apply(owner, 6, TheaterMutationRoomConstructionSet, `{"sceneId":null}`, "")
+	other := utils.NewID()
+	if err := model.GetDB().Create(&model.ChannelModel{StringPKBaseModel: model.StringPKBaseModel{ID: other}, WorldID: world, Name: "Other", Status: model.ChannelStatusActive}).Error; err != nil {
+		t.Fatal(err)
+	}
+	result, err := ApplyTheaterMutation(nil, member, TheaterMutationCommand{
+		WorldID: world, InputChannelID: other, MutationID: utils.NewID(), ExpectedRevision: 7,
+		Type: TheaterMutationSceneApply, Payload: json.RawMessage(`{"sceneId":"b"}`),
+	}, meta)
+	if err != nil || result.SceneMusicError == "" || result.SceneMusic != nil {
+		t.Fatalf("unexpected music result for non-member channel: %+v, %v", result, err)
+	}
+	check(owner, "b")
+	checkMemberSceneMusic(t, channel)
+	if _, err := AudioUpsertPlaybackState(AudioPlaybackUpdateInput{ActorID: owner, ChannelID: channel, WorldPlaybackEnabled: false}); err != nil {
+		t.Fatal(err)
+	}
+	apply(owner, 8, TheaterMutationSceneApply, `{"sceneId":"a"}`, "")
+	apply(member, 9, TheaterMutationSceneApply, `{"sceneId":"b"}`, "")
+	state, err := AudioGetPlaybackState(channel)
+	if err != nil || state == nil || state.WorldPlaybackEnabled || state.ScopeID != channel || !state.IsPlaying || state.UpdatedBy != member {
+		t.Fatalf("channel playback scope was not preserved: %+v, %v", state, err)
+	}
+}
+
 func TestWorldTheaterMemberSequenceSceneGrant(t *testing.T) {
-	owner, world, _ := initWorldTheaterServiceTest(t)
+	owner, world, channel := initWorldTheaterServiceTest(t)
 	member := utils.NewID()
 	if err := model.GetDB().Create(&model.WorldMemberModel{
 		StringPKBaseModel: model.StringPKBaseModel{ID: utils.NewID()}, WorldID: world, UserID: member, Role: model.WorldRoleMember, JoinedAt: time.Now(),
@@ -679,7 +762,7 @@ func TestWorldTheaterMemberSequenceSceneGrant(t *testing.T) {
 		}
 	}
 	mutate(0, TheaterMutationSceneCreate, `{"sceneId":"a","name":"A","state":{}}`)
-	mutate(1, TheaterMutationSceneCreate, `{"sceneId":"b","name":"B","state":{}}`)
+	mutate(1, TheaterMutationSceneCreate, memberMusicScene(t))
 	mutate(2, TheaterMutationObjectCreate, `{"sceneId":"a","object":{"id":"button","kind":"button","name":"Go","width":10,"height":10,"orderKey":"a","visible":true,"interactive":true,"content":{},"actions":[],"metadata":{}}}`)
 	mutate(3, TheaterMutationSceneUpdate, `{"sceneId":"a","fields":{"state":{"theaterSequences":[{
 		"version":1,"id":"route","enabled":true,"loopCount":1,
@@ -687,11 +770,14 @@ func TestWorldTheaterMemberSequenceSceneGrant(t *testing.T) {
 		"steps":[{"id":"go","action":{"type":"scene.apply","payload":{"sceneId":"b"}}},
 		         {"id":"back","action":{"type":"scene.apply","payload":{"sceneId":"a"}}}]
 	}]}}}`)
-	cmd := TheaterActionCommand{WorldID: world, ActionRequestID: "run", ExpectedRevision: 4, StepID: "go",
+	if _, err := model.MemberGetByUserIDAndChannelID(member, channel, "member"); err != nil {
+		t.Fatal(err)
+	}
+	cmd := TheaterActionCommand{WorldID: world, InputChannelID: channel, ActionRequestID: "run", ExpectedRevision: 4, StepID: "go",
 		SceneSequence: &TheaterSceneSequenceTrigger{SceneID: "a", SequenceID: "route", TriggerID: "message"}}
 	trigger := func(want string) *TheaterActionResult {
 		t.Helper()
-		result, err := TriggerTheaterAction(context.Background(), member, cmd, TheaterRequestMeta{})
+		result, err := TriggerTheaterAction(context.Background(), member, cmd, TheaterRequestMeta{Source: "http"})
 		if want == "" && err != nil || want != "" && !IsTheaterErrorCode(err, want) {
 			t.Fatalf("expected %q, got %v", want, err)
 		}
@@ -709,12 +795,23 @@ func TestWorldTheaterMemberSequenceSceneGrant(t *testing.T) {
 	if !trigger("").Mutation.Idempotent || worldTheaterRoom(t, world, "").ActiveSceneID != "b" {
 		t.Fatal("retry must not repeat the scene switch")
 	}
+	checkMemberSceneMusic(t, channel)
 	cmd.ExpectedRevision, cmd.StepID, cmd.ActionRequestID = 5, "back", "another-run"
 	trigger(TheaterErrorPermissionDenied)
 	cmd.ActionRequestID = "run"
 	trigger("")
 	if room := worldTheaterRoom(t, world, ""); room.ActiveSceneID != "a" || room.Revision != 6 {
 		t.Fatalf("wrong final scene/revision: %s/%d", room.ActiveSceneID, room.Revision)
+	}
+}
+
+func checkMemberSceneMusic(t *testing.T, channel string) {
+	t.Helper()
+	state, err := AudioGetPlaybackState(channel)
+	if err != nil || state == nil || state.Revision != 1 || !state.IsPlaying || !state.WorldPlaybackEnabled || len(state.Tracks) != 3 ||
+		derefString(state.Tracks[0].AssetID) != "intro" || !state.Tracks[0].IsPlaying || state.Tracks[1].IsPlaying ||
+		len(state.Tracks[0].PlaylistAssetIDs) != 1 || state.Tracks[0].PlaylistAssetIDs[0] != "intro" {
+		t.Fatalf("expected one shared scene music application: %+v, %v", state, err)
 	}
 }
 

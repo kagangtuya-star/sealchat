@@ -316,7 +316,12 @@ func TheaterMutationPost(c *fiber.Ctx) error {
 	if err != nil {
 		return theaterErrorResponse(c, requestID, err)
 	}
-	return c.JSON(fiber.Map{"ok": true, "requestId": requestID, "mutationId": result.MutationID, "revisionBefore": result.RevisionBefore, "revision": result.Revision, "mutation": fiber.Map{"type": result.Type, "payload": result.Payload}, "checksum": result.Checksum, "idempotent": result.Idempotent})
+	response := fiber.Map{"ok": true, "requestId": requestID, "mutationId": result.MutationID, "revisionBefore": result.RevisionBefore, "revision": result.Revision, "mutation": fiber.Map{"type": result.Type, "payload": result.Payload}, "checksum": result.Checksum, "idempotent": result.Idempotent}
+	if result.SceneMusicError != "" {
+		response["sceneMusicError"] = result.SceneMusicError
+	}
+	broadcastAudioPlaybackState(user, result.SceneMusic)
+	return c.JSON(response)
 }
 
 func TheaterEventsGet(c *fiber.Ctx) error {
@@ -345,6 +350,9 @@ func TheaterActionTrigger(c *fiber.Ctx) error {
 	result, err := service.TriggerTheaterAction(c.Context(), user.ID, command, theaterRequestMeta(c, requestID))
 	if err != nil {
 		return theaterErrorResponse(c, requestID, err)
+	}
+	if result.Mutation != nil {
+		broadcastAudioPlaybackState(user, result.Mutation.SceneMusic)
 	}
 	if err := publishTheaterEffectTriggered(command.WorldID, command.ChannelID, result.Effect); err != nil {
 		return theaterErrorResponse(c, requestID, err)

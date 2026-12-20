@@ -746,7 +746,8 @@ const applySceneMusic = async (sceneId: string) => {
 }
 
 const runSceneSwitchSideEffects = async (sceneId: string) => {
-  if (presentationOnly.value) return
+  // Member switches apply their saved music on the server, without chat controls.
+  if (presentationOnly.value || !theaterPermissions.value.includes('stage.scene.switch')) return
   await Promise.all([
     sendSceneDialogue(sceneId),
     broadcastSceneAudio(sceneId),
@@ -782,8 +783,18 @@ const clearSceneMusic = async (sceneId: string) => {
   }
 }
 
-const requestSceneSwitch = (sceneId: string) => {
+const requestSceneSwitch = async (sceneId: string) => {
   if (constructionSceneId.value && !isWorldAdmin.value && sceneId !== constructionSceneId.value) return
+  if (theaterPermissions.value.includes('stage.scene.switch.published')) {
+    const client = theaterSync
+    if (!client || !stageStore.state.scenes[sceneId]?.published) return
+    try {
+      await client.switchPublishedScene(sceneId)
+    } catch (error) {
+      if (client === theaterSync) message.warning(theaterActionErrorMessage(error, '场景切换失败'))
+    }
+    return
+  }
   if (!stageStore.applyScene(sceneId)) return
   if (theaterPermissions.value.includes('stage.scene.switch')) void runSceneSwitchSideEffects(sceneId)
 }
@@ -1282,10 +1293,7 @@ const startTheaterBridge = () => {
     triggerSequenceScene: async (payload, sceneId, stepId, loop) => {
       if (!theaterSync || !canFollowSceneSwitch()) throw new Error('当前无法切换场景')
       try {
-        const applied = await theaterSync.triggerSequenceScene(payload, sceneId, stepId, loop)
-        if (applied && generation === theaterBridgeGeneration && theaterBridge === bridge) {
-          await runSceneSwitchSideEffects(stageStore.state.activeSceneId)
-        }
+        await theaterSync.triggerSequenceScene(payload, sceneId, stepId, loop)
       } catch (error) {
         message.warning(theaterActionErrorMessage(error, '场景序列切换失败'))
         throw error

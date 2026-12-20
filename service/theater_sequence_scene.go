@@ -92,7 +92,7 @@ func triggerTheaterSequenceScene(ctx context.Context, actorID string, room *mode
 			}
 		}
 		result, err := applyTheaterActionMutation(ctx, actorID, TheaterMutationCommand{
-			MutationID: step.id, WorldID: cmd.WorldID, ChannelID: cmd.ChannelID,
+			MutationID: step.id, WorldID: cmd.WorldID, ChannelID: cmd.ChannelID, InputChannelID: cmd.InputChannelID,
 			ExpectedRevision: cmd.ExpectedRevision, Type: TheaterMutationSceneApply, Payload: step.payload,
 		}, meta)
 		if err != nil {

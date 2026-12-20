@@ -1733,7 +1733,8 @@ export const useAudioStudioStore = defineStore('audioStudio', {
       }
       const hasRevisionGap = incomingRevision > 0 && lastAppliedRevision > 0 && incomingRevision > lastAppliedRevision + 1;
       const user = useUserStore();
-      if (payload && payload.updatedBy && payload.updatedBy === user.info.id && source === 'push') {
+      // Members never commit local playback. Their own scene switch is played by the server.
+      if (this.canManage && payload && payload.updatedBy && payload.updatedBy === user.info.id && source === 'push') {
         this.markAppliedState(scopeKey, incomingRevision, incomingCapturedAt);
         return;
       }
