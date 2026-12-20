@@ -19,6 +19,7 @@ import type {
   EmbedCharacterCardCurrentResult,
   EmbedCharacterCardSnapshot,
   EmbedCharacterCardUpdateResult,
+  EmbedCharacterRosterItem,
   EmbedMemberListScope,
   EmbedPermissionSummary,
   EmbedSafeMember,
@@ -221,6 +222,7 @@ export class ChannelEmbedClient {
   readonly theater = {
     dialogue: {
       subscribe: (params: { identityId: string }) => this.request<{ identityId: string }>('theater.dialogue.subscribe', params),
+      subscribeMany: (params: { identityIds: readonly string[] }) => this.request<{ identityIds: string[] }>('theater.dialogue.subscribeMany', params),
       unsubscribe: () => this.request('theater.dialogue.unsubscribe'),
       onCreated: (handler: (payload: EmbedTheaterDialogueMessage) => void) => this.on('theater.dialogue.created', handler),
       onUpdated: (handler: (payload: EmbedTheaterDialogueMessage) => void) => this.on('theater.dialogue.updated', handler),
@@ -236,7 +238,12 @@ export class ChannelEmbedClient {
   readonly user = { getCurrent: () => this.request('user.getCurrent') }
   readonly member = { getCurrent: () => this.request('member.getCurrent') }
   readonly members = { list: (params: { scope: EmbedMemberListScope; cursor?: string }) => this.request<EmbedSafeMember[] | EmbedWorldAdmin[]>('members.list', params), onChanged: (handler: EventHandler) => this.on('members.changed', handler) }
-  readonly characters = { list: () => this.request('characters.list'), getCurrent: () => this.request('characters.getCurrent'), onChanged: (handler: EventHandler) => this.on('characters.changed', handler) }
+  readonly characters = {
+    list: () => this.request('characters.list'),
+    listRoster: () => this.request<EmbedCharacterRosterItem[]>('characters.listRoster'),
+    getCurrent: () => this.request('characters.getCurrent'),
+    onChanged: (handler: EventHandler) => this.on('characters.changed', handler),
+  }
   readonly characterCard = {
     getStatus: () => this.request<EmbedCharacterCardApiStatus>('characterCard.getStatus'),
     getCurrent: () => this.request<EmbedCharacterCardCurrentResult>('characterCard.getCurrent'),

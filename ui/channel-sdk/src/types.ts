@@ -75,6 +75,14 @@ export interface EmbedAttachment extends EmbedUploadedImage {
   updatedAt: number
   cleanupPending?: boolean
 }
+export interface EmbedCharacterRosterItem {
+  identityId: string
+  displayName: string
+  color?: string
+  avatar?: string
+  isMine: boolean
+}
+
 export type EmbedTheaterDialogueMessage = any
 export type EmbedTheaterDialogueMessageRemoved = any
 export interface EmbedTheaterCharacterSnapshot {

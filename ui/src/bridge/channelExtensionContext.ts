@@ -10,6 +10,8 @@ import type { createChannelEmbedTheaterDialogue } from './channelEmbedTheaterDia
 import type { ChatCharactersSnapshotPayload } from '@/views/theater/bridge/theater-bridge-protocol'
 import { randomEmbedId } from './channelEmbedProtocol'
 import { hostMethods } from '@channel-sdk/hostEvents'
+import { dialogueIdentities } from '@channel-sdk/dialogue'
+import type { EmbedCharacterRosterItem } from '@channel-sdk/types'
 import { createHostSubscriptions } from './channelHostEvents'
 
 import { CHANNEL_EXTENSION_CAPABILITIES, isChannelExtensionWriteCapability, requiresChannelTextSendPermission } from './channelExtensionCapabilities'
@@ -621,19 +623,21 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
     const contextSensitive = method.startsWith('storage.') || method === 'members.list' || method === 'member.getCurrent' || method.startsWith('characters.') || method.startsWith('characterCard.') || method.startsWith('theater.character.') || method === 'permissions.getCurrent' || method === 'events.publish' || method === 'events.subscribe' || method === 'messages.send'
     requireContext(request, contextSensitive)
     switch (method) {
-      case 'theater.dialogue.subscribe': {
+      case 'theater.dialogue.subscribe':
+      case 'theater.dialogue.subscribeMany': {
         if (!has('theater.dialogue.subscribe')) throw new Error('CAPABILITY_DENIED')
-        if (!hasOnlyKeys(params, ['identityId'])) throw new Error('INVALID_PARAMS')
-        const identityId = boundedString(params.identityId, 100, true)
-        session.disposeDialogue?.()
-        session.disposeDialogue = deps.theaterDialogueSource!.subscribe(deps.channelId, identityId, ({ topic, payload }) => {
+        const many = method === 'theater.dialogue.subscribeMany'
+        const identityIds = dialogueIdentities(params, many)
+        const previous = session.disposeDialogue
+        session.disposeDialogue = identityIds.length ? deps.theaterDialogueSource!.subscribe(deps.channelId, identityIds, ({ topic, payload }) => {
           if (closed || sessions.get(request.sessionId) !== session || !has('theater.dialogue.subscribe')) return
           try {
             ensureSessionContext()
             postEventToSession(request.sessionId, session, topic, payload)
           } catch { session.disposeDialogue?.(); session.disposeDialogue = undefined }
-        })
-        return { identityId }
+        }) : undefined
+        previous?.()
+        return many ? { identityIds } : { identityId: identityIds[0] }
       }
       case 'theater.dialogue.unsubscribe':
         if (!has('theater.dialogue.subscribe')) throw new Error('CAPABILITY_DENIED')
@@ -679,6 +683,27 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
         return Array.isArray(items) ? safeMemberList(items) : []
       }
       case 'characters.list': if (!has('characters.read')) throw new Error('CAPABILITY_DENIED'); return getIdentities()
+      case 'characters.listRoster': {
+        const allowed = () => has('characters.read') && has('members.read')
+        if (!allowed()) throw new Error('CAPABILITY_DENIED')
+        if (Object.keys(params).length) throw new Error('INVALID_PARAMS')
+        await deps.characterSnapshot.refreshChannel(deps.channelId)
+        ensureSessionContext()
+        if (sessions.get(request.sessionId) !== session || !allowed()) throw new Error('CAPABILITY_DENIED')
+        const roster = new Map<string, EmbedCharacterRosterItem>()
+        for (const { id, displayName, color, avatar } of getIdentities()) {
+          if (id) roster.set(id, { identityId: id, displayName, color, avatar, isMine: true })
+        }
+        for (const item of deps.characterSnapshot.getChannelItems(deps.channelId)) {
+          const identityId = safeString(item.identityId, 100)
+          if (!identityId || roster.has(identityId) || item.channelId !== deps.channelId) continue
+          const identity = item.data.identity
+          roster.set(identityId, { identityId, displayName: safeString(identity.displayName),
+            color: safeString(identity.color, 32), avatar: safeCardAvatar(identity.avatarAttachmentId),
+            isMine: item.userId === authenticatedUserId })
+        }
+        return [...roster.values()]
+      }
       case 'characters.getCurrent': if (!has('characters.read')) throw new Error('CAPABILITY_DENIED'); return currentCharacter()
       case 'characterCard.getStatus': return deps.characterCard.getCharacterApiStatus(deps.channelId)
       case 'characterCard.getCurrent': {

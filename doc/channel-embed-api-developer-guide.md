@@ -38,12 +38,16 @@ const offCreated = sealchat.theater.dialogue.onCreated(message => { /* 入队播
 const offUpdated = sealchat.theater.dialogue.onUpdated(message => { /* 更新或移除失效消息 */ })
 const offRemoved = sealchat.theater.dialogue.onRemoved(({ messageId }) => { /* 移除 */ })
 await sealchat.theater.dialogue.subscribe({ identityId: '频道角色 ID' })
+// 同一会话改为订阅多个角色，返回去重后的 { identityIds }。
+await sealchat.theater.dialogue.subscribeMany({ identityIds: ['角色 A', '角色 B'] })
 // 切换角色前清空本地播放队列；重复 subscribe 会替换旧订阅。
 await sealchat.theater.dialogue.unsubscribe()
 offCreated(); offUpdated(); offRemoved()
 ```
 
-事件为 `theater.dialogue.created`、`theater.dialogue.updated`、`theater.dialogue.removed`。前两者复用现有 `TheaterDialogueMessagePayload`，removed 仅含 `{ messageId }`。created 只包含可进入小剧场队列的公开、未归档、未删除 IC 角色消息；updated 若变成 whisper、OOC、归档、删除或空正文，接收方应从 runtime 移除。created/updated 只定向发送给匹配频道与 identity 的 session；removed 在当前频道的 dialogue 订阅内分发。每个 session 同时最多订阅一个 identity，session 关闭或策略变化会释放订阅，重新握手后需重新订阅。
+事件为 `theater.dialogue.created`、`theater.dialogue.updated`、`theater.dialogue.removed`。前两者复用 `TheaterDialogueMessagePayload`，仅向匹配频道和 `actor.identityId` 的订阅发送公开、未归档、未删除且有正文的 IC 角色消息。编辑后不再符合条件时只发送 removed，不发送新正文。撤回在频道内分发，removed 仅含 `{ messageId }`，请忽略不在本地队列的 ID。
+
+`subscribe` 和 `subscribeMany` 共用一个订阅，校验成功后整体替换。`identityIds` 最多 256 项，每项为不超过 100 字符的非空字符串，去除首尾空白后去重。空数组等同于取消订阅；非法参数返回 `INVALID_PARAMS` 并保留原订阅。重新握手后需重新订阅。Dev Runtime 支持通过模拟发言触发 created，不模拟编辑、撤回。
 
 此能力复用宿主已经存在的聊天连接，不建立额外 WebSocket、不轮询、不读取消息历史。仅在实际订阅后监听宿主聊天事件，多实例共享一次消息序列化；最后一个订阅释放后解绑监听。
 
@@ -249,6 +253,7 @@ interface EmbedContext {
 | `members.list({ scope: 'world-admins' })` | `members.read` + `world.admins.read` | 当前 World 的 Owner/Admin 安全摘要 |
 | `members.onChanged(handler)` | `members.read` | 在线成员变化；返回取消订阅函数 |
 | `characters.list()` | `characters.read` | 当前频道可用角色数组 |
+| `characters.listRoster()` | `characters.read` + `members.read` | 本人可用角色与当前频道可见角色快照，按 `identityId` 去重，本人列表优先。仅含 `identityId, displayName, isMine, color?, avatar?`，不含角色卡或其他成员未共享的角色。按需重新获取；`isMine` 不可作为授权依据。Dev Runtime 用同频道在线成员的首个角色模拟共享快照。 |
 | `characters.getCurrent()` | `characters.read` | 当前激活角色；无法确定时返回 `null` |
 | `characters.onChanged(handler)` | `characters.read` | 角色列表、激活角色或变体变化 |
 

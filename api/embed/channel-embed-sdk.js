@@ -78,6 +78,7 @@
       __publicField(this, "theater", {
         dialogue: {
           subscribe: (params) => this.request("theater.dialogue.subscribe", params),
+          subscribeMany: (params) => this.request("theater.dialogue.subscribeMany", params),
           unsubscribe: () => this.request("theater.dialogue.unsubscribe"),
           onCreated: (handler) => this.on("theater.dialogue.created", handler),
           onUpdated: (handler) => this.on("theater.dialogue.updated", handler),
@@ -93,7 +94,12 @@
       __publicField(this, "user", { getCurrent: () => this.request("user.getCurrent") });
       __publicField(this, "member", { getCurrent: () => this.request("member.getCurrent") });
       __publicField(this, "members", { list: (params) => this.request("members.list", params), onChanged: (handler) => this.on("members.changed", handler) });
-      __publicField(this, "characters", { list: () => this.request("characters.list"), getCurrent: () => this.request("characters.getCurrent"), onChanged: (handler) => this.on("characters.changed", handler) });
+      __publicField(this, "characters", {
+        list: () => this.request("characters.list"),
+        listRoster: () => this.request("characters.listRoster"),
+        getCurrent: () => this.request("characters.getCurrent"),
+        onChanged: (handler) => this.on("characters.changed", handler)
+      });
       __publicField(this, "characterCard", {
         getStatus: () => this.request("characterCard.getStatus"),
         getCurrent: () => this.request("characterCard.getCurrent"),
