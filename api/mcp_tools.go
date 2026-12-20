@@ -435,5 +435,8 @@ func mcpToolRegistry() []mcpToolSpec {
 	ret = append(ret, mcpFileTools()...)
 	ret = append(ret, mcpTheaterTools()...)
 	ret = append(ret, mcpEmbedTools()...)
+	ret = append(ret, mcpChannelAppTools()...)
+	ret = append(ret, mcpChannelAppInteropTools()...)
+	ret = append(ret, mcpWorkbenchTools()...)
 	return ret
 }

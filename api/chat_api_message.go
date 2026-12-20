@@ -2054,7 +2054,8 @@ func apiMessageUnarchive(ctx *ChatContext, data *struct {
 	}{MessageIDs: lo.Uniq(ids), Archived: false}, nil
 }
 
-func apiMessageCreate(ctx *ChatContext, data *struct {
+// apiMessageCreateRequest is the message.create request body.
+type apiMessageCreateRequest struct {
 	TTSAuto           bool                      `json:"tts_auto"`
 	TTSOverride       *service.TTSQuickOverride `json:"tts_override,omitempty"`
 	ChannelID         string                    `json:"channel_id"`
@@ -2070,7 +2071,9 @@ func apiMessageCreate(ctx *ChatContext, data *struct {
 	AfterID           string                    `json:"after_id"`
 	DisplayOrder      *float64                  `json:"display_order"`
 	TypingDurationMs  *int64                    `json:"typing_duration_ms"`
-}) (any, error) {
+}
+
+func apiMessageCreate(ctx *ChatContext, data *apiMessageCreateRequest) (any, error) {
 	trace := perfprofiler.BeginMessageCreateTrace()
 	defer trace.Finish()
 	prepareStarted := trace.StageStart()
@@ -3867,6 +3870,9 @@ func messageReorder(ctx *ChatContext, data *messageReorderRequest, logDraft *ser
 		if data.ExpectedVersion == nil {
 			return nil, fmt.Errorf("INVALID_INPUT: 缺少消息版本")
 		}
+		if err := service.CheckLogReorderTargetsSameChannel(data.ChannelID, data.BeforeID, data.AfterID); err != nil {
+			return nil, err
+		}
 		draftCommit, err = service.PrepareLogMessageReorder(ctx.User.ID, data.ChannelID, data.MessageID, *logDraft)
 		if err != nil {
 			return nil, err
@@ -4257,6 +4263,13 @@ func apiMessageRelocateBatch(ctx *ChatContext, data *messageRelocateBatchRequest
 	anchorOnly := lo.EveryBy(groups, func(group messageRelocateGroup) bool { return group.TargetMessageID == "" })
 	if len(ids) > 200 {
 		return nil, fmt.Errorf("TOO_LARGE: 每次最多移动 200 条消息")
+	}
+	if data.LogDraft != nil {
+		// Merged LOG sections only reorder inside one channel; say so before generic lookups fail.
+		targets := lo.Map(groups, func(group messageRelocateGroup, _ int) string { return group.TargetMessageID })
+		if err := service.CheckLogReorderTargetsSameChannel(channelID, append(targets, ids...)...); err != nil {
+			return nil, err
+		}
 	}
 	if err := service.ValidateMessageExpectedVersions(ids, data.ExpectedVersions); err != nil {
 		return nil, err

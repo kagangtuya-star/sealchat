@@ -112,7 +112,10 @@ const names = new Set(['visualDestination', 'executeVisualMove', 'selection', 'w
   'relocateScrollId', 'cancelRelocate', 'startRelocate', 'relocateDestination', 'confirmRelocate', 'relocateSummary', 'pickRelocateTarget',
   'multiMode', 'selectedSet', 'multiAtTop', 'multiAtBottom', 'batchDialog', 'closeBatchDialog', 'openBatchDialog', 'enterMulti', 'exitMulti',
   'batchTarget', 'afterBatchMove', 'canBatch', 'moveMulti', 'excludeMulti', 'removeMulti', 'selectAllMulti', 'ctxMenu', 'ctxOptions',
-  'openContextMenu', 'onContextSelect', 'sessionExclusions', 'setExcluded', 'excludeSelected', 'onFrameEvent', 'onEscape', 'onGlobalKey', 'locate', 'applyMessageTemplate']);
+  'openContextMenu', 'onContextSelect', 'sessionExclusions', 'setExcluded', 'excludeSelected', 'onFrameEvent', 'onEscape', 'onGlobalKey', 'locate', 'applyMessageTemplate',
+  'stepPlan', 'stepBlocked', 'sectionMulti', 'multiReadonly', 'itemChannel', 'sameChannelOfIds', 'revealMovedInMergedSection', 'mixedChannels',
+  'channelLegendEntries', 'channelFocus', 'channelFocusAnnouncement', 'setChannelFocus']);
+const logChannels = loadModule('views/log/logChannels.ts');
 
 function setup(t, caps = {}) {
   const statements = ast.statements.filter(node => {
@@ -137,8 +140,9 @@ function setup(t, caps = {}) {
     return entry;
   };
   const context = {
+    ...logChannels, sourceChannelName: id => id,
     ref: vue.ref, computed: vue.computed, watch: vue.watch, shallowRef: vue.shallowRef,
-    onBeforeUnmount: fn => calls.cleanup.push(fn), buildTimer: null, themeObserver: null, onResizeEnd() {},
+    onBeforeUnmount: fn => calls.cleanup.push(fn), buildTimer: null, themeObserver: null, historyOverlayObserver: null, onResizeEnd() {},
     window: { removeEventListener() {} },
     useLogSelection, planBatchStep: ops.planBatchStep, planMessageDrop: loadModule('views/log/logDropOps.ts').planMessageDrop,
     composition: vue.computed(() => ({ nodes: items.value.flatMap(it => [{ id: it.message.id, kind: 'message' },
@@ -157,7 +161,8 @@ function setup(t, caps = {}) {
     removeMessagesBatch: async (...args) => calls.remove.push(plain(args)),
     removeMessage: async () => { throw new Error('single remove must not be used'); },
     updateLogExclusions: async (...args) => { calls.exclusions.push(plain(args)); return { draftVersion: 2 }; },
-    draftCtl: { paused: vue.ref(false), status: vue.ref('saved'), runVersioned: fn => fn(1), update(fn) { calls.mutations++; fn(context.draft.value); } },
+    draftCtl: { paused: vue.ref(false), historyBusy: vue.ref(false), placeElements: (_, op) => op(1),
+      status: vue.ref('saved'), runVersioned: fn => fn(1), update(fn) { calls.mutations++; fn(context.draft.value); } },
     runCommand: async (_label, command, after) => { context.busy.value = true; try { await command(); after(); } finally { context.busy.value = false; } },
     describeLogError: () => 'error', isLogError: () => false,
     openEditor: (...args) => calls.opened.push(args), openPanel() {}, insertAtMessage() {},
@@ -228,6 +233,57 @@ test('精确模板：整个 selected set 一次 mutation，自动删除，权限
   h.selection.selectAll();
   h.applyMessageTemplate('gm');
   assert.equal(h.calls.mutations, 2);
+});
+
+test('批量外观按消息频道区分共享角色，切换后丢弃旧预览', async t => {
+  const source = read('views/log/components/LogBulkPanel.vue').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1];
+  const messages = ['A', 'B'].map(id => ({ message: { channel: { id, name: id }, user: { id: 'user' },
+    identity: { id: `role-${id}`, displayName: '角色', sharedIdentityId: 'shared' } } }));
+  const props = { messages, draft: {}, section: { id: 's', source: { channelId: 'A', channelIds: ['A', 'B'],
+    fromTime: '2026-01-01', toTime: '2026-01-02' } } };
+  const requests = [];
+  let upload, route, input, finish;
+  const ctx = {
+    ...vue, ...logChannels, onMounted() {}, onBeforeUnmount() {}, setInterval() {}, LOG_MESSAGE_TYPES: [],
+    defineProps: () => props, defineEmits() {}, useMessage: () => ({}), useRouter: () => ({ push(r) { route = r; } }),
+    async fetchChannelIdentitiesForLog(channel) {
+      requests.push(channel);
+      return { identities: [{ id: `role-${channel}`, sharedIdentityId: 'shared' }],
+        variants: [{ id: channel, identityId: `role-${channel}` }, { id: 'other', identityId: 'other' }] };
+    },
+    async uploadImageAttachment(_, options) { upload = options; return { attachmentId: 'id:avatar' }; },
+    previewAppearanceBatch(data) { input = data; return new Promise(resolve => { finish = resolve; }); },
+  };
+  const scope = vue.effectScope();
+  t.after(() => scope.stop());
+  const body = source.slice(source.indexOf('const props =')) +
+    '\nglobalThis.h = { speakers, speakerKey, variants, ruleEdit, ruleVariants, openChannel, onAvatarFile, runPreview, preview, patchAvatar };';
+  scope.run(() => vm.runInNewContext(ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, ctx));
+  const h = ctx.h;
+  const shared = h.speakers.value.filter(s => s.kind === 'shared');
+  assert.deepEqual(plain(shared.map(s => s.channelId)), ['A', 'B']);
+  assert.notEqual(shared[0].label, shared[1].label);
+  h.speakerKey.value = shared[1].key;
+  h.ruleEdit.value = { match: { identityId: 'role-B' } };
+  await vue.nextTick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests, ['B', 'B']);
+  for (const list of [h.variants, h.ruleVariants]) assert.deepEqual(plain(list.value.map(v => v.id)), ['B']);
+  h.openChannel();
+  assert.equal(route.params.channelId, 'B');
+  await h.onAvatarFile({ target: { files: [{}] } });
+  assert.equal(upload.channelId, 'B');
+  await vue.nextTick();
+  const pending = h.runPreview();
+  assert.equal(input.channelId, 'B');
+  assert.equal(input.selection.shared_identity_id, 'shared');
+  assert.equal(input.patch.avatar_attachment_id, 'avatar');
+  h.speakerKey.value = shared[0].key;
+  await vue.nextTick();
+  finish({ preview_id: 'old' });
+  await pending;
+  assert.equal(h.preview.value, null);
+  assert.equal(h.patchAvatar.value, '');
 });
 
 test('工程规则表单：拒绝空条件，增删/编辑/优先级只写草稿，用户与角色条件独立', () => {
@@ -382,7 +438,7 @@ test('排除需确认且只调用 LOG 排除接口；删除为危险确认并一
   h.onGlobalKey({ key: 'Escape' });
   assert.equal(h.multiMode.value, true);
   await exclude.onPositiveClick();
-  assert.deepEqual(h.calls.exclusions[0].slice(1), ['s1', 1, ['a', 'c'], true]);
+  assert.deepEqual(h.calls.exclusions[0], ['p1', 's1', 1, ['a', 'c'], true, null, null]);
   assert.equal(h.calls.remove.length, 0);
   assert.equal(h.multiMode.value, true);
   assert.deepEqual(h.selection.selected.value, []);
@@ -447,7 +503,7 @@ test('多选工具条：混合权限时禁用对应操作并说明原因', async
   });
   const message = (id, caps) => ({ message: { id }, version: 1, capabilities: { reorder: true, remove: true, ...caps } });
   const render = props => renderToString(vue.createSSRApp(module.exports.default, {
-    total: 5, complete: true, atTop: false, atBottom: false, canManageSources: true, canEditDraft: true, templateIds: [], templateOverrides: {}, busy: false, rangeMode: false, rangeAnchored: false, relocating: false, ...props,
+    total: 5, mixedChannels: false, complete: true, atTop: false, atBottom: false, canManageSources: true, canEditDraft: true, templateIds: [], templateOverrides: {}, busy: false, rangeMode: false, rangeAnchored: false, relocating: false, ...props,
   }).component('n-icon', { props: ['component', 'size'], render: () => null }));
   const mixed = await render({ messages: [message('a'), message('b', { reorder: false, remove: false })] });
   assert.match(mixed, /整体上移一位：所选消息中有 1 条无权调整顺序/);
@@ -458,6 +514,9 @@ test('多选工具条：混合权限时禁用对应操作并说明原因', async
   assert.match(ok, /整体上移一位：已到达本片段已加载范围的顶部/);
   assert.match(ok, /title="整体下移一位"/);
   assert.match(ok, /title="删除聊天中的原消息"/);
+  const cross = await render({ messages: [message('a'), message('b')], mixedChannels: true });
+  assert.match(cross, /aria-disabled="true" title="删除聊天中的原消息：只能批量删除同一频道的消息"/);
+  assert.match(cross, /aria-disabled="false" title="仅从本 LOG 排除（聊天原消息不受影响）"/);
   const relocating = await render({ messages: [message('a')], relocating: true });
   assert.match(relocating, /取消重定位/);
   assert.doesNotMatch(relocating, /整体上移/);
@@ -502,4 +561,22 @@ test('iframe 多选：只切换原消息选择，隐藏单条操作；右键原�
   current.design = false;
   applyMulti();
   assert.equal(bodyClasses.size, 0);
+});
+
+test('合并多频道片段：跨频道选择不能删除或整体移动，同频道删除只提交一次', async t => {
+  const h = setup(t);
+  const ch = { a: 'A', b: 'B', c: 'A', d: 'B', e: 'A', f: 'B', g: 'A' };
+  h.win.items.value = h.win.items.value.map(it => ({ ...it, message: { ...it.message, channel: { id: ch[it.message.id] } } }));
+  h.querySection.value = { id: 's1', source: { channelId: 'A', channelIds: ['A', 'B'] } };
+  h.caps.value = { ...h.caps.value, supportsMultiChannelSources: true };
+  h.enterMulti('a'); pick(h, 'b'); pick(h, 'c');
+  assert.equal(h.multiAtTop.value, true);
+  assert.equal(h.multiAtBottom.value, true);
+  h.removeMulti();
+  assert.equal(h.calls.dialogs.length, 0);
+  assert.equal(h.calls.remove.length, 0);
+  pick(h, 'b');
+  h.removeMulti();
+  await h.calls.dialogs.at(-1).onPositiveClick();
+  assert.deepEqual(h.calls.remove.map(([input]) => [input.channelId, input.items.map(i => i.messageId)]), [['A', ['a', 'c']]]);
 });

@@ -1,17 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NIcon, NTooltip } from 'naive-ui'
-import {
-  Adjustments, ArrowUpRight, Eraser, GripVertical, HandStop, Highlight, Line,
-  Flare, Lock, LockOpen, Note, Photo, Pencil, Select, Shape, Typography,
-} from '@vicons/tabler'
+import { Adjustments, GripVertical, Lock, LockOpen, Photo } from '@vicons/tabler'
 import type { BoardDrawingEndpoint, BoardElementGeometry } from './boardTypes'
 import ClueBoardDrawingInspector from './ClueBoardDrawingInspector.vue'
 import '@quickdrawjs/core/quickdraw.css'
 import {
   COLOR_IDS,
-  composeDiff,
-  isDiffEmpty,
   type Diff,
   pageBounds,
   DASH_IDS,
@@ -30,8 +25,10 @@ import {
   type SizeId,
   type ToolId,
 } from '@quickdrawjs/core'
-import { QUICKDRAW_ENGINE_VERSION, QuickdrawAdapter } from './quickdraw-adapter'
-import type { SealChatCamera } from './quickdraw-camera-adapter'
+import { QUICKDRAW_ENGINE_VERSION, QuickdrawAdapter } from '@/components/quickdraw/quickdraw-adapter'
+import type { SealChatCamera } from '@/components/quickdraw/quickdraw-camera-adapter'
+import { QuickdrawDiffBatcher } from '@/components/quickdraw/quickdrawDiffBatcher'
+import { QUICKDRAW_TOOL_META } from '@/components/quickdraw/quickdrawMeta'
 
 const props = withDefaults(defineProps<{
   snapshot?: Snapshot | null
@@ -81,21 +78,11 @@ interface DrawingPreferences {
   parametersCollapsed?: boolean
 }
 
-const TOOL_OPTIONS: Array<{ id: ToolId; label: string; title: string }> = [
-  { id: 'hand', label: '手型', title: '平移画布（H）' },
-  { id: 'select', label: '选择', title: '选择绘图对象（V）' },
-  { id: 'draw', label: '画笔', title: '自由绘制（D）' },
-  { id: 'highlight', label: '荧光笔', title: '荧光笔（I）' },
-  { id: 'eraser', label: '橡皮', title: '擦除绘图对象（E）' },
-  { id: 'line', label: '直线', title: '绘制直线（L）' },
-  { id: 'arrow', label: '普通箭头', title: '普通箭头（A）' },
-  { id: 'geo', label: '图形', title: '绘制图形（G）' },
-  { id: 'text', label: '文本', title: '添加文本（T）' },
-  { id: 'note', label: '便签', title: '添加便签（N）' },
-  { id: 'laser', label: '激光笔', title: '临时激光笔' },
-]
+const TOOL_OPTIONS: Array<{ id: ToolId; label: string; title: string }> = (
+  ['hand', 'select', 'draw', 'highlight', 'eraser', 'line', 'arrow', 'geo', 'text', 'note', 'laser'] as ToolId[]
+).map(id => ({ id, label: QUICKDRAW_TOOL_META[id].label, title: QUICKDRAW_TOOL_META[id].title }))
 const KEYBOARD_ZOOM_FACTOR = 1.05
-const toolIcons = { select: Select, hand: HandStop, draw: Pencil, highlight: Highlight, eraser: Eraser, line: Line, geo: Shape, arrow: ArrowUpRight, text: Typography, note: Note, laser: Flare }
+const toolIcons = Object.fromEntries(TOOL_OPTIONS.map(option => [option.id, QUICKDRAW_TOOL_META[option.id].icon]))
 const inspectorOpen = ref(true)
 const inspectorCollapsed = ref(false)
 const inspectorPosition = ref({ x: 20, y: 20 })
@@ -142,19 +129,14 @@ const pickerInputs = new Map<HTMLInputElement, () => void>()
 let unsubs: Array<() => void> = []
 let finalizeQueued = false
 let pendingUserChange = false
-let pendingRealtimeDiff: Diff | null = null
-let realtimeDiffTimer: ReturnType<typeof setTimeout> | null = null
+const realtimeDiffs = new QuickdrawDiffBatcher(diff => emit('user-diff', diff), 50)
 
 function flushRealtimeDiff() {
-  if (realtimeDiffTimer) clearTimeout(realtimeDiffTimer)
-  realtimeDiffTimer = null
-  const diff = pendingRealtimeDiff
-  pendingRealtimeDiff = null
-  if (diff && !isDiffEmpty(diff)) emit('user-diff', diff)
+  realtimeDiffs.flush()
 }
 
 function applyRemoteDiff(diff: Diff) {
-  if (!adapter.value || pendingUserChange || pendingRealtimeDiff || pendingImports.size || pendingOperations.size) return false
+  if (!adapter.value || pendingUserChange || realtimeDiffs.hasPending || pendingImports.size || pendingOperations.size) return false
   adapter.value.applyDiff(diff)
   lastCommittedSnapshot = snapshotJSON(adapter.value.getSnapshot())
   lastAppliedSnapshot = lastCommittedSnapshot
@@ -474,10 +456,7 @@ function onStoreChange(diff: Diff, source: string) {
   emit('focus')
   emit('drawing-pending', true)
   pendingUserChange = true
-  if (props.realtimeDiffEnabled && !props.readonly) {
-    pendingRealtimeDiff = pendingRealtimeDiff ? composeDiff(pendingRealtimeDiff, diff) : diff
-    if (!realtimeDiffTimer) realtimeDiffTimer = setTimeout(flushRealtimeDiff, 50)
-  }
+  if (props.realtimeDiffEnabled && !props.readonly) realtimeDiffs.push(diff)
   queueFinalize()
 }
 

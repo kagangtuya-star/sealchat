@@ -359,7 +359,7 @@ func AuthenticateMCPOAuthToken(token string, cfg utils.MCPConfig, expectedResour
 		return nil, ErrPersonalKeyInvalid
 	}
 	u, err := url.Parse(expectedResource)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
 		return nil, ErrPersonalKeyInvalid
 	}
 	issuer := u.Scheme + "://" + u.Host

@@ -418,6 +418,8 @@ func registerFrontendStaticRoutes(app *fiber.App, webURL string, uiStatic fs.FS,
 func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	appConfig = config
 	service.SetChannelIFormStorageGCNotifier(broadcastEmbedStorageGCEvent)
+	service.SetChannelAppForegroundActionPort(channelAppForegroundPort{})
+	service.SetChannelAppNotifier(channelAppNotifier{})
 	corsConfig := cors.New(cors.Config{
 		AllowMethods:     "GET, POST, PUT, DELETE, OPTIONS",
 		AllowHeaders:     "Origin, Content-Type, Accept, Authorization, ObjectId, X-SealChat-Device-ID, Last-Event-ID",
@@ -453,10 +455,15 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 		requestURI := string(header.RequestURI())
 		if strings.SplitN(requestURI, "?", 2)[0] == joinWebPath(config.WebUrl, "api/v1/mcp/uploads") {
 			limit := int64(bodyLimit)
-			for _, profile := range []string{"attachment", "audio", "theater_media", "text"} {
+			for _, profile := range []string{"attachment", "audio", "theater_media", "text", "channel_app"} {
 				maxBytes, _, _ := service.MCPUploadLimits(*config, profile)
-				if maxBytes+(1<<20) > limit {
-					limit = maxBytes + (1 << 20)
+				headroom := int64(1 << 20)
+				if profile == "channel_app" {
+					// Same multipart headroom as the native channel app upload route.
+					headroom = channelAppUploadRequestLimit - service.EmbedPackageZipMaxBytes
+				}
+				if maxBytes+headroom > limit {
+					limit = maxBytes + headroom
 				}
 			}
 			return fasthttp.RequestConfig{MaxRequestBodySize: int(limit)}
@@ -464,11 +471,19 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 		if strings.Contains(requestURI, "/api/v1/worlds/") && strings.Contains(requestURI, "/theater/packages/import") {
 			return fasthttp.RequestConfig{MaxRequestBodySize: service.TheaterPackageRequestBodyLimit()}
 		}
+		if isChannelAppExternalPath(requestURI) {
+			return fasthttp.RequestConfig{MaxRequestBodySize: service.ChannelAppExternalMaxBytes}
+		}
+		if isChannelAppUploadPath(requestURI) && int(channelAppUploadRequestLimit) > bodyLimit {
+			return fasthttp.RequestConfig{MaxRequestBodySize: int(channelAppUploadRequestLimit)}
+		}
 		return fasthttp.RequestConfig{MaxRequestBodySize: bodyLimit}
 	}
 	app.Use(certificateHTTPRedirectMiddleware(config))
 	app.Use(recover.New())
 	app.Use(logger.New())
+	qos := newHTTPQoS(config.WebUrl, config.QoS)
+	app.Use(qos.middleware)
 	bindMCPRoutes(app, config.WebUrl)
 	app.Use(corsConfig)
 	app.Use(frontendCompressMiddleware(config.WebUrl))
@@ -502,6 +517,10 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1.Get("/public/ob/channels/:channelId/messages/search", ChannelMessageSearchObserver)
 	v1.Get("/public/ob/channels/:channelId/messages/search/refine", ChannelMessageSearchRefineObserver)
 	v1.Get("/public/ob/channels/:channelId/sticky-notes", ObserverStickyNoteList)
+	v1.Get("/public/ob/channels/:channelId/presentation", viewerPresentation)
+	v1.Get("/public/ob/channels/:channelId/presentation/effects/:execution", viewerPresentation)
+	v1.Get("/public/ob/channels/:channelId/presentation/effects/:execution/media/:id", viewerPresentation)
+	v1.Get("/public/ob/channels/:channelId/presentation/assets/:kind/:id", viewerPresentation)
 	v1.Get("/public/ob/channels/:channelId/sticky-note-folders", ObserverStickyNoteFolderList)
 	v1.Get("/public/ob/channels/:channelId/images", ObserverChannelImagesList)
 	v1.Get("/public/ob/channels/:channelId/speaker-options", ObserverChannelSpeakerOptions)
@@ -511,6 +530,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1.Get("/public/ob/channels/:channelId/iforms", ObserverChannelIFormList)
 	v1.Get("/battle-reports/:reportId/jump-target", BattleReportJumpTarget)
 	BindTheaterObserverRoutes(v1)
+	BindPublicTheaterReplayRoutes(v1)
 	v1.Get("/public/worlds/:worldId/keywords", WorldKeywordPublicListHandler)
 	v1.Get("/public/worlds/:worldId/keywords/effective", EffectiveWorldKeywordPublicListHandler)
 	v1.Get("/public/worlds/:worldId/keywords/categories", WorldKeywordPublicCategoriesHandler)
@@ -539,7 +559,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1.Post("/webhook/channels/:channelId/messages", WebhookAuthMiddleware, WebhookMessages)
 	// 必须在 v1Auth.Use(SignCheckMiddleware) 之前注册。
 	// Fiber 同前缀 group middleware 会按注册顺序吞掉后续路由；若放在后面，playToken 请求会先被 SignCheckMiddleware 拦成 401。
-	v1.Get("/audio/stream/:id", OptionalSignCheckMiddleware, AudioAssetStream)
+	v1.Get("/audio/stream/:id", OptionalSignCheckMiddleware, qos.assetMiddleware, AudioAssetStream)
 	// 平台字体会被嵌入页直接拉取，必须在 v1Auth.Use(SignCheckMiddleware) 之前注册。
 	// 若放在后面，iframe / 外部嵌入场景会先被 SignCheckMiddleware 拦成 401。
 	v1.Get("/platform-fonts", PlatformFontListPublicHandler)
@@ -554,6 +574,12 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	// Builtin channel tools stay outside frontend bundle and are opened only on
 	// the browser's explicit iframe request.
 	v1.Get("/channel-embed-tools/builtin/:key/assets/*", ChannelIFormBuiltinAsset)
+	// Channel App public frontend trees, managed documents, pinned libraries
+	// and SDK are read by opaque-origin iframes without cookies.
+	bindEmbedAssetPublicRoutes(v1, uiStatic)
+	// Channel App external gateway: the world app token is the only
+	// credential, so these routes must stay ahead of SignCheckMiddleware.
+	bindChannelAppExternalRoutes(v1)
 
 	bindLogProjectRoutes(v1)
 	v1Auth := v1.Group("")
@@ -623,6 +649,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1Auth.Get("/attachments-list", AttachmentList)
 
 	v1Auth.Post("/attachment-upload", AttachmentUploadTempFile)
+	v1Auth.Post("/channel-extension/attachments/:action", ChannelAttachmentAction)
 	v1Auth.Post("/cursor-assets", CursorAssetUploadHandler)
 	v1Auth.Post("/attachment-upload-quick", AttachmentUploadQuick)
 	v1Auth.Post("/attachment-import-from-url", AttachmentImportFromURL)
@@ -642,7 +669,8 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1Auth.Post("/channels/:channelId/channel-identity-avatar-reissue", ChannelIdentityAvatarReissue)
 	v1Auth.Post("/channels/:channelId/theater-appearance-assets", TheaterAppearanceAssetUpload)
 	v1Auth.Post("/channels/:channelId/theater-appearance-assets/import", TheaterAppearanceAssetImport)
-	v1Auth.Get("/channels/:channelId/theater-appearance-assets/:assetId", TheaterAppearanceAssetGet)
+	v1Auth.Post("/channels/:channelId/theater-appearance-assets/import-s3", TheaterAppearanceAssetImportS3)
+	v1Auth.Get("/channels/:channelId/theater-appearance-assets/:assetId", qos.assetMiddleware, TheaterAppearanceAssetGet)
 	v1Auth.Delete("/channels/:channelId/theater-appearance-assets/:assetId", TheaterAppearanceAssetDelete)
 	v1Auth.Get("/channel-identity-variants", ChannelIdentityVariantList)
 	v1Auth.Get("/channel-identity-variants/:id", ChannelIdentityVariantGet)
@@ -745,8 +773,9 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	if uploadRoot == "" {
 		uploadRoot = "./data/upload"
 	}
+	v1Auth.Use("/attachments", qos.assetMiddleware)
 	v1Auth.Static("/attachments", uploadRoot)
-	v1Auth.Get("/gallery/thumbs/:filename", GalleryThumbServe)
+	v1Auth.Get("/gallery/thumbs/:filename", qos.assetMiddleware, GalleryThumbServe)
 
 	v1Auth.Get("/status", StatusAccessMiddleware, StatusLatest)
 	v1Auth.Get("/status/history", StatusAccessMiddleware, StatusHistory)
@@ -771,12 +800,20 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	audio.Get("/folders", AudioFolderList)
 	audio.Get("/scenes", AudioSceneList)
 	audio.Get("/state", AudioPlaybackStateGet)
+	audio.Get("/network-music", networkMusicRead)
+	audio.Post("/network-music/report", networkMusicReport)
 	audioManage := audio.Group("/manage")
 	audioManage.Get("/assets", AudioManageAssetList)
 	audioManage.Get("/assets/:id/usage", AudioManageAssetUsageGet)
 	audioManage.Delete("/assets/:id", AudioManageAssetDeleteSafe)
 	audioManage.Post("/assets/bulk-delete", AudioManageAssetBulkDeleteSafe)
 	audioAdmin := audio.Group("", AudioWorkbenchMiddleware)
+	audioAdmin.Get("/soundboard/copy-targets", boardCopyTargets)
+	audioAdmin.Post("/soundboard/copy-preview", boardCopySubmit(true))
+	audioAdmin.Post("/soundboard/copy-jobs", boardCopySubmit(false))
+	audioAdmin.Get("/soundboard/copy-jobs", boardCopyInbox)
+	audioAdmin.Get("/soundboard/copy-jobs/:id", boardCopyInbox)
+	audioAdmin.Post("/soundboard/copy-jobs/:id/ack", boardCopyAck)
 	audioAdmin.Post("/assets/upload", AudioAssetUpload)
 	audioAdmin.Get("/assets/import/browser", AudioAssetImportBrowse)
 	audioAdmin.Get("/assets/import/preview", AudioAssetImportPreview)
@@ -792,6 +829,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	audioAdmin.Patch("/scenes/:id", AudioSceneUpdate)
 	audioAdmin.Delete("/scenes/:id", AudioSceneDelete)
 	audioAdmin.Post("/state", AudioPlaybackStateSet)
+	audioAdmin.Post("/network-music", networkMusicWrite)
 
 	v1Auth.Get("/channel-role-list", ChannelRoles)
 	v1Auth.Get("/channel-member-list", ChannelMembers)
@@ -828,6 +866,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	worldGroup := v1Auth.Group("/worlds")
 	BindWorldClueRoutes(worldGroup)
 	BindWorldClueBoardRoutes(worldGroup)
+	BindWorldScreenBoardRoutes(worldGroup)
 	worldGroup.Get("/", WorldList)
 	worldGroup.Get("", WorldList)
 	worldGroup.Post("/", WorldCreateHandler)
@@ -841,6 +880,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	worldGroup.Get("/:worldId/dice3d", WorldDice3DConfigGet)
 	worldGroup.Put("/:worldId/dice3d", WorldDice3DConfigPut)
 	worldGroup.Get("/:worldId/presentation", worldPresentationGet)
+	worldGroup.Get("/:worldId/presentation/live/:channelId", worldPresentationSceneGet)
 	worldGroup.Put("/:worldId/presentation", worldPresentationPut)
 	worldGroup.Get("/:worldId/dice3d/profile", WorldDice3DProfileGet)
 	worldGroup.Put("/:worldId/dice3d/profile", WorldDice3DProfilePut)
@@ -848,6 +888,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	worldGroup.Delete("/:worldId", WorldDeleteHandler)
 	worldGroup.Post("/:worldId/join", WorldJoinHandler)
 	worldGroup.Post("/:worldId/leave", WorldLeaveHandler)
+	worldGroup.Post("/:worldId/transfer-owner", WorldTransferOwnerHandler)
 	worldGroup.Post("/:worldId/archive", WorldArchiveSetHandler)
 	worldGroup.Delete("/:worldId/archive", WorldArchiveSetHandler)
 	worldGroup.Get("/:worldId/sections", WorldSectionsHandler)
@@ -937,6 +978,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	iform.Post("/migrate", ChannelIFormMigrate)
 	iform.Post("/world-share", ChannelIFormWorldShare)
 	v1Auth.Get("/channel-embed-tools/catalog", ChannelIFormTemplateCatalog)
+	bindChannelAppRoutes(v1Auth)
 
 	v1Auth.Post("/user-role-link", UserRoleLink)
 	v1Auth.Post("/user-role-unlink", UserRoleUnlink)
@@ -944,6 +986,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1Auth.Get("/bot-list", BotList)
 
 	v1AuthAdmin := v1Auth.Group("", UserRoleAdminMiddleware)
+	v1AuthAdmin.Post("/admin/channel-app/development/enable", enableChannelAppDevelopment)
 	bindExternalAuthAdminRoutes(v1AuthAdmin)
 	BindTTSAdminRoutes(v1AuthAdmin)
 	v1AuthAdmin.Get("/admin/bot-token-list", BotTokenList)
@@ -980,11 +1023,18 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1AuthAdmin.Get("/admin/channel-embed-tools/builtin/:key", AdminChannelIFormBuiltinGet)
 	v1AuthAdmin.Get("/admin/channel-embed-tools/templates/:templateId", AdminChannelIFormTemplateGet)
 	v1AuthAdmin.Post("/admin/channel-embed-tools/templates", AdminChannelIFormTemplateCreate)
+	v1AuthAdmin.Post("/admin/channel-embed-tools/templates/package", AdminChannelIFormTemplateCreateFromPackage)
+	v1AuthAdmin.Post("/admin/channel-embed-tools/templates/remote/preview", AdminChannelIFormTemplateRemotePreview)
+	v1AuthAdmin.Post("/admin/channel-embed-tools/templates/check-updates", AdminChannelIFormTemplateCheckUpdates)
 	v1AuthAdmin.Patch("/admin/channel-embed-tools/templates/:templateId", AdminChannelIFormTemplateUpdate)
 	v1AuthAdmin.Post("/admin/channel-embed-tools/templates/:templateId/archive", AdminChannelIFormTemplateArchive)
 	v1AuthAdmin.Post("/admin/channel-embed-tools/templates/:templateId/restore", AdminChannelIFormTemplateRestore)
 	v1AuthAdmin.Get("/admin/channel-embed-tools/templates/:templateId/usage", AdminChannelIFormTemplateUsage)
 	v1AuthAdmin.Delete("/admin/channel-embed-tools/templates/:templateId", AdminChannelIFormTemplateDelete)
+	v1AuthAdmin.Post("/admin/channel-embed-tools/templates/:templateId/package", AdminChannelIFormTemplatePackage)
+	v1AuthAdmin.Post("/admin/channel-embed-tools/templates/:templateId/rollback", AdminChannelIFormTemplateRollback)
+	v1AuthAdmin.Get("/admin/channel-embed-tools/templates/:templateId/backend", adminTemplateBackend)
+	v1AuthAdmin.Post("/admin/channel-embed-tools/templates/:templateId/backend", adminTemplateBackend)
 	v1AuthAdmin.Get("/admin/character-card-templates", AdminCharacterCardTemplateList)
 	v1AuthAdmin.Get("/admin/character-card-templates/:id", AdminCharacterCardTemplateGet)
 	v1AuthAdmin.Post("/admin/character-card-templates", AdminCharacterCardTemplateCreate)
@@ -1009,6 +1059,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1AuthAdmin.Post("/admin/backup/delete", AdminBackupDelete)
 	v1AuthAdmin.Get("/admin/storage/status", AdminStorageStatus)
 	v1AuthAdmin.Post("/admin/storage/s3/test", AdminStorageS3Test)
+	v1AuthAdmin.Post("/admin/storage/embed-assets/probe", AdminEmbedAssetProbe)
 	v1AuthAdmin.Get("/admin/sqlite/vacuum/status", AdminSQLiteVacuumStatus)
 	v1AuthAdmin.Post("/admin/sqlite/vacuum", AdminSQLiteVacuumExecute)
 	v1AuthAdmin.Get("/admin/message-visible-char-count/status", AdminMessageVisibleCharCountStatus)
@@ -1098,6 +1149,9 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 		if err != nil {
 			return ctx.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": err.Error()})
 		}
+		if err := newConfig.QoS.Validate(); err != nil {
+			return ctx.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": err.Error()})
+		}
 		newConfig.ConnectPublicURL, err = utils.NormalizeConnectPublicURL(newConfig.ConnectPublicURL)
 		if err != nil {
 			return ctx.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": err.Error()})
@@ -1108,6 +1162,10 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 			newConfig.Export.PDF = appConfig.Export.PDF
 		}
 		if err := utils.ValidateSpeechConfig(newConfig.AI.Speech); err != nil {
+			return ctx.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": err.Error()})
+		}
+		newConfig.TheaterMedia.S3Library, err = service.NormalizeTheaterS3LibraryConfig(newConfig.TheaterMedia.S3Library, newConfig.Storage, newConfig.Backup)
+		if err != nil {
 			return ctx.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": err.Error()})
 		}
 		newConfig.MCP = utils.NormalizeMCPConfig(newConfig.MCP)
@@ -1179,6 +1237,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 			})
 		}
 		appConfig = newConfig
+		qos.configure(newConfig.QoS)
 		if storageCandidate != nil {
 			service.ActivateStorageManager(storageCandidate)
 		}
@@ -1212,6 +1271,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 		app,
 		config.WebUrl,
 		config.WebSocket.OutboundQueueSize,
+		qos,
 	)
 	oneBotWSWorks(app, config.WebUrl)
 	startOneBotReverseRuntimeForInit()

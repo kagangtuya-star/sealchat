@@ -1,4 +1,5 @@
 import { api } from '@/stores/_config'
+import { theaterS3LibraryPath, type TheaterS3LibraryScope, type TheaterS3LibrarySettings } from '@/views/theater/stage/theater-s3-library'
 import {
   buildTheaterAppearanceAssetFields,
   type TheaterAppearanceAsset,
@@ -34,6 +35,30 @@ export const importTheaterAppearanceAsset = async (input: {
 }): Promise<TheaterAppearanceAsset> => {
   const response = await api.post(`api/v1/channels/${input.channelId}/theater-appearance-assets/import`, {
     attachmentId: input.attachmentId,
+    identityId: input.identityId,
+    variantId: input.variantId,
+    targetUserId: input.targetUserId,
+    purpose: input.purpose,
+  })
+  return unwrapAsset(response.data)
+}
+
+export const getTheaterAppearanceS3Settings = async (scope: TheaterS3LibraryScope) => {
+  const response = await api.get<{ settings?: TheaterS3LibrarySettings }>(theaterS3LibraryPath(scope))
+  return response.data?.settings || null
+}
+
+// 服务端从 S3 素材源读取对象流，再走现有外观资源处理与归属校验。
+export const importTheaterAppearanceAssetFromS3 = async (input: {
+  channelId: string
+  identityId: string
+  variantId?: string
+  targetUserId?: string
+  purpose: TheaterAppearanceAsset['purpose']
+  path: string
+}): Promise<TheaterAppearanceAsset> => {
+  const response = await api.post(`api/v1/channels/${input.channelId}/theater-appearance-assets/import-s3`, {
+    path: input.path,
     identityId: input.identityId,
     variantId: input.variantId,
     targetUserId: input.targetUserId,

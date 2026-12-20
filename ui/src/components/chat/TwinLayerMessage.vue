@@ -417,13 +417,18 @@ const skip = () => {
   refreshState();
 };
 
-defineExpose({ skip, replay });
-
 const handleOverlayClick = () => {
   if (waiting.value) {
     playback.value?.continuePlayback();
   }
 };
+
+defineExpose({
+  skip,
+  replay,
+  continuePlayback: handleOverlayClick,
+  getPlaybackProgress: () => playback.value?.getProgress(),
+});
 
 const renderCurrentContent = () => {
   prepareBasePerformanceDom();

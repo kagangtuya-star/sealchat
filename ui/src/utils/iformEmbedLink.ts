@@ -10,7 +10,9 @@ export interface ParsedSingleIFormEmbedLink extends IFormEmbedLinkParams {
   rawLink: string;
 }
 
-const IFORM_LINK_EXACT_REGEX = /^https?:\/\/[^\s<>"']*#\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_-]+)\?([^\s#]+)$/;
+type IFormEmbedLinkContext = Pick<IFormEmbedLinkParams, 'worldId' | 'channelId'>;
+
+const IFORM_LINK_EXACT_REGEX = /^https?:\/\/[^\s<>"']*#\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_-]*)\?([^\s#]+)$/;
 
 const normalizeInput = (value: string) => value.replace(/&amp;/gi, '&').trim();
 
@@ -38,7 +40,7 @@ const resolveLinkBase = (base?: string): string => {
 
 const extractLinkBase = (rawLink: string): string | undefined => {
   const normalized = normalizeInput(rawLink);
-  const matched = normalized.match(/^(https?:\/\/[^\s<>"']*?)#\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+\?[^\s#]+$/);
+  const matched = normalized.match(/^(https?:\/\/[^\s<>"']*?)#\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]*\?[^\s#]+$/);
   if (!matched?.[1]) {
     return undefined;
   }
@@ -62,7 +64,7 @@ export function generateIFormEmbedLink(
   return `${base}/#/${params.worldId}/${params.channelId}?${search.toString()}`;
 }
 
-export function parseIFormEmbedLink(url: string): IFormEmbedLinkParams | null {
+export function parseIFormEmbedLink(url: string, context?: IFormEmbedLinkContext): IFormEmbedLinkParams | null {
   if (!url || typeof url !== 'string') {
     return null;
   }
@@ -71,7 +73,9 @@ export function parseIFormEmbedLink(url: string): IFormEmbedLinkParams | null {
   if (!match) {
     return null;
   }
-  const [, worldId, channelId, queryString] = match;
+  const [, worldId, linkedChannelId, queryString] = match;
+  // Early world-app links omitted the channel. Resolve them only in the same world.
+  const channelId = linkedChannelId || (context?.worldId === worldId ? context.channelId : '');
   if (!worldId || !channelId || !queryString) {
     return null;
   }
@@ -89,8 +93,8 @@ export function parseIFormEmbedLink(url: string): IFormEmbedLinkParams | null {
   };
 }
 
-export function updateIFormEmbedLinkSize(url: string, width: number, height: number): string | null {
-  const parsed = parseIFormEmbedLink(url);
+export function updateIFormEmbedLinkSize(url: string, width: number, height: number, context?: IFormEmbedLinkContext): string | null {
+  const parsed = parseIFormEmbedLink(url, context);
   if (!parsed) {
     return null;
   }
@@ -112,7 +116,7 @@ export function isIFormEmbedLink(url: string): boolean {
   return parseIFormEmbedLink(url) !== null;
 }
 
-export function parseSingleIFormEmbedLinkText(text: string): ParsedSingleIFormEmbedLink | null {
+export function parseSingleIFormEmbedLinkText(text: string, context?: IFormEmbedLinkContext): ParsedSingleIFormEmbedLink | null {
   if (!text || typeof text !== 'string') {
     return null;
   }
@@ -120,7 +124,7 @@ export function parseSingleIFormEmbedLinkText(text: string): ParsedSingleIFormEm
   if (!normalized || /\s/.test(normalized)) {
     return null;
   }
-  const parsed = parseIFormEmbedLink(normalized);
+  const parsed = parseIFormEmbedLink(normalized, context);
   if (!parsed) {
     return null;
   }

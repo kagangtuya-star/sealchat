@@ -90,6 +90,8 @@ type WsSyncConn struct {
 	closeDone           chan struct{}
 	closeOnce           sync.Once
 	outboundSocket      wsOutboundSocket
+	qos                 *httpQoS
+	peer                atomic.Pointer[qosPeer]
 	coalescedMu         sync.Mutex
 	coalesced           map[string]wsCoalescedEntry
 	coalescedWake       chan struct{}
@@ -97,6 +99,10 @@ type WsSyncConn struct {
 }
 
 func newWsSyncConn(raw *websocket.Conn, queueSize int) *WsSyncConn {
+	return newChatConn(raw, queueSize, nil)
+}
+
+func newChatConn(raw *websocket.Conn, queueSize int, qos *httpQoS) *WsSyncConn {
 	if queueSize <= 0 {
 		queueSize = defaultWSOutboundQueueSize
 	}
@@ -106,6 +112,7 @@ func newWsSyncConn(raw *websocket.Conn, queueSize int) *WsSyncConn {
 	}
 	c := &WsSyncConn{
 		Conn:                raw,
+		qos:                 qos,
 		outbound:            make(chan wsOutboundMessage, queueSize),
 		interactiveOutbound: make(chan wsOutboundMessage, wsInteractiveQueueSize),
 		done:                make(chan struct{}),
@@ -191,6 +198,11 @@ func (c *WsSyncConn) enqueueReliableJSON(class wsReliableClass, v any) error {
 }
 
 func (c *WsSyncConn) enqueueOutbound(message wsOutboundMessage) error {
+	if c.qos != nil && c.qos.cfg.Load().Enabled && message.reliableClass == wsReliableClassMessageCreated {
+		now := time.Now()
+		message.enqueuedAtNs = now.UnixNano()
+		c.qos.chat(c.peer.Load(), now)
+	}
 	select {
 	case <-c.done:
 		return errWSConnectionClosed
@@ -223,6 +235,9 @@ func (c *WsSyncConn) enqueueInteractiveOutbound(message wsOutboundMessage) error
 	if message.diagnosticTag == wsOutboundDiagnosticMessageCreateResponse {
 		message.enqueuedAtNs = time.Now().UnixNano()
 		message.queueDepthAtEnqueue = len(c.interactiveOutbound)
+		if c.qos != nil {
+			c.qos.chat(c.peer.Load(), time.Now())
+		}
 	}
 
 	select {
@@ -401,6 +416,9 @@ func (c *WsSyncConn) outboundWriter() {
 		socketStarted := time.Now().UnixNano()
 		err := c.writeOutboundMessage(message)
 		socketWriteNs := time.Now().UnixNano() - socketStarted
+		if c.qos != nil && message.enqueuedAtNs != 0 && err == nil {
+			c.qos.reportWrite(c.peer.Load(), time.Duration(dequeueAt-message.enqueuedAtNs+socketWriteNs))
+		}
 		if message.result != nil {
 			message.result <- err
 		}
@@ -498,6 +516,7 @@ type ConnInfo struct {
 	LastAliveTime                int64
 	LatencyMs                    int64
 	ChannelId                    string
+	channelAppActionMu           sync.Mutex
 	WorldId                      string
 	worldIDMu                    sync.RWMutex
 	IsGuest                      bool
@@ -935,7 +954,7 @@ func isUserSuppressingExternalNotification(userID string) bool {
 	return suppress
 }
 
-func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int) {
+func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int, qos *httpQoS) {
 	if outboundQueueSize <= 0 {
 		outboundQueueSize = defaultWSOutboundQueueSize
 	}
@@ -1327,7 +1346,7 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int) {
 			curUser     *model.UserModel
 			curConnInfo *ConnInfo
 		)
-		c := newWsSyncConn(rawConn, outboundQueueSize)
+		c := newChatConn(rawConn, outboundQueueSize, qos)
 		clientAddr := normalizeRemoteAddr(rawConn.RemoteAddr().String())
 		preAuthReleased := false
 		preAuthGlobalCount, preAuthAddrCount := addPreAuthConnection(clientAddr)
@@ -1361,6 +1380,7 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int) {
 
 		// 设置pong处理器，收到pong时更新连接活跃状态
 		rawConn.SetPongHandler(func(appData string) error {
+			qos.pong(c.peer.Load(), appData, time.Now())
 			if curConnInfo != nil {
 				curConnInfo.LastAliveTime = time.Now().UnixMilli()
 			}
@@ -1374,27 +1394,31 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int) {
 		// handler 返回前必须等待它退出，避免框架回收 hijackConn 时仍有控制帧写入。
 		pingDone := make(chan struct{})
 		pingExited := make(chan struct{})
+		probe := make(chan struct{}, 1)
+		var bot atomic.Bool
 		defer func() {
 			close(pingDone)
 			<-pingExited
+			qos.removePeer(c.peer.Load())
 		}()
 		go func() {
 			defer close(pingExited)
 			for {
 				// BOT 使用 15s ping 间隔，普通用户使用 30s
 				interval := 30 * time.Second
-				if curConnInfo != nil && curConnInfo.User != nil && curConnInfo.User.IsBot {
+				if bot.Load() {
 					interval = time.Duration(botHealthCheckIntervalSeconds) * time.Second
 				}
 				select {
 				case <-time.After(interval):
-					err := rawConn.WriteControl(websocket.PingMessage, nil, time.Now().Add(wsDataWriteTimeout))
-					if err != nil {
-						log.Printf("WebSocket ping failed, closing connection: %v", err)
-						_ = c.Close()
-						return
-					}
+				case <-probe:
 				case <-pingDone:
+					return
+				}
+				payload := qos.ping(c.peer.Load())
+				if err := rawConn.WriteControl(websocket.PingMessage, payload, time.Now().Add(wsDataWriteTimeout)); err != nil {
+					log.Printf("WebSocket ping failed, closing connection: %v", err)
+					_ = c.Close()
 					return
 				}
 			}
@@ -1434,6 +1458,14 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int) {
 					if curUser == nil {
 						_ = c.Close()
 						return
+					}
+					bot.Store(curUser.IsBot)
+					if !curUser.IsBot {
+						p := &qosPeer{user: curUser.ID, probe: probe}
+						c.peer.Store(p)
+						if qos.cfg.Load().Enabled {
+							p.requestProbe()
+						}
 					}
 					if !preAuthReleased {
 						releasePreAuthConnection(clientAddr)
@@ -1567,6 +1599,9 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int) {
 				}
 				apiMsg := ApiMsgPayload{}
 				err := json.Unmarshal(msg, &apiMsg)
+				// A previous command may have switched channel; such app
+				// sessions are revoked before anything else runs.
+				channelAppSyncConnection(c, curConnInfo)
 
 				ctx := &ChatContext{
 					Conn:            c,
@@ -1687,11 +1722,28 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int) {
 					case "channel.extension.storage.snapshot":
 						apiWrap(ctx, msg, apiChannelExtensionStorageSnapshot)
 						solved = true
+					case "channel.extension.host":
+						apiWrap(ctx, msg, apiChannelExtensionHost)
+						solved = true
 					case "channel.extension.events.publish":
 						apiWrap(ctx, msg, apiChannelExtensionEventPublish)
 						solved = true
 					case "channel.extension.events.subscribe":
 						apiWrap(ctx, msg, apiChannelExtensionEventSubscribe)
+						solved = true
+					case "channel.extension.session.open":
+						apiWrap(ctx, msg, apiChannelAppSessionOpen)
+						solved = true
+					case "channel.extension.session.close":
+						apiWrap(ctx, msg, apiChannelAppSessionClose)
+						solved = true
+					case "channel.extension.backend.call":
+						// Responds asynchronously; never waits for JS here.
+						apiChannelAppBackendCall(ctx, msg)
+						solved = true
+					case "channel.extension.interop":
+						// Cross-app calls on an app session; asynchronous like backend.call.
+						apiChannelAppInterop(ctx, msg)
 						solved = true
 					case "iform.storage.get":
 						apiWrap(ctx, msg, apiIFormStorageGet)
@@ -2038,6 +2090,7 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int) {
 			curConnInfo.closeTheaterQueue()
 		}
 		dropLogPresence(c)
+		channelAppCloseConnection(c)
 		affectedUserIDs := map[string]struct{}{}
 		affectedChannelIDs := map[string]struct{}{}
 		if curConnInfo != nil && curConnInfo.ChannelId != "" {

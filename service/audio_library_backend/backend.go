@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"time"
 
@@ -53,16 +54,31 @@ type Backend interface {
 	BucketLabel() string
 }
 
+// ObjectReader is implemented by backends that can stream an object body.
+type ObjectReader interface {
+	OpenRead(context.Context, string) (io.ReadCloser, error)
+}
+
+// Factory builds a backend for one storage configuration.
+type Factory func(utils.StorageConfig) (Backend, error)
+
 type Registry struct {
 	mu          sync.Mutex
 	initialized bool
 	config      utils.StorageConfig
 	backend     Backend
 	initErr     error
+	factory     Factory
 }
 
 func NewRegistry() *Registry {
 	return &Registry{}
+}
+
+// NewRegistryWithFactory caches backends built by factory, so another feature
+// can share the S3 connection without inheriting audio-specific toggles.
+func NewRegistryWithFactory(factory Factory) *Registry {
+	return &Registry{factory: factory}
 }
 
 func (r *Registry) Get(cfg utils.StorageConfig) (Backend, error) {
@@ -76,6 +92,10 @@ func (r *Registry) Get(cfg utils.StorageConfig) (Backend, error) {
 	}
 	r.config = cfg
 	r.initialized = true
+	if r.factory != nil {
+		r.backend, r.initErr = r.factory(cfg)
+		return r.backend, r.initErr
+	}
 	r.backend, r.initErr = NewS3Backend(cfg)
 	return r.backend, r.initErr
 }

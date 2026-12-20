@@ -50,12 +50,13 @@ func logLoadPublic(slug string) (*logPublicScope, error) {
 	seen := map[string]bool{}
 	channels := []string{}
 	for _, section := range s.Draft.Sections {
-		channel := section.Source.ChannelID
-		if seen[channel] {
-			continue
+		for _, channel := range logSectionChannels(section) {
+			if seen[channel] {
+				continue
+			}
+			seen[channel] = true
+			channels = append(channels, channel)
 		}
-		seen[channel] = true
-		channels = append(channels, channel)
 	}
 	if len(channels) > 0 {
 		var available int64

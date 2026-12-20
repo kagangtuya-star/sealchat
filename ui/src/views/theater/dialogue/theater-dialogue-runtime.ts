@@ -174,6 +174,27 @@ export class TheaterDialogueRuntime {
     }
   }
 
+  /** Replace a replay line without publishing an intermediate empty queue. */
+  replaceCurrent = (message: TheaterDialogueMessage, completed = false) => {
+    if (this.disposed) return
+    this.clearTimer()
+    this.playbackPaused = false
+    const sequence = this.queue.lastSequence + 1
+    const frozenMessage = structuredClone(message)
+    this.queue = {
+      ...createTheaterDialogueQueueState(),
+      current: {
+        sequence,
+        message: frozenMessage,
+        revealedCharacters: completed ? getTheaterDialogueTextLength(frozenMessage) : 0,
+      },
+      lastSequence: sequence,
+      recentMessageIds: [message.messageId],
+    }
+    if (completed) this.armCurrent()
+    else this.startCurrent()
+  }
+
   updated = (message: TheaterDialogueMessage) => {
     if (this.disposed) return
     const next = reduceTheaterDialogueQueue(this.queue, { type: 'updated', message: structuredClone(message) })
@@ -258,7 +279,8 @@ export class TheaterDialogueRuntime {
     if (this.phase === 'typing') this.armCurrent()
   }
 
-  setPlaybackPaused = (paused: boolean, _settledPortraitKey?: string, _messageId?: string) => {
+  setPlaybackPaused = (paused: boolean, _settledPortraitKey?: string, messageId?: string) => {
+    if (messageId && this.queue.current?.message.messageId !== messageId) return
     if (this.disposed || this.playbackPaused === paused) return
     this.playbackPaused = paused
     if (paused) {

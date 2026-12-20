@@ -91,6 +91,9 @@ func ChannelIdentityVariantList(c *fiber.Ctx) error {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 	result := make([]fiber.Map, 0, len(items))
+	if err := service.FillTheaterVariantLoopCounts(c.Context(), items...); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "演出资源元数据读取失败"})
+	}
 	for _, item := range items {
 		result = append(result, serializeChannelIdentityVariant(item))
 	}
@@ -109,6 +112,9 @@ func ChannelIdentityVariantGet(c *fiber.Ctx) error {
 	item, err := service.ChannelIdentityVariantGetForUser(ctx.TargetUserID, channelID, strings.TrimSpace(c.Params("id")))
 	if err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	if err := service.FillTheaterVariantLoopCounts(c.Context(), item); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "演出资源元数据读取失败"})
 	}
 	return c.JSON(fiber.Map{"item": serializeChannelIdentityVariant(item)})
 }

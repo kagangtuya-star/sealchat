@@ -1,6 +1,7 @@
 <template>
   <n-drawer
     :show="iform.drawerVisible"
+    :trap-focus="!updatesVisible"
     placement="right"
     :width="drawerWidth"
     :mask-closable="true"
@@ -8,20 +9,31 @@
     @update:show="iform.toggleDrawer"
     class="iform-drawer"
   >
-    <n-drawer-content>
+    <n-drawer-content v-if="developing">
+      <template #header>
+        <div class="iform-drawer__title">
+          <n-button size="small" quaternary @click="developing = false">
+            <template #icon><n-icon :component="ChevronBackOutline" /></template>返回
+          </n-button>
+          <span>自己开发应用</span>
+        </div>
+      </template>
+      <ChannelAppDeveloperGuide />
+    </n-drawer-content>
+    <n-drawer-content v-else>
       <template #header>
         <div class="iform-drawer__title">
           <n-button v-if="isMobileLayout" size="tiny" quaternary @click="iform.closeDrawer()">
             返回
           </n-button>
-          <span>频道嵌入窗</span>
+          <span>频道应用</span>
         </div>
       </template>
-      <div class="iform-drawer__header">
+      <div class="iform-drawer__header" data-sc-ui="app-drawer">
         <div>
-          <p class="iform-drawer__subtitle">可嵌入网页/工具并同步给频道成员</p>
+          <p class="iform-drawer__subtitle">频道里的应用与网页控件，可打开并同步给频道成员</p>
           <div class="iform-drawer__badges">
-            <n-tag size="small" type="info">{{ forms.length }} 个控件</n-tag>
+            <n-tag size="small" type="info">{{ forms.length }} 项</n-tag>
             <n-tag size="small" v-if="!iform.canManage" type="warning">只读模式</n-tag>
           </div>
         </div>
@@ -30,12 +42,12 @@
 
       <n-space vertical size="medium">
         <div class="iform-toolbar">
-          <n-button type="primary" size="small" :disabled="!iform.canManage" @click="openFormModal()">
-            新增控件
+          <n-button type="primary" size="small" :disabled="!canAddApps" @click="addDialogVisible = true">
+            添加应用
           </n-button>
-          <n-button size="small" :disabled="!iform.canManage" @click="openTemplateModal">
-            安装内置工具
-          </n-button>
+          <ChannelAppUpdates ref="updates" compact :targets="remoteApps" :world-id="chat.currentWorldId || ''"
+            :channel-id="iform.visibleChannelId || ''" @visibility="updatesVisible = $event" @refresh="refreshApps" />
+          <n-button size="small" :disabled="!iform.canManage" @click="openFormModal()">新增控件</n-button>
           <n-button size="small" :disabled="!iform.canBroadcast || !iform.selectedFormIds.length" @click="pushSelected">
             推送选中
           </n-button>
@@ -45,140 +57,154 @@
             :disabled="!iform.canManageWorldShared || !iform.selectedWorldShareEligibleForms.length"
             @click="toggleWorldShareSelected"
           >
-            {{ iform.selectedWorldShareAllShared ? '取消世界共享' : '推送到世界' }}
+            {{ iform.selectedWorldShareAllShared ? '取消共享' : '共享到世界' }}
           </n-button>
-          <n-button size="small" tertiary :disabled="!iform.canManage || !forms.length" @click="migrationModalVisible = true">
-            迁移/复制
-          </n-button>
-          <n-button size="small" tertiary :disabled="!forms.length" @click="exportForms">导出</n-button>
+          <n-button size="small" tertiary :disabled="!iform.canManage || !widgetForms.length" @click="migrationModalVisible = true">迁移/复制</n-button>
+          <n-button size="small" tertiary :disabled="!widgetForms.length" @click="exportForms">导出</n-button>
           <n-button size="small" tertiary :disabled="!iform.canManage" @click="openImport">导入</n-button>
+          <n-button size="small" type="primary" ghost @click="developing = true">
+            <template #icon><n-icon :component="CodeSlashOutline" /></template>自己开发应用
+          </n-button>
           <input ref="importInput" type="file" accept="application/json,.json" hidden @change="handleImportFile" />
         </div>
 
         <n-alert v-if="!iform.canManage" type="info" closable>
-          你当前没有管理权限，仅可查看与打开控件。
+          你当前没有管理权限，仅可查看与打开应用和控件。
         </n-alert>
 
         <n-spin :show="iform.loading">
           <template v-if="forms.length">
-            <div class="iform-card" v-for="form in forms" :key="form.id">
-              <div class="iform-card__header">
-                <div class="iform-card__title">
-                  <n-checkbox
-                    :disabled="!iform.canBroadcast"
-                    :checked="iform.selectedFormIds.includes(form.id)"
-                    @update:checked="iform.toggleSelection(form.id)"
-                  />
-                  <div>
-                    <strong>{{ form.name || '未命名控件' }}</strong>
-                    <div class="iform-card__meta-row">
-                      <p class="iform-card__meta">
-                        默认 {{ form.defaultWidth }} × {{ form.defaultHeight }} · {{ form.defaultCollapsed ? '折叠' : '展开' }} ·
-                        {{ form.defaultFloating ? '弹出' : '面板' }}
-                      </p>
-                      <div class="iform-card__tags">
-                        <n-tag v-if="form.templateMissing" size="small" type="error">模板不可用</n-tag>
-                        <n-tag v-else-if="form.templateArchived" size="small" type="warning">模板已归档</n-tag>
-                        <n-tag v-else-if="form.templateOrigin === 'builtin'" size="small" type="info">内置模板</n-tag>
-                        <n-tag v-else-if="form.templateOrigin === 'platform'" size="small" type="info">平台模板</n-tag>
-                        <n-tag v-else size="small">独立控件</n-tag>
-                        <n-tag v-if="!form.sharedRef" size="small">本频道</n-tag>
-                        <n-tag v-if="form.worldShared && !form.sharedRef" size="small" type="success">世界共享</n-tag>
-                        <n-tag v-if="form.sharedRef" size="small" type="warning">世界引用</n-tag>
+            <section v-for="section in formSections" :key="section.key" class="iform-section">
+              <div class="iform-section__title">
+                <button
+                  v-if="section.collapsible"
+                  type="button"
+                  class="iform-section__toggle"
+                  :aria-expanded="!collapsedSections[section.key]"
+                  @click="collapsedSections[section.key] = !collapsedSections[section.key]"
+                >
+                  <n-icon :component="ChevronDownOutline" :class="{ 'iform-section__chevron--collapsed': collapsedSections[section.key] }" />
+                  {{ section.title }}
+                </button>
+                <span v-else>{{ section.title }}</span>
+                <span v-if="section.hint" class="iform-section__hint">{{ section.hint }}</span>
+              </div>
+              <div v-show="!collapsedSections[section.key]" class="iform-card" v-for="form in section.forms" :key="form.id" data-sc-ui="app-card">
+                <div class="iform-card__header">
+                  <div class="iform-card__title">
+                    <n-checkbox
+                      :disabled="!iform.canBroadcast"
+                      :checked="iform.selectedFormIds.includes(form.id)"
+                      @update:checked="iform.toggleSelection(form.id)"
+                    />
+                    <div>
+                      <strong>{{ form.name || (form.app ? '未命名应用' : '未命名控件') }}</strong>
+                      <div class="iform-card__meta-row">
+                        <p class="iform-card__meta">
+                          {{ form.defaultWidth }} × {{ form.defaultHeight }} · 打开时{{ (form.defaultFloating ?? true) ? '浮窗' : '面板' }}{{ form.defaultCollapsed ? '（折叠）' : '' }}
+                        </p>
+                        <div class="iform-card__tags">
+                          <template v-if="form.app">
+                            <n-tag v-if="form.app.version" size="small" :bordered="false">v{{ form.app.version }}</n-tag>
+                            <n-button v-if="updateById.get(form.app.worldAppId)?.lastError" size="tiny" secondary type="warning"
+                              :title="updateById.get(form.app.worldAppId)?.lastError" :loading="retrying === form.app.worldAppId"
+                              @click.stop="retryCheck(form.app.worldAppId)">检查失败，重试</n-button>
+                            <n-tag v-else-if="updateById.get(form.app.worldAppId)?.hasUpdate && !updateById.get(form.app.worldAppId)?.compatible"
+                              size="small" type="warning" :title="updateById.get(form.app.worldAppId)?.compatibilityReason">新版本不兼容</n-tag>
+                            <n-button v-else-if="updateById.get(form.app.worldAppId)?.hasUpdate" size="tiny" type="warning" secondary
+                              @click.stop="updates?.open(form.app.worldAppId)">
+                              {{ releaseLabel(updateById.get(form.app.worldAppId)) }}
+                            </n-button>
+                            <n-tag
+                              v-if="appStatus(form).label"
+                              size="small"
+                              :type="appStatus(form).type"
+                              :bordered="false"
+                              :title="appStatus(form).hint"
+                            >
+                              {{ appStatus(form).label }}
+                            </n-tag>
+                          </template>
+                          <template v-else>
+                            <n-tag v-if="form.templateMissing" size="small" type="error">模板不可用</n-tag>
+                            <n-tag v-else-if="form.templateArchived" size="small" type="warning">模板已归档</n-tag>
+                            <n-tag v-else-if="form.templateOrigin === 'builtin'" size="small" type="info">内置工具</n-tag>
+                            <n-tag v-else-if="form.templateOrigin === 'platform'" size="small" type="info">平台模板</n-tag>
+                            <n-tag v-else size="small">{{ form.url ? '网页' : 'HTML' }}</n-tag>
+                            <n-tag v-if="form.worldShared && !form.sharedRef" size="small" type="success">已共享到世界</n-tag>
+                            <n-tag v-if="form.sharedRef" size="small" type="warning">来自其他频道</n-tag>
+                          </template>
+                        </div>
                       </div>
                     </div>
                   </div>
+                  <div class="iform-card__actions">
+                    <n-button quaternary size="tiny" @click="iform.openPanel(form.id)">面板</n-button>
+                    <n-button quaternary size="tiny" @click="openFloating(form.id)">浮窗</n-button>
+                    <n-button quaternary size="tiny" :disabled="!iform.canBroadcast" @click="pushSingle(form)">推送</n-button>
+                  </div>
                 </div>
-                <div class="iform-card__actions">
-                  <n-button quaternary size="tiny" @click="iform.openPanel(form.id)">面板</n-button>
-                  <n-button quaternary size="tiny" @click="openFloating(form.id)">弹出</n-button>
-                  <n-tooltip trigger="hover">
+                <div class="iform-card__actions iform-card__actions--secondary">
+                  <n-tooltip v-for="action in cardActions(form)" :key="action.key" trigger="hover">
                     <template #trigger>
-                      <n-button quaternary size="tiny" @click="copyInternalLink(form)">
-                        <template #icon><n-icon :component="CopyOutline" /></template>
-                      </n-button>
+                      <span class="iform-card__action-trigger">
+                        <n-button
+                          quaternary
+                          size="tiny"
+                          :type="action.key === 'delete' ? 'error' : 'default'"
+                          :disabled="action.disabled"
+                          :aria-label="action.label"
+                          @click="handleCardAction(form, action.key)"
+                        >
+                          <template v-if="action.icon" #icon><n-icon :component="action.icon" /></template>
+                          <template v-if="!action.icon">{{ action.text || action.label }}</template>
+                        </n-button>
+                      </span>
                     </template>
-                    <span>复制外部链接</span>
+                    {{ action.label }}
                   </n-tooltip>
-                  <n-tooltip trigger="hover">
-                    <template #trigger>
-                      <n-button
-                        quaternary
-                        size="tiny"
-                        :disabled="form.allowPopout === false"
-                        @click="popoutInternalLink(form)"
-                      >
-                        <template #icon><n-icon :component="OpenOutline" /></template>
-                      </n-button>
-                    </template>
-                    <span>浏览器弹出</span>
-                  </n-tooltip>
-                  <n-button quaternary size="tiny" @click="copyEmbedLink(form)">复制嵌入</n-button>
-                  <n-button quaternary size="tiny" :disabled="!iform.canBroadcast" @click="pushSingle(form)">推送</n-button>
-                  <n-button quaternary size="tiny" :disabled="!iform.canManage || !canEditForm(form)" @click="openFormModal(form)">编辑</n-button>
-                  <n-button quaternary size="tiny" :disabled="!iform.canManage || !canDeleteForm(form)" @click="confirmDelete(form)">
-                    <template #icon>
-                      <n-icon :component="TrashOutline" />
-                    </template>
-                  </n-button>
+                </div>
+                <div class="iform-card__body">
+                  <div v-if="form.app && appStatus(form).hint" class="iform-card__field">{{ appStatus(form).hint }}</div>
+                  <div v-else-if="!form.app && (form.mediaOptions?.autoPlay || form.mediaOptions?.autoUnmute)" class="iform-card__field">
+                    <n-tag v-if="form.mediaOptions?.autoPlay" size="small" type="success">自动播放</n-tag>
+                    <n-tag v-if="form.mediaOptions?.autoUnmute" size="small" type="success">自动解除静音</n-tag>
+                  </div>
                 </div>
               </div>
-              <div class="iform-card__body">
-                <div class="iform-card__field">
-                  <span>访问方式：</span>
-                  <n-tag size="small" type="info">{{ form.url ? 'URL' : '嵌入代码' }}</n-tag>
-                  <n-tag v-if="form.mediaOptions?.autoPlay" size="small" type="success">自动播放</n-tag>
-                  <n-tag v-if="form.mediaOptions?.autoUnmute" size="small" type="success">自动解除静音</n-tag>
-                </div>
-                <div class="iform-card__field">
-                  <span>默认行为：</span>
-                  <n-switch
-                    size="small"
-                    :disabled="!iform.canManage || !canEditForm(form)"
-                    :value="form.defaultCollapsed"
-                    @update:value="updateForm(form, { defaultCollapsed: $event })"
-                  >
-                    <template #checked>折叠</template>
-                    <template #unchecked>展开</template>
-                  </n-switch>
-                  <n-switch
-                    size="small"
-                    :disabled="!iform.canManage || !canEditForm(form)"
-                    :value="form.defaultFloating"
-                    @update:value="updateForm(form, { defaultFloating: $event })"
-                  >
-                    <template #checked>弹出</template>
-                    <template #unchecked>面板</template>
-                  </n-switch>
-                </div>
-              </div>
-            </div>
+            </section>
           </template>
-          <n-empty v-else description="当前频道暂无嵌入控件" />
+          <n-empty v-else description="当前频道还没有应用">
+            <template v-if="canAddApps" #extra>
+              <n-button size="small" type="primary" @click="addDialogVisible = true">添加应用</n-button>
+            </template>
+          </n-empty>
         </n-spin>
       </n-space>
 
-      <n-modal v-model:show="formModalVisible" preset="dialog" :title="editingForm ? '编辑控件' : '新增控件'" :positive-text="editingForm ? '保存' : '创建'" negative-text="取消" @positive-click="handleSubmit" @negative-click="handleCancel">
-        <n-form label-placement="left" label-width="72">
+      <n-modal v-model:show="formModalVisible" preset="dialog" :title="formModalTitle" :positive-text="editingForm ? '保存' : '创建'" negative-text="取消" @positive-click="handleSubmit" @negative-click="handleCancel">
+        <n-form label-placement="left" label-width="96">
           <n-form-item label="名称" required>
-            <n-input v-model:value="formModel.name" placeholder="示例：战斗地图" maxlength="64" />
+            <n-input v-model:value="formModel.name" placeholder="示例：战斗地图" :maxlength="editingApp ? 100 : 64" />
           </n-form-item>
-          <n-form-item label="URL">
-            <n-input v-model:value="formModel.url" placeholder="https://example.com" :disabled="!!editingForm?.templateRef" />
-          </n-form-item>
-          <n-form-item label="嵌入代码">
-            <n-space vertical size="small" style="width: 100%;">
-              <input
-                ref="htmlFileInput"
-                type="file"
-                accept=".html,.htm,text/html"
-                hidden
-                @change="handleHtmlUpload"
-              />
-              <n-button size="small" secondary :disabled="!!editingForm?.templateRef" @click="triggerHtmlUpload">上传HTML文件</n-button>
-              <n-input type="textarea" v-model:value="formModel.embedCode" placeholder="支持粘贴 HTML / iframe 代码（可含 script）" :rows="3" :disabled="!!editingForm?.templateRef" />
-            </n-space>
-          </n-form-item>
+          <template v-if="!editingApp">
+            <n-form-item label="URL">
+              <n-input v-model:value="formModel.url" placeholder="https://example.com" :disabled="!!editingForm?.templateRef" />
+            </n-form-item>
+            <n-form-item label="嵌入代码">
+              <n-space vertical size="small" style="width: 100%;">
+                <input
+                  ref="htmlFileInput"
+                  type="file"
+                  accept=".html,.htm,text/html"
+                  hidden
+                  @change="handleHtmlUpload"
+                />
+                <n-button size="small" secondary :disabled="!!editingForm?.templateRef" @click="triggerHtmlUpload">上传HTML文件</n-button>
+                <n-input type="textarea" v-model:value="formModel.embedCode" placeholder="支持粘贴 HTML / iframe 代码（可含 script）" :rows="3" :disabled="!!editingForm?.templateRef" />
+              </n-space>
+            </n-form-item>
+          </template>
           <n-form-item label="默认尺寸">
             <div class="iform-form__size">
               <n-input-number v-model:value="formModel.defaultWidth" :min="240" :max="1920" placeholder="宽" />
@@ -186,20 +212,25 @@
               <n-input-number v-model:value="formModel.defaultHeight" :min="160" :max="1200" placeholder="高" />
             </div>
           </n-form-item>
+          <n-form-item label="打开方式">
+            <n-switch v-model:value="formModel.defaultFloating">
+              <template #checked>浮窗</template>
+              <template #unchecked>面板</template>
+            </n-switch>
+          </n-form-item>
           <n-form-item label="默认状态">
             <n-switch v-model:value="formModel.defaultCollapsed">
               <template #checked>折叠</template>
               <template #unchecked>展开</template>
             </n-switch>
-            <n-switch v-model:value="formModel.defaultFloating">
-              <template #checked>弹出</template>
-              <template #unchecked>面板</template>
-            </n-switch>
+          </n-form-item>
+          <n-form-item label="浏览器弹出">
             <n-switch v-model:value="formModel.allowPopout">
-              <template #checked>允许弹出</template>
-              <template #unchecked>禁止弹出</template>
+              <template #checked>允许</template>
+              <template #unchecked>禁止</template>
             </n-switch>
           </n-form-item>
+          <template v-if="!editingApp">
           <n-form-item label="媒体优化">
             <n-switch v-model:value="formModel.mediaOptions.autoPlay">
               <template #checked>自动播放</template>
@@ -235,34 +266,22 @@
               </n-checkbox>
             </n-space>
           </n-form-item>
+          </template>
           <n-button v-if="editingForm?.templateRef" size="small" tertiary @click="resetTemplateOverrides">恢复模板默认</n-button>
         </n-form>
       </n-modal>
 
-      <n-modal v-model:show="templateModalVisible" preset="card" title="安装内置工具" style="width: min(620px, 92vw);">
-        <n-space vertical>
-          <n-input v-model:value="templateSearch" placeholder="搜索模板" clearable @keyup.enter="loadTemplateCatalog(1)" />
-          <n-spin :show="templateLoading">
-            <n-list bordered>
-              <n-list-item v-for="item in templateCatalog" :key="item.ref">
-                <n-thing :title="item.name" :description="item.description || ''">
-                  <template #header-extra><n-tag size="small" :type="item.origin === 'builtin' ? 'info' : 'success'">{{ item.origin === 'builtin' ? '内置' : '平台' }}</n-tag></template>
-                  <template #footer><n-button size="small" type="primary" :disabled="!item.installable" @click="installTemplate(item.ref)">安装</n-button></template>
-                </n-thing>
-              </n-list-item>
-            </n-list>
-            <n-pagination
-              v-if="templateTotal > templatePageSize"
-              v-model:page="templatePage"
-              :page-size="templatePageSize"
-              :item-count="templateTotal"
-              @update:page="loadTemplateCatalog"
-            />
-          </n-spin>
-        </n-space>
-      </n-modal>
+      <ChannelAppAddDialog
+        v-model:show="addDialogVisible"
+        :world-id="String(chat.currentWorldId || '')"
+        :channel-id="iform.visibleChannelId || ''"
+        :can-manage-channel="iform.canManage"
+        :can-manage-world="!!chat.currentWorldId && iform.canManageWorldShared"
+        @custom-widget="openFormModal()"
+        @import-json="openImport"
+      />
 
-      <n-modal v-model:show="migrationModalVisible" preset="dialog" title="迁移到其他频道" positive-text="执行" negative-text="取消" @positive-click="handleMigration" @negative-click="() => (migrationModalVisible = false)">
+      <n-modal v-model:show="migrationModalVisible" preset="dialog" title="迁移/复制网页控件" positive-text="执行" negative-text="取消" @positive-click="handleMigration" @negative-click="() => (migrationModalVisible = false)">
         <n-form label-placement="left" label-width="72">
           <n-form-item label="目标频道" required>
             <n-select v-model:value="migrationTargets" multiple filterable :options="channelOptions" placeholder="选择一个或多个频道" />
@@ -277,10 +296,11 @@
             <n-checkbox-group v-model:value="migrationFormIds">
               <n-space vertical>
                 <n-checkbox value="@all">全部</n-checkbox>
-                <n-checkbox v-for="form in forms" :key="form.id" :value="form.id">{{ form.name || form.id }}</n-checkbox>
+                <n-checkbox v-for="form in widgetForms" :key="form.id" :value="form.id">{{ form.name || form.id }}</n-checkbox>
               </n-space>
             </n-checkbox-group>
           </n-form-item>
+          <p class="iform-drawer__subtitle">应用不能复制或迁移，请在目标频道通过「添加应用」重新添加。</p>
         </n-form>
       </n-modal>
     </n-drawer-content>
@@ -288,13 +308,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import { useWindowSize } from '@vueuse/core';
 import { useIFormStore } from '@/stores/iform';
 import { useChatStore } from '@/stores/chat';
 import { useUtilsStore } from '@/stores/utils';
 import { useMessage, useDialog } from 'naive-ui';
-import { CopyOutline, OpenOutline, TrashOutline } from '@vicons/ionicons5';
+import { ChevronBackOutline, ChevronDownOutline, CodeSlashOutline, LinkOutline, OpenOutline } from '@vicons/ionicons5';
 import type { ChannelIForm } from '@/types/iform';
 import { copyTextWithFallback } from '@/utils/clipboard';
 import { generateIFormEmbedLink } from '@/utils/iformEmbedLink';
@@ -304,19 +324,139 @@ import {
   openInternalSurfaceLink,
   resolveInternalSurfaceLinkBase,
 } from '@/utils/internalSurfaceLink';
-import { api } from '@/stores/_config';
-import type { ChannelIFormTemplateCatalogItem } from '@/types/iform';
 import { readHtmlFile } from '@/utils/htmlFile';
+import ChannelAppAddDialog from '@/features/channel-app/ChannelAppAddDialog.vue';
+import ChannelAppUpdates from '@/features/channel-app/ChannelAppUpdates.vue';
+import { managedRemoteApps, releaseLabel } from '@/features/channel-app/appUpdates';
+import ChannelAppDeveloperGuide from '@/features/channel-app/ChannelAppDeveloperGuide.vue';
+import {
+  type WorldChannelApp,
+  channelAppApi,
+  channelAppErrorMessage,
+  channelAppInstanceReadiness,
+  channelAppReadinessMeta,
+  CHANNEL_APP_SCOPE_HINT,
+} from '@/features/channel-app/channelAppApi';
 
 const iform = useIFormStore();
 const chat = useChatStore();
 const utils = useUtilsStore();
 iform.bootstrap();
+const developing = ref(false);
+watch(() => [iform.drawerVisible, chat.currentWorldId, iform.visibleChannelId], () => {
+  developing.value = false;
+}, { flush: 'sync' });
 
 const message = useMessage();
 const dialog = useDialog();
 
 const forms = computed(() => [...iform.currentForms]);
+const updates = ref<InstanceType<typeof ChannelAppUpdates>>();
+const updatesVisible = ref(false);
+const remoteApps = ref<WorldChannelApp[]>([]);
+const updateById = computed(() => new Map(remoteApps.value.map(app => [app.id, app.update])));
+const retrying = ref('');
+const retryCheck = async (id: string) => {
+  const world = chat.currentWorldId;
+  if (!world || retrying.value) return;
+  retrying.value = id;
+  try {
+    const result = await channelAppApi.checkUpdates(world, { worldAppId: id });
+    if (world !== chat.currentWorldId || !iform.drawerVisible || !appIds.value.has(id)) return;
+    const info = result.items.find(item => item.id === id)?.update;
+    if (result.failed) message.warning(info?.lastError || '检查失败，请稍后重试');
+    else message.info(releaseLabel(info) || '当前已是最新版本');
+    reloadUpdates.value++;
+  } catch (error) {
+    if (world === chat.currentWorldId && iform.drawerVisible) message.error(channelAppErrorMessage(error, '检查更新失败'));
+  } finally {
+    retrying.value = '';
+  }
+};
+const appIds = computed(() => new Set(forms.value.flatMap(({ app }) =>
+  app && app.worldId === chat.currentWorldId ? [app.worldAppId] : [])));
+const reloadUpdates = ref(0);
+watch(() => [iform.drawerVisible, iform.canManageWorldShared, chat.currentWorldId, iform.visibleChannelId,
+  JSON.stringify([...appIds.value].sort()), reloadUpdates.value] as const, async ([visible, manage, worldId], _, onCleanup) => {
+  remoteApps.value = [];
+  if (!visible || !manage || !worldId || !appIds.value.size) return;
+  let stale = false;
+  onCleanup(() => { stale = true; });
+  const select = (apps: WorldChannelApp[]) => managedRemoteApps(apps).filter(app => appIds.value.has(app.id));
+  try {
+    const apps = await channelAppApi.list(worldId);
+    if (stale) return;
+    remoteApps.value = select(apps);
+    const checked = new Set<string>();
+    for (const app of remoteApps.value) {
+      if (stale) return;
+      if (!app.autoCheckDue || !app.manifestUrl || checked.has(app.manifestUrl)) continue;
+      checked.add(app.manifestUrl);
+      try {
+        const result = await channelAppApi.checkUpdates(worldId, { worldAppId: app.id });
+        if (!stale) remoteApps.value = select(result.items);
+      } catch {
+        // A failed check must not prevent checks of other sources.
+      }
+    }
+  } catch {
+    // Background checks must not block opening or using the drawer.
+  }
+}, { immediate: true });
+
+const refreshApps = async () => {
+  reloadUpdates.value++;
+  if (iform.currentChannelId) await iform.ensureForms(iform.currentChannelId, true);
+};
+const widgetForms = computed(() => forms.value.filter((form) => !form.app));
+const collapsedSections = reactive<Record<string, boolean>>({});
+
+// App instances and legacy widgets live side by side but follow different
+// rules, so the list is grouped by what each item is.
+const formSections = computed(() => [
+  { key: 'channel-apps', title: '本频道应用', collapsible: false, hint: CHANNEL_APP_SCOPE_HINT.channel, forms: forms.value.filter((form) => form.app?.scope === 'channel') },
+  { key: 'world-apps', title: '世界应用', collapsible: true, hint: '', forms: forms.value.filter((form) => form.app?.scope === 'world') },
+  { key: 'widgets', title: '网页控件', collapsible: true, hint: '', forms: widgetForms.value },
+].filter((section) => section.forms.length));
+
+const canAddApps = computed(() => iform.canManage || (!!chat.currentWorldId && iform.canManageWorldShared));
+const addDialogVisible = ref(false);
+
+const appStatus = (form: ChannelIForm) => {
+  if (!form.app) return { label: '', type: 'default' as const, hint: '' };
+  const readiness = channelAppInstanceReadiness(form.app);
+  const meta = channelAppReadinessMeta(readiness);
+  if (readiness === 'ready') return { label: '', type: meta.type, hint: '' };
+  if (readiness === 'pending') return { label: '已停用', type: meta.type, hint: '世界管理员已停用此应用，启用前无法打开。' };
+  return { label: meta.label, type: meta.type, hint: meta.hint };
+};
+
+const cardActions = (form: ChannelIForm) => {
+  const worldInstance = form.app?.scope === 'world';
+  return [
+    { key: 'edit', label: form.app ? '实例设置' : '编辑', icon: null, disabled: !canEditForm(form) },
+    { key: 'copy-link', label: '复制外部链接', icon: LinkOutline, disabled: false },
+    { key: 'popout', label: '在浏览器中弹出', icon: OpenOutline, disabled: form.allowPopout === false },
+    { key: 'copy-embed', label: '复制嵌入链接', text: '嵌入', icon: null, disabled: false },
+    {
+      key: 'delete',
+      label: worldInstance ? '移除（请在世界应用库操作）' : form.app ? '移除应用' : '删除控件',
+      text: form.app ? '移除' : '删除',
+      icon: null,
+      disabled: worldInstance || !iform.canManage || !canDeleteForm(form),
+    },
+  ];
+};
+
+const handleCardAction = (form: ChannelIForm, key: string) => {
+  switch (key) {
+    case 'edit': openFormModal(form); break;
+    case 'copy-link': void copyInternalLink(form); break;
+    case 'popout': popoutInternalLink(form); break;
+    case 'copy-embed': void copyEmbedLink(form); break;
+    case 'delete': confirmDelete(form); break;
+  }
+};
 
 const { width: viewportWidth } = useWindowSize();
 const drawerWidth = computed(() => {
@@ -334,7 +474,7 @@ const formModel = reactive({
   defaultWidth: 640,
   defaultHeight: 360,
   defaultCollapsed: false,
-  defaultFloating: false,
+  defaultFloating: true,
   allowPopout: true,
   mediaOptions: {
     autoPlay: false,
@@ -354,13 +494,6 @@ const migrationModalVisible = ref(false);
 const migrationTargets = ref<string[]>([]);
 const migrationMode = ref<'copy' | 'move'>('copy');
 const migrationFormIds = ref<string[]>([]);
-const templateModalVisible = ref(false);
-const templateLoading = ref(false);
-const templateSearch = ref('');
-const templateCatalog = ref<ChannelIFormTemplateCatalogItem[]>([]);
-const templatePage = ref(1);
-const templatePageSize = 30;
-const templateTotal = ref(0);
 const importInput = ref<HTMLInputElement | null>(null);
 const htmlFileInput = ref<HTMLInputElement | null>(null);
 
@@ -402,7 +535,7 @@ const resetFormModel = () => {
     defaultWidth: 640,
     defaultHeight: 360,
     defaultCollapsed: false,
-    defaultFloating: false,
+    defaultFloating: true,
     allowPopout: true,
     mediaOptions: {
       autoPlay: false,
@@ -420,10 +553,7 @@ const resetFormModel = () => {
 };
 
 const openFormModal = (form?: ChannelIForm) => {
-  if (!iform.canManage) {
-    return;
-  }
-  if (form && !canEditForm(form)) {
+  if (form ? !canEditForm(form) : !iform.canManage) {
     return;
   }
   if (form) {
@@ -435,7 +565,7 @@ const openFormModal = (form?: ChannelIForm) => {
       defaultWidth: form.defaultWidth || 640,
       defaultHeight: form.defaultHeight || 360,
       defaultCollapsed: !!form.defaultCollapsed,
-      defaultFloating: !!form.defaultFloating,
+      defaultFloating: form.defaultFloating ?? true,
       allowPopout: form.allowPopout !== false,
       mediaOptions: {
         autoPlay: !!form.mediaOptions?.autoPlay,
@@ -475,17 +605,40 @@ const handleHtmlUpload = async (event: Event) => {
   }
 };
 
+const editingApp = computed(() => editingForm.value?.app || null);
+const formModalTitle = computed(() => {
+  if (editingApp.value) return '应用实例设置';
+  return editingForm.value ? '编辑控件' : '新增网页控件';
+});
+
+// App instances only carry display fields; their code and permissions come
+// from the world app, so they never need a URL or HTML here.
+const appInstancePayload = (original: ChannelIForm) => {
+  const payload: Record<string, unknown> = {};
+  if (formModel.name.trim() !== (original.name || '')) payload.name = formModel.name.trim();
+  if (formModel.defaultWidth !== original.defaultWidth) payload.defaultWidth = formModel.defaultWidth;
+  if (formModel.defaultHeight !== original.defaultHeight) payload.defaultHeight = formModel.defaultHeight;
+  if (formModel.defaultCollapsed !== !!original.defaultCollapsed) payload.defaultCollapsed = formModel.defaultCollapsed;
+  if (formModel.defaultFloating !== (original.defaultFloating ?? true)) payload.defaultFloating = formModel.defaultFloating;
+  if (formModel.allowPopout !== (original.allowPopout !== false)) payload.allowPopout = formModel.allowPopout;
+  return payload;
+};
+
 const handleSubmit = async () => {
   if (!formModel.name.trim()) {
     message.warning('名称不能为空');
     return false;
   }
-  if (!editingForm.value?.templateRef && !formModel.url.trim() && !formModel.embedCode.trim()) {
+  if (!editingApp.value && !editingForm.value?.templateRef && !formModel.url.trim() && !formModel.embedCode.trim()) {
     message.warning('请至少填写 URL 或嵌入代码');
     return false;
   }
   try {
-    if (editingForm.value) {
+    if (editingForm.value && editingApp.value) {
+      const payload = appInstancePayload(editingForm.value);
+      if (Object.keys(payload).length) await iform.updateForm(editingForm.value.id, payload);
+      message.success('实例设置已保存');
+    } else if (editingForm.value) {
       const payload: Record<string, unknown> = {};
       if (editingForm.value.templateRef) {
         const original = editingForm.value;
@@ -507,7 +660,7 @@ const handleSubmit = async () => {
         if (formModel.defaultWidth !== original.defaultWidth) payload.defaultWidth = formModel.defaultWidth;
         if (formModel.defaultHeight !== original.defaultHeight) payload.defaultHeight = formModel.defaultHeight;
         if (formModel.defaultCollapsed !== !!original.defaultCollapsed) payload.defaultCollapsed = formModel.defaultCollapsed;
-        if (formModel.defaultFloating !== !!original.defaultFloating) payload.defaultFloating = formModel.defaultFloating;
+        if (formModel.defaultFloating !== (original.defaultFloating ?? true)) payload.defaultFloating = formModel.defaultFloating;
         if (formModel.allowPopout !== original.allowPopout) payload.allowPopout = formModel.allowPopout;
         if (JSON.stringify(mediaOptions) !== JSON.stringify(originalMediaOptions)) payload.mediaOptions = mediaOptions;
         if (JSON.stringify(bridgePolicy) !== JSON.stringify(originalBridgePolicy)) payload.bridgePolicy = bridgePolicy;
@@ -560,19 +713,29 @@ const handleCancel = () => {
   return true;
 };
 
-const updateForm = async (form: ChannelIForm, payload: Record<string, unknown>) => {
-  if (!canEditForm(form)) {
-    return;
-  }
-  try {
-    await iform.updateForm(form.id, payload);
-  } catch (error: any) {
-    message.error(error?.response?.data?.message || '更新失败');
-  }
-};
-
 const confirmDelete = (form: ChannelIForm) => {
   if (!iform.canManage || !canDeleteForm(form)) {
+    return;
+  }
+  const app = form.app;
+  if (app) {
+    // Goes through the app API so the running backend instance stops too.
+    dialog.warning({
+      title: '移除应用',
+      content: `将从本频道移除「${form.name || app.name || app.appId}」，并永久删除它在本频道保存的全部应用数据，无法恢复。世界应用本身与其他频道不受影响，之后可重新添加。`,
+      positiveText: '移除并删除数据',
+      negativeText: '取消',
+      async onPositiveClick() {
+        try {
+          await channelAppApi.deleteInstance(app.worldId, app.worldAppId, app.instanceId);
+          await iform.ensureForms(iform.visibleChannelId || '', true);
+          iform.closeInstancesByFormId(form.id, iform.visibleChannelId || '');
+          message.success('已移除');
+        } catch (error) {
+          message.error(channelAppErrorMessage(error, '移除失败'));
+        }
+      },
+    });
     return;
   }
   dialog.warning({
@@ -609,7 +772,7 @@ const copyEmbedLink = async (form: ChannelIForm) => {
   const link = generateIFormEmbedLink(
     {
       worldId,
-      channelId: form.sourceChannelId || form.channelId,
+      channelId: form.sourceChannelId || form.channelId || channelId,
       formId: form.id,
       width: form.defaultWidth,
       height: form.defaultHeight,
@@ -669,7 +832,7 @@ const pushSingle = async (form: ChannelIForm) => {
         width: form.defaultWidth,
         height: form.defaultHeight,
         collapsed: !!form.defaultCollapsed,
-        floating: !!form.defaultFloating,
+        floating: form.defaultFloating ?? true,
       },
     ], { force: true });
     message.success('已推送到频道');
@@ -689,7 +852,7 @@ const pushSelected = async () => {
       width: form.defaultWidth,
       height: form.defaultHeight,
       collapsed: !!form.defaultCollapsed,
-      floating: !!form.defaultFloating,
+      floating: form.defaultFloating ?? true,
     }));
   if (!states.length) {
     message.warning('未选择有效控件');
@@ -703,7 +866,9 @@ const pushSelected = async () => {
   }
 };
 
-const canEditForm = (form: ChannelIForm) => !iform.isReadonlyForm(form);
+const canEditForm = (form: ChannelIForm) => form.app?.scope === 'world'
+  ? iform.canManageWorldShared
+  : iform.canManage && !iform.isReadonlyForm(form);
 
 const canDeleteForm = (form: ChannelIForm) => !form.sharedRef && !iform.isReadonlyForm(form);
 
@@ -726,44 +891,12 @@ const toggleWorldShareSelected = async () => {
 };
 
 const refresh = async () => {
+  reloadUpdates.value++;
   if (!iform.currentChannelId) {
     return;
   }
   await iform.ensureForms(iform.currentChannelId, true);
   message.success('已刷新控件列表');
-};
-
-const loadTemplateCatalog = async (page = templatePage.value) => {
-  templatePage.value = page;
-  templateLoading.value = true;
-  try {
-    const { data } = await api.get<{ items: ChannelIFormTemplateCatalogItem[]; total?: number }>('api/v1/channel-embed-tools/catalog', {
-      params: { search: templateSearch.value.trim(), page: templatePage.value, pageSize: templatePageSize },
-    });
-    templateCatalog.value = data?.items || [];
-    templateTotal.value = data?.total || 0;
-  } catch (error: any) {
-    message.error(error?.response?.data?.message || '读取模板目录失败');
-  } finally {
-    templateLoading.value = false;
-  }
-};
-
-const openTemplateModal = async () => {
-  templateModalVisible.value = true;
-  templatePage.value = 1;
-  await loadTemplateCatalog(1);
-};
-
-const installTemplate = async (templateRef: string) => {
-  try {
-    await iform.createForm({ name: '', templateRef });
-    await iform.ensureForms(iform.visibleChannelId || '', true);
-    message.success('模板已安装');
-    templateModalVisible.value = false;
-  } catch (error: any) {
-    message.error(error?.response?.data?.message || error?.message || '安装失败');
-  }
 };
 
 const resetTemplateOverrides = async () => {
@@ -779,7 +912,9 @@ const resetTemplateOverrides = async () => {
 };
 
 const exportForms = () => {
-  const items = forms.value.map((form) => form.templateRef
+  // App instances are reinstalled from the world app, never exported as iForms.
+  const skippedApps = forms.value.length - widgetForms.value.length;
+  const items = widgetForms.value.map((form) => form.templateRef
     ? { mode: 'reference', templateRef: form.templateRef, overrides: form.templateOverrides || {}, local: { orderIndex: form.orderIndex } }
     : { mode: 'standalone', config: {
       name: form.name, url: form.url || '', embedCode: form.embedCode || '', defaultWidth: form.defaultWidth,
@@ -793,6 +928,9 @@ const exportForms = () => {
   anchor.download = 'sealchat-channel-iforms.json';
   anchor.click();
   URL.revokeObjectURL(url);
+  message.info(skippedApps
+    ? `已导出 ${items.length} 个网页控件；${skippedApps} 个应用未包含（应用需重新添加，数据不随 JSON 导出）`
+    : `已导出 ${items.length} 个网页控件`);
 };
 
 const openImport = () => importInput.value?.click();
@@ -833,7 +971,14 @@ const handleImportFile = async (event: Event) => {
 const handleMigration = async () => {
   try {
     const targets = migrationTargets.value.slice();
-    const selected = migrationFormIds.value.includes('@all') ? [] : migrationFormIds.value;
+    // "全部" must not reach app instances, which the backend refuses to copy.
+    const selected = migrationFormIds.value.includes('@all')
+      ? widgetForms.value.filter((form) => !form.sharedRef).map((form) => form.id)
+      : migrationFormIds.value;
+    if (!selected.length) {
+      message.warning('没有可迁移的网页控件');
+      return false;
+    }
     await iform.migrateForms(targets, selected, migrationMode.value);
     message.success('迁移任务已提交');
     migrationModalVisible.value = false;
@@ -885,30 +1030,36 @@ const handleMigration = async () => {
 }
 
 .iform-card {
-  border: 1px solid var(--iform-card-border, rgba(148, 163, 184, 0.25));
-  border-radius: 16px;
-  padding: 0.85rem 1rem;
-  background: var(--iform-card-bg, var(--sc-bg-elevated, #f8fafc));
-  box-shadow: 0 15px 35px rgba(15, 23, 42, 0.15);
-  margin-bottom: 0.75rem;
+  padding: 0.75rem 0;
   color: var(--iform-card-text, var(--sc-text-primary, #0f172a));
 }
 
 .iform-card strong {
   color: inherit;
+  overflow-wrap: anywhere;
 }
 
 .iform-card__header {
-  display: flex;
-  justify-content: space-between;
-  gap: 1rem;
-  align-items: center;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.75rem;
+  align-items: start;
 }
 
 .iform-card__title {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 0.75rem;
+  min-width: 0;
+}
+
+.iform-card__title > div {
+  min-width: 0;
+}
+
+.iform-card__title :deep(.n-checkbox) {
+  flex-shrink: 0;
+  margin-top: 0.15rem;
 }
 
 .iform-card__meta {
@@ -919,9 +1070,9 @@ const handleMigration = async () => {
 
 .iform-card__meta-row {
   display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
   margin-top: 0.15rem;
 }
 
@@ -934,7 +1085,17 @@ const handleMigration = async () => {
 .iform-card__actions {
   display: flex;
   gap: 0.35rem;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+.iform-card__actions--secondary {
+  justify-content: flex-end;
+  margin-top: 0.5rem;
+}
+
+.iform-card__action-trigger {
+  display: inline-flex;
 }
 
 .iform-card__body {
@@ -951,8 +1112,56 @@ const handleMigration = async () => {
 }
 
 .iform-form__size {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.35rem;
+  width: 100%;
+}
+
+.iform-form__size > .n-input-number {
+  min-width: 0;
+}
+
+.iform-section + .iform-section {
+  margin-top: 1rem;
+}
+
+.iform-section__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--sc-text-primary, #0f172a);
+}
+
+.iform-section__hint {
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--sc-text-secondary, rgba(100, 116, 139, 0.9));
+}
+
+.iform-section__toggle {
   display: flex;
   align-items: center;
   gap: 0.35rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.iform-section__toggle:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+
+.iform-section__chevron--collapsed {
+  transform: rotate(-90deg);
 }
 </style>

@@ -274,8 +274,7 @@ const publishTheaterContext = () => {
 };
 
 const handleTheaterChannelSwitch = () => {
-  disposeTheaterMessageEvents?.();
-  disposeTheaterMessageEvents = null;
+  // WS 重连也会重入原频道，不会重新握手。订阅随桥接释放，跨频道事件由上下文校验拦截。
   publishTheaterContext();
 };
 
@@ -765,6 +764,8 @@ const postState = (type: 'sealchat.embed.ready' | 'sealchat.embed.state') => {
     stickyNoteVisible: !!chatViewRef.value?.getStickyNoteVisible?.(),
     clueBoxVisible: !!chatViewRef.value?.getClueBoxVisible?.(),
     clueBoardEnabled: clueBoardEnabled.value,
+    presentationEnabled: !chat.observerMode && isOwnerOrAdmin.value && !!chat.curChannel?.id,
+    presentationOpen: !!chatViewRef.value?.presentationOpen,
     battleSummaryEnabled: battleSummaryEnabled.value,
     characterCardVisible: !!chatViewRef.value?.getCharacterCardVisible?.(),
     characterCardEnabled: !!channelId && chat.curChannel?.characterApiEnabled !== false,
@@ -782,9 +783,10 @@ const postStateThrottled = throttle((type: 'sealchat.embed.ready' | 'sealchat.em
 
 const syncAudioStudioContext = () => {
   if (!audioOwner.value && !embeddedToolbar.value) return;
-  const channelId = chat.curChannel?.id ? String(chat.curChannel.id) : '';
-  audioStudio.setCurrentWorld(chat.currentWorldId || null);
-  audioStudio.setActiveChannel(channelId || null);
+  const channel = chat.curChannel;
+  const worldId = chat.currentWorldId || null;
+  if (audioStudio.currentWorldId !== worldId) audioStudio.setCurrentWorld(worldId);
+  void audioStudio.setActiveChannel(channel?.worldId && channel.worldId !== chat.currentWorldId ? null : channel?.id || null);
 };
 
 const syncChannelSessionRestoreOverride = (filterState: FilterState | null | undefined) => {
@@ -899,6 +901,7 @@ const handleMessage = async (event: MessageEvent) => {
 
   if (data.type === 'sealchat.embed.openPanel') {
     const panel = typeof data.panel === 'string' ? data.panel : '';
+    if (panel === 'world-presentation' && (event.source !== window.parent || data.channelId !== chat.curChannel?.id || data.worldId !== chat.currentWorldId)) return;
     if (panel && chatViewRef.value?.openPanelForShell) {
       chatViewRef.value.openPanelForShell(panel);
     }
@@ -1052,6 +1055,8 @@ const initialize = async () => {
     await chat.ensureWorldReady();
     if (initialWorldId.value) {
       chat.setCurrentWorld(initialWorldId.value);
+    } else if (!chat.currentWorldId && chat.joinedWorldIds.length) {
+      chat.setCurrentWorld(chat.joinedWorldIds[0]);
     }
     // 小剧场以 query 中的 worldId + channelId 为初始频道的权威来源：
     // 让初始化期间（含 WS 连接就绪时）的默认频道自动回退优先解析到该频道，避免先进入大厅/上次频道再跳转。
@@ -1109,7 +1114,7 @@ watch(
 );
 
 watch(
-  [clueBoardEnabled, battleSummaryEnabled],
+  [clueBoardEnabled, battleSummaryEnabled, isOwnerOrAdmin, () => chatViewRef.value?.presentationOpen],
   () => {
     if (restoringSession.value) return;
     postStateThrottled('sealchat.embed.state');
@@ -1242,20 +1247,8 @@ watch(
 );
 
 watch(
-  () => chat.curChannel?.id,
-  (channelId) => {
-    if (!audioOwner.value && !embeddedToolbar.value) return;
-    audioStudio.setActiveChannel(channelId ? String(channelId) : null);
-  },
-  { immediate: true },
-);
-
-watch(
-  () => chat.currentWorldId,
-  (worldId) => {
-    if (!audioOwner.value && !embeddedToolbar.value) return;
-    audioStudio.setCurrentWorld(worldId || null);
-  },
+  [() => chat.currentWorldId, () => chat.curChannel?.id, () => chat.curChannel?.worldId],
+  syncAudioStudioContext,
   { immediate: true },
 );
 

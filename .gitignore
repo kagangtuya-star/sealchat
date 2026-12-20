@@ -7,6 +7,7 @@
 
 # Test binary, built with `go test -c`
 *.test
+.sealchat-dev/
 
 # Output of the go coverage tool, specifically when used with LiteIDE
 *.out
@@ -14,6 +15,7 @@
 # Dependency directories (remove the comment below to include it)
 # vendor/
 *_test.go
+!api/http_qos_link_test.go
 *.test.ts
 *.test.tsx
 *.test.js
@@ -21,7 +23,10 @@
 *.test.mjs
 *.test.cjs
 *.test.cts
+!service/channel_attachment_test.go
+!api/channel_attachment_test.go
 ui/scripts/*.cjs
+!ui/scripts/theater-presentation-loop-regression.cjs
 info.db
 record.log
 go.sum
@@ -96,3 +101,8 @@ api/channel_extension_test.go
 /doc/ui-customization-package/theme demo
 /.playwright-cli
 /doc/examples
+/tools/tegaki-board
+/tools/channel-app-battle
+/tools/sealchat-cli/
+/tools/situation-clock
+/.tmp-npm-cache

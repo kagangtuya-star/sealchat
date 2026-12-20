@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"sealchat/model"
+	"sealchat/pkg/channelapp"
 	"sealchat/protocol"
 	"sealchat/service"
 	"sealchat/utils"
@@ -42,7 +43,13 @@ func embedPublicError(err error) error {
 		"ORIGIN_DENIED", "HANDSHAKE_FAILED", "SESSION_EXPIRED", "CONTEXT_CHANGED",
 		"CAPABILITY_DENIED", "PERMISSION_DENIED", "INVALID_PARAMS", "NOT_FOUND",
 		"REVISION_CONFLICT", "QUOTA_EXCEEDED", "PAYLOAD_TOO_LARGE", "RATE_LIMITED",
-		"WS_OFFLINE", "TIMEOUT", "INTERNAL_ERROR",
+		"WS_OFFLINE", "TIMEOUT", "INTERNAL_ERROR", "NOT_SUPPORTED",
+		"USER_CONTEXT_REQUIRED", "CHANNEL_CONTEXT_REQUIRED", "RUNTIME_BUSY", "CONFIG_REQUIRED", "APP_ERROR",
+		// App Interop
+		"READ_ONLY", "CALL_DEPTH_EXCEEDED", "CALL_CYCLE_DETECTED", "APP_NOT_FOUND", "APP_AMBIGUOUS", "APP_DISABLED",
+		"APP_NOT_READY", "INSTANCE_NOT_FOUND", "INSTANCE_MISMATCH", "APP_BINDING_STALE", "APP_DEPENDENCY_MISSING",
+		"APP_VERSION_INCOMPATIBLE", "APP_METHOD_NOT_FOUND", "APP_METHOD_NOT_EXPORTED", "APP_STORAGE_DENIED", "APP_EVENT_DENIED",
+		"IDEMPOTENCY_CONFLICT", "RESULT_UNKNOWN",
 	} {
 		if strings.HasPrefix(message, code) {
 			return err
@@ -147,16 +154,27 @@ func apiChannelExtensionStorageGet(ctx *ChatContext, data *embedStorageGetReques
 	if data == nil {
 		return nil, errors.New("INVALID_PARAMS")
 	}
-	_, channelID, err := resolveChannelExtensionScope(ctx, data.embedScopeRequest, embedStorageCapabilityRead)
+	resolved, _, err := resolveChannelExtensionScope(ctx, data.embedScopeRequest, embedStorageCapabilityRead)
 	if err != nil {
 		return nil, err
 	}
-	item, err := model.ChannelExtensionStorageGet(channelID, data.Scope.StorageNamespaceKey(), data.Key)
+	item, err := model.ChannelExtensionStorageGetForOwner(resolved.StorageOwner, data.Key)
 	if err != nil {
 		return nil, embedPublicError(err)
 	}
 	if item == nil {
 		return nil, nil
+	}
+	if resolved.IsPortraitBinding(item.Key) && service.HasChannelExtensionCapability(resolved.Capabilities, "theater.character.read") &&
+		service.CanViewTheater(ctx.User.ID, resolved.WorldID, "") {
+		view, err := service.ResolveTheaterPortrait(resolved.ChannelID, item.UpdatedBy, item.Value, false)
+		if err != nil {
+			return nil, embedPublicError(err)
+		}
+		return struct {
+			*model.ChannelIFormStorageItem
+			SharedPortrait *service.TheaterPortraitView `json:"sharedPortrait"`
+		}{item, view}, nil
 	}
 	return item, nil
 }
@@ -165,11 +183,11 @@ func apiChannelExtensionStorageSnapshot(ctx *ChatContext, data *embedScopeReques
 	if data == nil {
 		return nil, errors.New("INVALID_PARAMS")
 	}
-	_, channelID, err := resolveChannelExtensionScope(ctx, *data, embedStorageCapabilityRead)
+	resolved, _, err := resolveChannelExtensionScope(ctx, *data, embedStorageCapabilityRead)
 	if err != nil {
 		return nil, err
 	}
-	ns, items, err := model.ChannelExtensionStorageSnapshot(channelID, data.Scope.StorageNamespaceKey())
+	ns, items, err := model.ChannelExtensionStorageSnapshotForOwner(resolved.StorageOwner)
 	if err != nil {
 		return nil, embedPublicError(err)
 	}
@@ -180,7 +198,7 @@ func apiChannelExtensionStorageList(ctx *ChatContext, data *embedStorageListRequ
 	if data == nil {
 		return nil, errors.New("INVALID_PARAMS")
 	}
-	_, channelID, err := resolveChannelExtensionScope(ctx, data.embedScopeRequest, embedStorageCapabilityRead)
+	resolved, _, err := resolveChannelExtensionScope(ctx, data.embedScopeRequest, embedStorageCapabilityRead)
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +207,7 @@ func apiChannelExtensionStorageList(ctx *ChatContext, data *embedStorageListRequ
 	if len(prefix) > model.EmbedStorageKeyMax || len(cursor) > model.EmbedStorageKeyMax {
 		return nil, errors.New("INVALID_PARAMS: prefix or cursor too long")
 	}
-	ns, items, err := model.ChannelExtensionStorageList(channelID, data.Scope.StorageNamespaceKey(), prefix, cursor, data.Limit)
+	ns, items, err := model.ChannelExtensionStorageListForOwner(resolved.StorageOwner, prefix, cursor, data.Limit)
 	if err != nil {
 		return nil, embedPublicError(err)
 	}
@@ -211,7 +229,7 @@ func apiChannelExtensionStorageSet(ctx *ChatContext, data *embedStorageSetReques
 	if ctx == nil || ctx.User == nil || !allowEmbedRate(ctx.User.ID, "storage.write", 30) {
 		return nil, errors.New("RATE_LIMITED")
 	}
-	_, channelID, err := resolveChannelExtensionScope(ctx, data.embedScopeRequest, embedStorageCapabilityWrite)
+	resolved, channelID, err := resolveChannelExtensionScope(ctx, data.embedScopeRequest, embedStorageCapabilityWrite)
 	if err != nil {
 		return nil, err
 	}
@@ -219,14 +237,19 @@ func apiChannelExtensionStorageSet(ctx *ChatContext, data *embedStorageSetReques
 	if err != nil {
 		return nil, err
 	}
-	mutation, err := model.ChannelExtensionStorageSetWithExpiry(channelID, data.Scope.StorageNamespaceKey(), data.Key, data.Value, data.IfRevision, ctx.User.ID, expiresAt)
+	if resolved.IsPortraitBinding(data.Key) {
+		if _, err := service.ResolveTheaterPortrait(channelID, ctx.User.ID, data.Value, true); err != nil {
+			return nil, embedPublicError(err)
+		}
+	}
+	mutation, err := model.ChannelExtensionStorageSetForOwner(resolved.StorageOwner, data.Key, data.Value, data.IfRevision, ctx.User.ID, expiresAt)
 	if err != nil {
 		return nil, embedPublicError(err)
 	}
 	if mutation == nil || mutation.Item == nil || mutation.Namespace == nil {
 		return nil, errors.New("INTERNAL_ERROR")
 	}
-	broadcastEmbedStorageEvent(ctx, channelID, data.Scope, mutation.Namespace.Seq, mutation.Item, "set", mutation.Item.Value)
+	broadcastEmbedStorageEvent(ctx, channelID, resolved, mutation.Namespace.Seq, mutation.Item, "set", mutation.Item.Value)
 	return mutation.Item, nil
 }
 
@@ -237,11 +260,11 @@ func apiChannelExtensionStorageDelete(ctx *ChatContext, data *embedStorageDelete
 	if ctx == nil || ctx.User == nil || !allowEmbedRate(ctx.User.ID, "storage.write", 30) {
 		return nil, errors.New("RATE_LIMITED")
 	}
-	_, channelID, err := resolveChannelExtensionScope(ctx, data.embedScopeRequest, embedStorageCapabilityWrite)
+	resolved, channelID, err := resolveChannelExtensionScope(ctx, data.embedScopeRequest, embedStorageCapabilityWrite)
 	if err != nil {
 		return nil, err
 	}
-	mutation, err := model.ChannelExtensionStorageDelete(channelID, data.Scope.StorageNamespaceKey(), data.Key, data.IfRevision, ctx.User.ID)
+	mutation, err := model.ChannelExtensionStorageDeleteForOwner(resolved.StorageOwner, data.Key, data.IfRevision, ctx.User.ID)
 	if err != nil {
 		return nil, embedPublicError(err)
 	}
@@ -249,7 +272,7 @@ func apiChannelExtensionStorageDelete(ctx *ChatContext, data *embedStorageDelete
 		return nil, errors.New("INTERNAL_ERROR")
 	}
 	if mutation.Deleted && mutation.Item != nil {
-		broadcastEmbedStorageEvent(ctx, channelID, data.Scope, mutation.Namespace.Seq, mutation.Item, "delete", nil)
+		broadcastEmbedStorageEvent(ctx, channelID, resolved, mutation.Namespace.Seq, mutation.Item, "delete", nil)
 	}
 	result := map[string]any{"key": strings.TrimSpace(data.Key), "seq": mutation.Namespace.Seq, "deleted": mutation.Deleted}
 	if mutation.Item != nil {
@@ -301,8 +324,14 @@ func apiChannelExtensionEventPublish(ctx *ChatContext, data *embedEventPublishRe
 	if service.HasChannelExtensionCapability(resolved.Capabilities, "events.subscribe") {
 		markExtensionSubscription(ctx, channelID, data.Scope, topic)
 	}
-	if !dispatchEmbedEvent(channelID, embedEvent, true) {
+	if data.Scope.Type == model.ChannelExtensionScopeApp && (service.ChannelAppReservedTopic(topic) || service.ChannelAppStreamCapability(topic) != "") {
+		return nil, errors.New("INVALID_PARAMS: reserved topic")
+	}
+	if !dispatchEmbedOwnerEvent(resolved.StorageOwner, channelID, embedEvent, true) {
 		return nil, errors.New("INTERNAL_ERROR")
+	}
+	if data.Scope.Type == model.ChannelExtensionScopeApp {
+		go service.DispatchChannelAppFrontendEvent(data.Scope.ID, channelID, topic, data.Payload)
 	}
 	if recordReceipt != nil {
 		recordReceipt()
@@ -331,14 +360,43 @@ func apiChannelExtensionEventSubscribe(ctx *ChatContext, data *embedEventSubscri
 	return map[string]any{"subscribed": true}, nil
 }
 
-func broadcastEmbedStorageEvent(ctx *ChatContext, channelID string, scope service.ChannelExtensionScope, seq uint64, item *model.ChannelIFormStorageItem, op string, value json.RawMessage) {
-	if ctx == nil || item == nil {
+func broadcastEmbedStorageEvent(ctx *ChatContext, channelID string, resolved *service.ResolvedChannelExtensionScope, seq uint64, item *model.ChannelIFormStorageItem, op string, value json.RawMessage) {
+	if ctx == nil || item == nil || resolved == nil {
 		return
 	}
 	// Storage changes stay metadata-only on gateway; authorized Embed Host fetches
 	// value through storage.get, preventing value disclosure to unrelated clients.
 	_ = value
-	dispatchEmbedEvent(channelID, &protocol.ChannelIFormEmbedEventPayload{EventID: utils.NewID(), ChannelID: channelID, FormID: extensionFormID(scope), ScopeType: scope.Type, ScopeID: scope.ID, Seq: seq, Key: item.Key, Op: op, Revision: item.Revision, At: time.Now().UnixMilli()}, false)
+	scope := resolved.Scope
+	dispatchEmbedOwnerEvent(resolved.StorageOwner, channelID, &protocol.ChannelIFormEmbedEventPayload{EventID: utils.NewID(), ChannelID: channelID, FormID: extensionFormID(scope), ScopeType: scope.Type, ScopeID: scope.ID, Seq: seq, Key: item.Key, Op: op, Revision: item.Revision, At: time.Now().UnixMilli()}, false)
+}
+
+// dispatchEmbedOwnerEvent sends channel-owned events to one channel. A
+// world-owned app namespace fans out to every active world channel with the
+// same event id and seq; each copy names its receiving channel.
+func dispatchEmbedOwnerEvent(owner model.ChannelExtensionStorageOwner, channelID string, payload *protocol.ChannelIFormEmbedEventPayload, embedOnly bool) bool {
+	if owner.Kind != model.StorageOwnerAppWorld {
+		if owner.Kind == model.StorageOwnerAppChannel {
+			payload.WorldID = owner.WorldID
+			payload.OwnerScope = model.ChannelAppScopeChannel
+		}
+		return dispatchEmbedEvent(channelID, payload, embedOnly)
+	}
+	channelIDs, err := service.ChannelAppWorldChannelIDs(owner.WorldID)
+	if err != nil {
+		return false
+	}
+	dispatched := true
+	for _, target := range channelIDs {
+		copy := *payload
+		copy.ChannelID = target
+		copy.WorldID = owner.WorldID
+		copy.OwnerScope = model.ChannelAppScopeWorld
+		if !dispatchEmbedEvent(target, &copy, embedOnly) {
+			dispatched = false
+		}
+	}
+	return dispatched
 }
 
 func broadcastEmbedStorageGCEvent(channelID, formID string, mutation model.ChannelIFormStorageExpiredMutation) {
@@ -347,7 +405,13 @@ func broadcastEmbedStorageGCEvent(channelID, formID string, mutation model.Chann
 	if !ok {
 		return
 	}
-	dispatchEmbedEvent(channelID, &protocol.ChannelIFormEmbedEventPayload{
+	owner := model.LegacyChannelStorageOwner(channelID, formID)
+	if channelID == "" && mutation.WorldID != "" {
+		owner = model.ChannelExtensionStorageOwner{Kind: model.StorageOwnerAppWorld, WorldID: mutation.WorldID, NamespaceKey: formID}
+	} else if scope.Type == model.ChannelExtensionScopeApp {
+		owner.Kind, owner.WorldID = model.StorageOwnerAppChannel, mutation.WorldID
+	}
+	dispatchEmbedOwnerEvent(owner, channelID, &protocol.ChannelIFormEmbedEventPayload{
 		EventID: utils.NewID(), ChannelID: channelID, FormID: extensionFormID(scope), ScopeType: scope.Type, ScopeID: scope.ID,
 		Seq: item.Seq, Key: item.Key, Op: "delete", Revision: item.Revision,
 		At: time.Now().UnixMilli(),
@@ -386,31 +450,64 @@ func hasExtensionSubscription(info *ConnInfo, channelID string, scope service.Ch
 }
 
 func dispatchEmbedEvent(channelID string, payload *protocol.ChannelIFormEmbedEventPayload, embedOnly bool) bool {
+	return dispatchEmbedEventTo(channelID, payload, embedOnly, "", "")
+}
+
+func dispatchEmbedEventTo(channelID string, payload *protocol.ChannelIFormEmbedEventPayload, embedOnly bool, recipient, sender string) bool {
 	if payload == nil || channelUsersMapGlobal == nil || userId2ConnInfoGlobal == nil {
 		return false
 	}
 	event := &protocol.Event{Type: protocol.EventChannelIFormEmbed, Channel: &protocol.Channel{ID: channelID}, ChannelIFormEmbed: payload}
 	ctx := &ChatContext{ChannelUsersMap: channelUsersMapGlobal, UserId2ConnInfo: userId2ConnInfoGlobal}
-	if !embedOnly {
+	if recipient == "" && !embedOnly && payload.ScopeType != model.ChannelExtensionScopeApp {
 		ctx.BroadcastEventInChannel(channelID, event)
 		return true
 	}
 	dispatched := true
+	scope := extensionEventScope(payload)
+	stream := embedOnly && scope.Type == model.ChannelExtensionScopeApp && service.ChannelAppStreamCapability(payload.Topic) != ""
+	// Only reuse the app resolution within this fan-out. Membership and manager
+	// privileges are per recipient and may change between consecutive frames.
+	var resolved *service.ResolvedChannelExtensionScope
+	packet := struct {
+		protocol.Event
+		Op protocol.Opcode `json:"op"`
+	}{Event: *event, Op: protocol.OpEvent}
+	frameKey := ""
+	if stream && service.ChannelAppStreamCapability(payload.Topic) == channelapp.TargetRealtime {
+		frameKey = strings.Join([]string{"app", channelID, scope.ID, sender, payload.Topic}, "\x00")
+	}
 	ctx.rangeChannelConnMaps(channelID, func(_ string, connMap *utils.SyncMap[*WsSyncConn, *ConnInfo], indexed bool) bool {
 		connMap.Range(func(conn *WsSyncConn, info *ConnInfo) bool {
-			if info == nil || !((indexed && info.ChannelId == "") || info.ChannelId == channelID) || !hasExtensionSubscription(info, channelID, extensionEventScope(payload), payload.Topic) {
+			if info == nil || !((indexed && info.ChannelId == "") || info.ChannelId == channelID) {
 				return true
 			}
-			if info.User == nil {
+			if info.User == nil || (recipient != "" && info.User.ID != recipient) {
 				return true
 			}
-			if _, err := service.ResolveChannelExtensionScope(info.User.ID, channelID, extensionEventScope(payload), "events.subscribe", info.IsGuest || info.IsObserver, uiCustomizationPolicy()); err != nil {
+			capability := embedStorageCapabilityRead
+			if embedOnly {
+				capability = "events.subscribe"
+				if !hasExtensionSubscription(info, channelID, scope, payload.Topic) {
+					return true
+				}
+			}
+			if !stream || resolved == nil {
+				var err error
+				resolved, err = service.ResolveChannelExtensionScope(info.User.ID, channelID, scope, capability, info.IsGuest || info.IsObserver, uiCustomizationPolicy())
+				if err != nil {
+					return true
+				}
+			} else if info.User.ID == "" || !service.CanReadChannelByUserId(info.User.ID, channelID) {
 				return true
 			}
-			if !writeConnJSONAndPrune(connMap, conn, struct {
-				protocol.Event
-				Op protocol.Opcode `json:"op"`
-			}{Event: *event, Op: protocol.OpEvent}) {
+			if stream && (((info.IsGuest || info.IsObserver) && strings.HasPrefix(payload.Topic, "sc.gm.")) ||
+				!service.CanReceiveChannelAppStream(resolved.App, payload.Topic, info.User.ID, channelID)) {
+				return true
+			}
+			if frameKey != "" {
+				_ = conn.EnqueueCoalescedJSON(frameKey, packet)
+			} else if !writeConnJSONAndPrune(connMap, conn, packet) {
 				dispatched = false
 			}
 			return true
@@ -439,6 +536,9 @@ func legacyIFormScope(request embedScopeRequest) embedScopeRequest {
 
 func authorizeChannelExtensionMessage(ctx *ChatContext, channelID, clientID string) error {
 	var scope service.ChannelExtensionScope
+	if strings.HasPrefix(clientID, "channel_app:") {
+		return authorizeChannelAppMessage(ctx, channelID, clientID)
+	}
 	if strings.HasPrefix(clientID, "iform_embed:") {
 		parts := strings.SplitN(strings.TrimPrefix(clientID, "iform_embed:"), ":", 2)
 		if len(parts) != 2 {

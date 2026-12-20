@@ -20,8 +20,10 @@ const (
 
 type ChannelIFormStorageNamespaceModel struct {
 	StringPKBaseModel
-	ChannelID    string `json:"channelId" gorm:"size:100;not null;uniqueIndex:idx_channel_iform_storage_namespace,priority:1"`
-	FormID       string `json:"formId" gorm:"size:100;not null;uniqueIndex:idx_channel_iform_storage_namespace,priority:2"`
+	ChannelID string `json:"channelId" gorm:"size:100;not null;uniqueIndex:idx_channel_iform_storage_namespace,priority:1"`
+	FormID    string `json:"formId" gorm:"size:100;not null;uniqueIndex:idx_channel_iform_storage_namespace,priority:2"`
+	// WorldID is set only for world-owned app namespaces (ChannelID is then empty).
+	WorldID      string `json:"worldId,omitempty" gorm:"size:100;not null;default:''"`
 	Seq          uint64 `json:"seq" gorm:"not null;default:0"`
 	CurrentBytes int64  `json:"currentBytes" gorm:"not null;default:0"`
 }
@@ -43,6 +45,7 @@ type ChannelIFormStorageDocumentModel struct {
 func (*ChannelIFormStorageDocumentModel) TableName() string { return "channel_iform_storage_documents" }
 
 type ChannelIFormStorageItem struct {
+	UpdatedBy string          `json:"-"`
 	Key       string          `json:"key"`
 	Value     json.RawMessage `json:"value"`
 	Revision  uint64          `json:"revision"`
@@ -74,20 +77,48 @@ func normalizeEmbedStorageValue(value json.RawMessage) (string, error) {
 }
 
 func ChannelExtensionStorageNamespaceGetOrCreate(tx *gorm.DB, channelID, formID string) (*ChannelIFormStorageNamespaceModel, error) {
-	channelID = strings.TrimSpace(channelID)
-	formID = strings.TrimSpace(formID)
-	if channelID == "" || formID == "" {
-		return nil, errors.New("INVALID_PARAMS: missing storage scope")
+	return ChannelExtensionStorageNamespaceGetOrCreateForOwner(tx, LegacyChannelStorageOwner(channelID, formID))
+}
+
+func verifyAppStorageInstance(tx *gorm.DB, owner ChannelExtensionStorageOwner) error {
+	if owner.Kind == StorageOwnerLegacyChannel {
+		return nil
+	}
+	scope := ChannelAppScopeChannel
+	if owner.Kind == StorageOwnerAppWorld {
+		scope = ChannelAppScopeWorld
+	}
+	var instance ChannelIFormModel
+	err := tx.Select("id").Clauses(clause.Locking{Strength: "SHARE"}).
+		Where("id = ? AND world_app_id <> '' AND world_id = ? AND channel_id = ? AND app_scope = ?",
+			strings.TrimPrefix(owner.NamespaceKey, ChannelAppNamespacePrefix), owner.WorldID, owner.ChannelID, scope).
+		Take(&instance).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return errors.New("NOT_FOUND: app storage owner")
+	}
+	return err
+}
+
+func ChannelExtensionStorageNamespaceGetOrCreateForOwner(tx *gorm.DB, owner ChannelExtensionStorageOwner) (*ChannelIFormStorageNamespaceModel, error) {
+	if err := owner.validate(); err != nil {
+		return nil, err
+	}
+	channelID, formID := owner.ChannelID, owner.NamespaceKey
+	if err := verifyAppStorageInstance(tx, owner); err != nil {
+		return nil, err
 	}
 	var namespace ChannelIFormStorageNamespaceModel
 	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("channel_id = ? AND form_id = ?", channelID, formID).First(&namespace).Error
 	if err == nil {
+		if owner.Kind != StorageOwnerLegacyChannel && namespace.WorldID != owner.WorldID {
+			return nil, errors.New("NOT_FOUND: app storage owner")
+		}
 		return &namespace, nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
-	namespace = ChannelIFormStorageNamespaceModel{ChannelID: channelID, FormID: formID}
+	namespace = ChannelIFormStorageNamespaceModel{ChannelID: channelID, FormID: formID, WorldID: owner.WorldID}
 	if err := namespace.BeforeCreate(tx); err != nil {
 		return nil, err
 	}
@@ -97,17 +128,28 @@ func ChannelExtensionStorageNamespaceGetOrCreate(tx *gorm.DB, channelID, formID 
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("channel_id = ? AND form_id = ?", channelID, formID).First(&namespace).Error; err != nil {
 		return nil, err
 	}
+	if owner.Kind != StorageOwnerLegacyChannel && namespace.WorldID != owner.WorldID {
+		return nil, errors.New("NOT_FOUND: app storage owner")
+	}
 	return &namespace, nil
 }
 
 func ChannelExtensionStorageSnapshot(channelID, formID string) (*ChannelIFormStorageNamespaceModel, []ChannelIFormStorageItem, error) {
+	return ChannelExtensionStorageSnapshotForOwner(LegacyChannelStorageOwner(channelID, formID))
+}
+
+func ChannelExtensionStorageSnapshotForOwner(owner ChannelExtensionStorageOwner) (*ChannelIFormStorageNamespaceModel, []ChannelIFormStorageItem, error) {
+	if err := owner.validate(); err != nil {
+		return nil, nil, err
+	}
+	channelID, formID := owner.ChannelID, owner.NamespaceKey
 	db := GetDB()
 	var namespace ChannelIFormStorageNamespaceModel
 	var items []ChannelIFormStorageItem
 	err := db.Transaction(func(tx *gorm.DB) error {
 		err := tx.Where("channel_id = ? AND form_id = ?", channelID, formID).First(&namespace).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			namespace = ChannelIFormStorageNamespaceModel{ChannelID: channelID, FormID: formID}
+			namespace = ChannelIFormStorageNamespaceModel{ChannelID: channelID, FormID: formID, WorldID: owner.WorldID}
 			items = []ChannelIFormStorageItem{}
 			return nil
 		}
@@ -115,12 +157,18 @@ func ChannelExtensionStorageSnapshot(channelID, formID string) (*ChannelIFormSto
 			return err
 		}
 		var docs []ChannelIFormStorageDocumentModel
+		if owner.Kind != StorageOwnerLegacyChannel && namespace.WorldID != owner.WorldID {
+			return errors.New("NOT_FOUND: app storage owner")
+		}
+		if err := verifyAppStorageInstance(tx, owner); err != nil {
+			return err
+		}
 		if err := tx.Where("namespace_id = ? AND (expires_at IS NULL OR expires_at > ?)", namespace.ID, time.Now()).Order("key ASC").Find(&docs).Error; err != nil {
 			return err
 		}
 		items = make([]ChannelIFormStorageItem, 0, len(docs))
 		for _, doc := range docs {
-			items = append(items, ChannelIFormStorageItem{Key: doc.Key, Value: json.RawMessage(doc.JSONValue), Revision: doc.Revision, Seq: namespace.Seq, ExpiresAt: doc.ExpiresAt})
+			items = append(items, ChannelIFormStorageItem{Key: doc.Key, Value: json.RawMessage(doc.JSONValue), Revision: doc.Revision, Seq: namespace.Seq, ExpiresAt: doc.ExpiresAt, UpdatedBy: doc.UpdatedBy})
 		}
 		return nil
 	})
@@ -131,11 +179,15 @@ func ChannelExtensionStorageSnapshot(channelID, formID string) (*ChannelIFormSto
 }
 
 func ChannelExtensionStorageGet(channelID, formID, key string) (*ChannelIFormStorageItem, error) {
+	return ChannelExtensionStorageGetForOwner(LegacyChannelStorageOwner(channelID, formID), key)
+}
+
+func ChannelExtensionStorageGetForOwner(owner ChannelExtensionStorageOwner, key string) (*ChannelIFormStorageItem, error) {
 	key, err := normalizeEmbedStorageKey(key)
 	if err != nil {
 		return nil, err
 	}
-	ns, items, err := ChannelExtensionStorageSnapshot(channelID, formID)
+	ns, items, err := ChannelExtensionStorageSnapshotForOwner(owner)
 	if err != nil {
 		return nil, err
 	}
@@ -159,6 +211,12 @@ func ChannelExtensionStorageSet(channelID, formID, key string, value json.RawMes
 }
 
 func ChannelExtensionStorageSetWithExpiry(channelID, formID, key string, value json.RawMessage, ifRevision *uint64, updatedBy string, expiresAt *time.Time) (*ChannelIFormStorageMutation, error) {
+	return ChannelExtensionStorageSetForOwner(LegacyChannelStorageOwner(channelID, formID), key, value, ifRevision, updatedBy, expiresAt)
+}
+
+// ChannelExtensionStorageSetForOwner keeps the single revision/seq/quota/TTL
+// algorithm for every owner kind.
+func ChannelExtensionStorageSetForOwner(owner ChannelExtensionStorageOwner, key string, value json.RawMessage, ifRevision *uint64, updatedBy string, expiresAt *time.Time) (*ChannelIFormStorageMutation, error) {
 	key, err := normalizeEmbedStorageKey(key)
 	if err != nil {
 		return nil, err
@@ -170,7 +228,7 @@ func ChannelExtensionStorageSetWithExpiry(channelID, formID, key string, value j
 	db := GetDB()
 	var mutation ChannelIFormStorageMutation
 	err = db.Transaction(func(tx *gorm.DB) error {
-		ns, err := ChannelExtensionStorageNamespaceGetOrCreate(tx, channelID, formID)
+		ns, err := ChannelExtensionStorageNamespaceGetOrCreateForOwner(tx, owner)
 		if err != nil {
 			return err
 		}
@@ -227,13 +285,17 @@ func ChannelExtensionStorageSetWithExpiry(channelID, formID, key string, value j
 			return err
 		}
 		mutation.Namespace = ns
-		mutation.Item = &ChannelIFormStorageItem{Key: key, Value: json.RawMessage(jsonValue), Revision: doc.Revision, Seq: ns.Seq, ExpiresAt: doc.ExpiresAt}
+		mutation.Item = &ChannelIFormStorageItem{Key: key, Value: json.RawMessage(jsonValue), Revision: doc.Revision, Seq: ns.Seq, ExpiresAt: doc.ExpiresAt, UpdatedBy: doc.UpdatedBy}
 		return nil
 	})
 	return &mutation, err
 }
 
 func ChannelExtensionStorageDelete(channelID, formID, key string, ifRevision *uint64, updatedBy string) (*ChannelIFormStorageMutation, error) {
+	return ChannelExtensionStorageDeleteForOwner(LegacyChannelStorageOwner(channelID, formID), key, ifRevision, updatedBy)
+}
+
+func ChannelExtensionStorageDeleteForOwner(owner ChannelExtensionStorageOwner, key string, ifRevision *uint64, updatedBy string) (*ChannelIFormStorageMutation, error) {
 	key, err := normalizeEmbedStorageKey(key)
 	if err != nil {
 		return nil, err
@@ -241,7 +303,7 @@ func ChannelExtensionStorageDelete(channelID, formID, key string, ifRevision *ui
 	db := GetDB()
 	var mutation ChannelIFormStorageMutation
 	err = db.Transaction(func(tx *gorm.DB) error {
-		ns, err := ChannelExtensionStorageNamespaceGetOrCreate(tx, channelID, formID)
+		ns, err := ChannelExtensionStorageNamespaceGetOrCreateForOwner(tx, owner)
 		if err != nil {
 			return err
 		}
@@ -279,6 +341,14 @@ func ChannelExtensionStorageDelete(channelID, formID, key string, ifRevision *ui
 }
 
 func ChannelExtensionStorageList(channelID, formID, prefix, cursor string, limit int) (*ChannelIFormStorageNamespaceModel, []ChannelIFormStorageItem, error) {
+	return ChannelExtensionStorageListForOwner(LegacyChannelStorageOwner(channelID, formID), prefix, cursor, limit)
+}
+
+func ChannelExtensionStorageListForOwner(owner ChannelExtensionStorageOwner, prefix, cursor string, limit int) (*ChannelIFormStorageNamespaceModel, []ChannelIFormStorageItem, error) {
+	if err := owner.validate(); err != nil {
+		return nil, nil, err
+	}
+	channelID, formID := owner.ChannelID, owner.NamespaceKey
 	if limit <= 0 || limit > 256 {
 		limit = 256
 	}
@@ -288,11 +358,17 @@ func ChannelExtensionStorageList(channelID, formID, prefix, cursor string, limit
 	err := db.Transaction(func(tx *gorm.DB) error {
 		err := tx.Where("channel_id = ? AND form_id = ?", channelID, formID).First(&ns).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			ns = ChannelIFormStorageNamespaceModel{ChannelID: channelID, FormID: formID}
+			ns = ChannelIFormStorageNamespaceModel{ChannelID: channelID, FormID: formID, WorldID: owner.WorldID}
 			items = []ChannelIFormStorageItem{}
 			return nil
 		}
 		if err != nil {
+			return err
+		}
+		if owner.Kind != StorageOwnerLegacyChannel && ns.WorldID != owner.WorldID {
+			return errors.New("NOT_FOUND: app storage owner")
+		}
+		if err := verifyAppStorageInstance(tx, owner); err != nil {
 			return err
 		}
 		q := tx.Where("namespace_id = ? AND (expires_at IS NULL OR expires_at > ?)", ns.ID, time.Now()).Order("key ASC").Limit(limit)
@@ -308,7 +384,7 @@ func ChannelExtensionStorageList(channelID, formID, prefix, cursor string, limit
 		}
 		items = make([]ChannelIFormStorageItem, 0, len(docs))
 		for _, doc := range docs {
-			items = append(items, ChannelIFormStorageItem{Key: doc.Key, Value: json.RawMessage(doc.JSONValue), Revision: doc.Revision, Seq: ns.Seq, ExpiresAt: doc.ExpiresAt})
+			items = append(items, ChannelIFormStorageItem{Key: doc.Key, Value: json.RawMessage(doc.JSONValue), Revision: doc.Revision, Seq: ns.Seq, ExpiresAt: doc.ExpiresAt, UpdatedBy: doc.UpdatedBy})
 		}
 		return nil
 	})
@@ -409,6 +485,8 @@ func ChannelExtensionStorageDeleteByChannelIDsTx(tx *gorm.DB, channelIDs []strin
 
 type ChannelIFormStorageExpiredMutation struct {
 	ChannelID string
+	// WorldID identifies a world-owned app namespace, whose ChannelID is empty.
+	WorldID   string
 	FormID    string
 	Namespace *ChannelIFormStorageNamespaceModel
 	Item      ChannelIFormStorageItem
@@ -460,7 +538,7 @@ func ChannelExtensionStorageDeleteExpired(now time.Time, batchSize int) ([]Chann
 			if err := tx.Save(&namespace).Error; err != nil {
 				return err
 			}
-			mutations = append(mutations, ChannelIFormStorageExpiredMutation{ChannelID: namespace.ChannelID, FormID: namespace.FormID, Namespace: &namespace, Item: ChannelIFormStorageItem{Key: doc.Key, Revision: doc.Revision, Seq: namespace.Seq, ExpiresAt: doc.ExpiresAt}})
+			mutations = append(mutations, ChannelIFormStorageExpiredMutation{ChannelID: namespace.ChannelID, WorldID: namespace.WorldID, FormID: namespace.FormID, Namespace: &namespace, Item: ChannelIFormStorageItem{Key: doc.Key, Revision: doc.Revision, Seq: namespace.Seq, ExpiresAt: doc.ExpiresAt}})
 		}
 		return nil
 	})

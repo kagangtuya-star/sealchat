@@ -9,12 +9,14 @@ interface RuntimeInstance {
   rendererType: string
   descriptorSignature: string
   handle: SceneOverlayRendererHandle
+  budget?: SceneOverlayBuildContext['canvasBudget']
 }
 
 interface SceneOverlayRuntimeOptions {
   belowCharactersHost: HTMLElement
   aboveCharactersHost: HTMLElement
-  buildContext: () => SceneOverlayBuildContext
+  buildContext: (binding: StageSceneOverlayBinding) => SceneOverlayBuildContext
+  stableOrder?: boolean
 }
 
 export class SceneOverlayRuntime {
@@ -62,6 +64,7 @@ export class SceneOverlayRuntime {
     }
 
     const seen = new Set<string>()
+    let previous: HTMLElement | undefined
     for (const binding of bindings) {
       if (!binding.enabled || seen.has(binding.id)) continue
       seen.add(binding.id)
@@ -74,7 +77,7 @@ export class SceneOverlayRuntime {
         }
         continue
       }
-      const context = this.options.buildContext()
+      const context = this.options.buildContext(binding)
       const descriptor = definition.buildRenderDescriptor(binding.params, context, binding)
       const renderer = getSceneOverlayRenderer(descriptor.renderer)
       if (!renderer) {
@@ -91,6 +94,7 @@ export class SceneOverlayRuntime {
         config: descriptor.config,
         media: binding.media,
         reducedMotion: context.reducedMotion,
+        budget: context.canvasBudget,
       })
       let instance = this.instances.get(binding.id)
       if (instance && (instance.binding.effectId !== binding.effectId || instance.rendererType !== descriptor.renderer)) {
@@ -104,6 +108,7 @@ export class SceneOverlayRuntime {
         this.instances.set(binding.id, instance)
       } else if (instance.descriptorSignature !== signature) {
         if (instance.handle.update) {
+          if (instance.budget && context.canvasBudget) Object.assign(instance.budget, context.canvasBudget)
           await instance.handle.update(descriptor.config)
           instance.descriptorSignature = signature
         } else {
@@ -116,7 +121,13 @@ export class SceneOverlayRuntime {
       }
       instance.binding = cloneStageData(binding)
       this.applyWrapperStyle(instance.wrapper, binding)
-      this.hostFor(binding.layer).append(instance.wrapper)
+      const host = this.hostFor(binding.layer)
+      if (this.options.stableOrder) {
+        // Moving an already ordered video element can interrupt playback.
+        const next = previous ? previous.nextElementSibling : host.firstElementChild
+        if (next !== instance.wrapper) host.insertBefore(instance.wrapper, next)
+        previous = instance.wrapper
+      } else host.append(instance.wrapper)
     }
   }
 
@@ -145,6 +156,7 @@ export class SceneOverlayRuntime {
         rendererType,
         descriptorSignature: signature,
         handle,
+        budget: context.canvasBudget,
       }
     } catch (error) {
       wrapper.remove()

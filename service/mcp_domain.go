@@ -170,6 +170,18 @@ func ConsumeMCPTextUpload(ctx context.Context, actorID, uploadID string, maxByte
 	})
 }
 
+// ConsumeMCPChannelAppPackageUpload hands a staged profile=channel_app ZIP to
+// the native package import. The ZIP is fully validated by the callee; on a
+// callback error the claim is released so the caller may retry or discard it.
+func ConsumeMCPChannelAppPackageUpload(ctx context.Context, actorID, uploadID string, consume func(zipPath string) error) error {
+	return consumeMCPUpload(ctx, actorID, uploadID, EmbedPackageZipMaxBytes, func(att *model.AttachmentModel, path string) error {
+		if att.Note != "mcp-profile:channel_app" || att.MimeType != "application/zip" {
+			return &ChannelAppInvalidError{Message: "packageUploadId 必须是 profile=channel_app 上传的 ZIP"}
+		}
+		return consume(path)
+	})
+}
+
 func DiscardMCPUpload(actorID, uploadID string) error {
 	id := strings.TrimSpace(uploadID)
 	if id == "" || len(id) > 100 {

@@ -201,6 +201,7 @@ interface TheaterMediaRef {
   width: number
   height: number
   durationMs?: number
+  loopCount?: number // 动图总播放次数：0 为无限，省略时兼容原有无限播放
 }
 
 interface TheaterVisualLayer {
@@ -359,6 +360,8 @@ DELETE /api/v1/channels/:channelId/theater-appearance-assets/:assetId
 ```
 
 ready 响应包含最终 `TheaterMediaRef`。DELETE 只允许未被角色、差分或消息引用的 asset；被引用时返回 `409 ASSET_IN_USE`。
+
+动图的 `loopCount` 保留源 APNG/GIF/WebP 的播放次数，透明 WebM 播放时按该值计数；普通视频维持原有循环行为。离屏暂停恢复不重置次数，有限播放完成后保留末帧。旧外观在读取时按 asset 补齐元数据，原始附件不可用时保留旧行为，不改写历史消息。
 
 ### 7.3 媒体处理
 

@@ -27,6 +27,7 @@ const props = defineProps<{
   persistentObjects: Record<string, StageObject>
   activeSceneId: string
   worldEffects?: StageObject[]
+  saveDisabled?: boolean
   clickTargetOptions: Array<{ label: string, value: string }>
 }>()
 
@@ -109,7 +110,7 @@ const save = () => {
 
 <template>
   <n-modal :show="show" :mask-closable="false" :auto-focus="false" :trap-focus="false" @update:show="emit('update:show', $event)">
-    <section class="theater-sequencer-editor" role="dialog" aria-modal="true" aria-label="序列编辑器">
+    <section class="theater-sequencer-editor" :class="{ 'is-world': !!$slots.steps }" role="dialog" aria-modal="true" aria-label="序列编辑器">
       <header class="theater-sequencer-editor__header">
         <div>
           <strong>{{ draft?.name || '序列' }} · 序列</strong>
@@ -194,7 +195,8 @@ const save = () => {
           </div>
         </section>
 
-        <section class="theater-sequencer-editor__section theater-sequencer-editor__section--steps">
+        <slot v-if="$slots.steps" name="steps" :sequence="draft" />
+        <section v-else class="theater-sequencer-editor__section theater-sequencer-editor__section--steps">
           <div class="theater-sequencer-editor__section-heading">
             <strong>执行步骤 <small>每轮按顺序执行，整体重复 {{ draft.loopCount || 1 }} 轮</small></strong>
             <n-dropdown :options="addStepOptions" trigger="click" :menu-props="sequenceDropdownMenuProps" @select="handleAddStepSelect">
@@ -217,7 +219,7 @@ const save = () => {
 
       <footer class="theater-sequencer-editor__footer">
         <n-button size="small" @click="close">取消</n-button>
-        <n-button size="small" type="primary" :disabled="!draft" @click="save">保存</n-button>
+        <n-button size="small" type="primary" :disabled="!draft || saveDisabled" @click="save">{{ $slots.steps ? '完成编辑' : '保存' }}</n-button>
       </footer>
     </section>
   </n-modal>
@@ -247,6 +249,9 @@ const save = () => {
 .theater-sequencer-trigger__field span { display: none; color: var(--sc-text-secondary, #a1a1aa); font-size: 10px; }
 .theater-sequencer-editor__empty { min-height: 64px; display: grid; place-items: center; color: var(--sc-text-secondary, #a1a1aa); font-size: 12px; }
 .theater-sequencer-editor__footer { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px; border-top: 1px solid rgba(148, 163, 184, .18); }
+.theater-sequencer-editor.is-world { background:var(--sc-bg-elevated); color:inherit; --sc-text-primary:inherit; --sc-text-secondary:inherit; border-radius:8px; backdrop-filter:none; }
+.is-world .theater-sequencer-trigger { background:var(--sc-bg-page); }
+.is-world .theater-sequencer-editor__section { flex-shrink:0; }
 @media (max-width: 820px) {
   .theater-sequencer-editor__basic { grid-template-columns: 1fr; align-items: stretch; }
   .theater-sequencer-trigger-grid--heading { display: none; }

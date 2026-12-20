@@ -6,6 +6,11 @@ import { normalizeAvatarTextStyle } from '@/utils/channelIdentityAvatar'
 
 export type ChannelSearchMatchMode = 'fuzzy' | 'exact'
 
+export interface ChannelSearchTarget {
+  id: string
+  name: string
+}
+
 export interface ChannelSearchFilters {
   speakerIds: string[]
   archived: 'all' | 'only' | 'exclude'
@@ -56,6 +61,7 @@ interface ChannelSearchBaseSnapshot {
 }
 
 interface ChannelSearchState {
+  contextChannels: ChannelSearchTarget[] | null
   panelVisible: boolean
   keyword: string
   lastKeyword: string
@@ -133,6 +139,7 @@ const renameRefineBaseParams = (params: Record<string, any>) => {
 
 export const useChannelSearchStore = defineStore('channelSearch', {
   state: (): ChannelSearchState => ({
+    contextChannels: null,
     panelVisible: false,
     keyword: '',
     lastKeyword: '',
@@ -206,18 +213,36 @@ export const useChannelSearchStore = defineStore('channelSearch', {
       this.matchMode = mode
     },
     updateFilters(payload: Partial<ChannelSearchFilters>) {
+      if (payload.worldScope !== undefined && payload.worldScope !== this.filters.worldScope) {
+        // 搜索范围变化后不能继续沿用旧范围的结果快照，也不能接收其在途响应。
+        this.invalidateSearchResults()
+      }
       this.filters = {
         ...this.filters,
         ...payload,
       }
     },
     resetFilters() {
-      this.filters = defaultFilters()
+      this.updateFilters(defaultFilters())
     },
     clearBaseSnapshot() {
       this.lastBaseSnapshot = null
       this.lastKeyword = ''
       this.withinResultsEnabled = false
+    },
+    invalidateSearchResults() {
+      this.requestSeq++
+      this.loading = false
+      this.page = 1
+      this.results = []
+      this.total = 0
+      this.error = ''
+      this.clearBaseSnapshot()
+    },
+    setContextChannels(channels: ChannelSearchTarget[] | null) {
+      if (JSON.stringify(channels) === JSON.stringify(this.contextChannels)) return
+      this.contextChannels = channels
+      this.invalidateSearchResults()
     },
     setPage(page: number) {
       this.page = Math.max(1, page)
@@ -231,18 +256,12 @@ export const useChannelSearchStore = defineStore('channelSearch', {
     bindChannel(channelId: string | null | undefined) {
       if (!channelId) {
         this.currentChannelId = null
-        this.results = []
-        this.total = 0
-        this.clearBaseSnapshot()
+        this.invalidateSearchResults()
         return
       }
       if (this.currentChannelId !== channelId) {
         this.currentChannelId = channelId
-        this.results = []
-        this.total = 0
-        this.page = 1
-        this.clearBaseSnapshot()
-        this.error = ''
+        this.invalidateSearchResults()
       }
     },
     buildSearchParams(keyword: string, filters: ChannelSearchFilters, matchMode: ChannelSearchMatchMode, page?: number) {
@@ -282,8 +301,14 @@ export const useChannelSearchStore = defineStore('channelSearch', {
     },
     async searchPrimary(channelId?: string) {
       const useWorldScope = this.filters.worldScope === true
-      const activeChannel = useWorldScope ? null : channelId ?? this.currentChannelId
-      if (!useWorldScope && !activeChannel) {
+      const contextChannels = useWorldScope ? null : this.contextChannels
+      if (contextChannels?.length === 0) {
+        this.error = '当前布局没有可搜索的聊天频道'
+        return
+      }
+      const multipleChannels = !!contextChannels && contextChannels.length > 1
+      const activeChannel = useWorldScope || multipleChannels ? null : contextChannels?.[0]?.id ?? channelId ?? this.currentChannelId
+      if (!useWorldScope && !multipleChannels && !activeChannel) {
         this.error = '请选择频道后再搜索'
         return
       }
@@ -303,8 +328,8 @@ export const useChannelSearchStore = defineStore('channelSearch', {
       const baseParams = this.buildSearchParams(keyword, this.filters, this.matchMode)
 
       try {
-        if (useWorldScope) {
-          const worldResult = await this.searchWorldChannels(baseParams, seq)
+        if (useWorldScope || multipleChannels) {
+          const worldResult = await this.searchChannels(baseParams, seq, false, contextChannels || undefined)
           if (!worldResult || seq !== this.requestSeq) {
             return
           }
@@ -360,8 +385,10 @@ export const useChannelSearchStore = defineStore('channelSearch', {
       }
 
       const useWorldScope = snapshot.worldScope === true
-      const activeChannel = useWorldScope ? null : (snapshot.channelId || channelId || this.currentChannelId)
-      if (!useWorldScope && !activeChannel) {
+      const contextChannels = useWorldScope ? null : this.contextChannels
+      const multipleChannels = !!contextChannels && contextChannels.length > 1
+      const activeChannel = useWorldScope || multipleChannels ? null : (snapshot.channelId || contextChannels?.[0]?.id || channelId || this.currentChannelId)
+      if (!useWorldScope && !multipleChannels && !activeChannel) {
         this.error = '请选择频道后再搜索'
         return
       }
@@ -388,8 +415,8 @@ export const useChannelSearchStore = defineStore('channelSearch', {
       renameRefineBaseParams(refineParams)
 
       try {
-        if (useWorldScope) {
-          const worldResult = await this.searchWorldChannels(refineParams, seq, true)
+        if (useWorldScope || multipleChannels) {
+          const worldResult = await this.searchChannels(refineParams, seq, true, contextChannels || undefined)
           if (!worldResult || seq !== this.requestSeq) {
             return
           }
@@ -420,15 +447,16 @@ export const useChannelSearchStore = defineStore('channelSearch', {
         }
       }
     },
-    async fetchChannelSearch(channelId: string, params: Record<string, any>, channelNameHint?: string) {
+    async fetchChannelSearch(channelId: string, params: Record<string, any>, channelNameHint?: string, refine = false) {
       const chatStore = useChatStore()
       const requestParams: Record<string, any> = { ...params }
-      let endpoint = `api/v1/channels/${channelId}/messages/search`
+      const suffix = refine ? '/refine' : ''
+      let endpoint = `api/v1/channels/${channelId}/messages/search${suffix}`
       if (chatStore.observerMode) {
         const observerSlug = (chatStore.observerSlug || '').trim()
         if (observerSlug) {
           requestParams.ob_slug = observerSlug
-          endpoint = `api/v1/public/ob/channels/${channelId}/messages/search`
+          endpoint = `api/v1/public/ob/channels/${channelId}/messages/search${suffix}`
         }
       }
       const resp = await api.get(endpoint, {
@@ -438,10 +466,11 @@ export const useChannelSearchStore = defineStore('channelSearch', {
       const resolvedChannelName =
         channelNameHint ||
         chatStore.findChannelById(channelId)?.name ||
-        chatStore.curChannel?.name ||
         '未知频道'
       const items: ChannelSearchResult[] = Array.isArray(payload.items)
-        ? payload.items.map((item: any) => ({
+        ? payload.items.map((item: any) => {
+          const sourceChannelId = String(item.channel_id || item.channelId || channelId)
+          return {
             id: String(item.id || item.message_id || item.messageId || item._id || ''),
             content: item.content || item.content_raw || '',
             contentSnippet: item.snippet || item.content_snippet || item.content || '',
@@ -455,10 +484,13 @@ export const useChannelSearchStore = defineStore('channelSearch', {
             createdAt: Number(item.created_at ?? item.createdAt ?? Date.now()),
             displayOrder: item.display_order ?? item.displayOrder,
             highlightRanges: item.highlight_ranges ?? item.highlightRanges,
-            channelId,
-            channelName: resolvedChannelName,
+            channelId: sourceChannelId,
+            channelName: sourceChannelId === channelId
+              ? resolvedChannelName
+              : chatStore.findChannelById(sourceChannelId)?.name || '未知频道',
             identity: normalizeSearchIdentity(item.identity),
-          }))
+          }
+        })
         : []
       return {
         items,
@@ -466,56 +498,14 @@ export const useChannelSearchStore = defineStore('channelSearch', {
       }
     },
     async fetchChannelSearchRefine(channelId: string, params: Record<string, any>, channelNameHint?: string) {
-      const chatStore = useChatStore()
-      const requestParams: Record<string, any> = { ...params }
-      let endpoint = `api/v1/channels/${channelId}/messages/search/refine`
-      if (chatStore.observerMode) {
-        const observerSlug = (chatStore.observerSlug || '').trim()
-        if (observerSlug) {
-          requestParams.ob_slug = observerSlug
-          endpoint = `api/v1/public/ob/channels/${channelId}/messages/search/refine`
-        }
-      }
-      const resp = await api.get(endpoint, {
-        params: requestParams,
-      })
-      const payload = resp?.data ?? {}
-      const resolvedChannelName =
-        channelNameHint ||
-        chatStore.findChannelById(channelId)?.name ||
-        chatStore.curChannel?.name ||
-        '未知频道'
-      const items: ChannelSearchResult[] = Array.isArray(payload.items)
-        ? payload.items.map((item: any) => ({
-            id: String(item.id || item.message_id || item.messageId || item._id || ''),
-            content: item.content || item.content_raw || '',
-            contentSnippet: item.snippet || item.content_snippet || item.content || '',
-            senderName: item.sender_name || item.user?.nick || item.user?.name || '未知成员',
-            senderAvatar: item.user?.avatar,
-            senderId: item.user_id || item.sender_id || item.user?.id,
-            icMode: item.ic_mode || item.icMode || 'ic',
-            isArchived: !!(item.is_archived ?? item.archived),
-            archivedAt: item.archived_at ?? item.archivedAt,
-            archivedBy: item.archived_by ?? item.archivedBy,
-            createdAt: Number(item.created_at ?? item.createdAt ?? Date.now()),
-            displayOrder: item.display_order ?? item.displayOrder,
-            highlightRanges: item.highlight_ranges ?? item.highlightRanges,
-            channelId,
-            channelName: resolvedChannelName,
-            identity: normalizeSearchIdentity(item.identity),
-          }))
-        : []
-      return {
-        items,
-        total: Number(payload.total ?? items.length),
-      }
+      return this.fetchChannelSearch(channelId, params, channelNameHint, true)
     },
-    async searchWorldChannels(baseParams: Record<string, any>, seq: number, refine = false) {
+    async searchChannels(baseParams: Record<string, any>, seq: number, refine = false, contextChannels?: ChannelSearchTarget[]) {
       const chatStore = useChatStore()
       const worldId = chatStore.currentWorldId
       const tree =
         (worldId && chatStore.channelTreeByWorld?.[worldId]) || chatStore.channelTree || []
-      const targets = flattenChannels(tree)
+      const targets = contextChannels || flattenChannels(tree)
         .filter((channel) => channel?.id)
         .map((channel) => ({
           id: channel.id,
@@ -534,6 +524,7 @@ export const useChannelSearchStore = defineStore('channelSearch', {
       const aggregated: ChannelSearchResult[] = []
       let aggregatedTotal = 0
       let consumed = 0
+      let failedChannels = 0
 
       for (const target of targets) {
         if (seq !== this.requestSeq) {
@@ -587,10 +578,21 @@ export const useChannelSearchStore = defineStore('channelSearch', {
             }
           }
         } catch (error) {
+          failedChannels++
           console.warn('世界搜索子频道失败', target.id, error)
         }
       }
 
+      if (seq !== this.requestSeq) return null
+      if (failedChannels === targets.length) {
+        this.results = []
+        this.total = 0
+        this.clearBaseSnapshot()
+        throw new Error('所有频道搜索失败，请稍后重试')
+      }
+      if (failedChannels) {
+        this.error = `${failedChannels} 个频道搜索失败，当前结果及总数可能不完整，请重试`
+      }
       return { items: aggregated, total: aggregatedTotal }
     },
   },

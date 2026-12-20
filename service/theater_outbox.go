@@ -48,6 +48,19 @@ func EnqueueTheaterMutation(mutationID string) {
 	case theaterOutboxState.queue <- mutationID:
 	default:
 	}
+	NotifyTheaterReplayMutation(mutationID)
+}
+
+func EnqueueTheaterMutationForRoom(worldID, channelID, mutationID string) {
+	mutationID = strings.TrimSpace(mutationID)
+	if mutationID == "" {
+		return
+	}
+	select {
+	case theaterOutboxState.queue <- mutationID:
+	default:
+	}
+	NotifyTheaterReplayWorldStage(worldID, channelID)
 }
 
 func PublishTheaterMutationNow(ctx context.Context, roomID, mutationID string) error {

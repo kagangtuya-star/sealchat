@@ -69,10 +69,16 @@ export const mediaSceneOverlayRenderer: SceneOverlayRenderer = {
       const warnLoadFailure = () => {
         if (warned || destroyed) return
         warned = true
+        if (context.onMediaError) {
+          context.onMediaError(sourceKey.split('\n')[0])
+          return
+        }
         console.warn(`Scene overlay media failed to load: ${sourceKey}`)
       }
       const handleMetadata = () => {
-        if (element instanceof HTMLVideoElement) void element.play().catch(() => undefined)
+        if (element instanceof HTMLVideoElement) void element.play().catch(() => {
+          if (mounted?.element === element && element.paused) context.onMediaError?.(sourceKey.split('\n')[0])
+        })
       }
       element.addEventListener('error', warnLoadFailure)
       if (element instanceof HTMLVideoElement) {

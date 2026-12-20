@@ -35,7 +35,11 @@ const defaultParser = (): HtmlDocumentParser | null => (
 // Parsing (which never runs scripts) and re-serializing guarantees the policy meta is
 // the first element of the real <head>, regardless of comments or markup tricks in the
 // author's source. Without a DOM parser nothing is returned, so nothing runs unguarded.
-export const buildTheaterEffectWebSrcdoc = (html: string, parser: HtmlDocumentParser | null = defaultParser()) => {
+export const buildTheaterEffectWebSrcdoc = (
+  html: string,
+  parser: HtmlDocumentParser | null = defaultParser(),
+  seed?: number,
+) => {
   if (!parser || !html.trim()) return ''
   const document = parser.parseFromString(html, 'text/html')
   const csp = document.createElement('meta')
@@ -46,6 +50,13 @@ export const buildTheaterEffectWebSrcdoc = (html: string, parser: HtmlDocumentPa
   referrer.setAttribute('content', 'no-referrer')
   const style = document.createElement('style')
   style.textContent = BASE_STYLE
-  document.head.prepend(csp, referrer, style)
+  const headNodes: Node[] = [csp, referrer, style]
+  if (typeof seed === 'number' && Number.isFinite(seed)) {
+    const uintSeed = seed >>> 0
+    const prng = document.createElement('script')
+    prng.textContent = `(()=>{let s=${uintSeed};window.__THEATER_EFFECT_SEED__=s;Math.random=()=>{s=(s+0x6d2b79f5)|0;let t=Math.imul(s^(s>>>15),1|s);t=(t+Math.imul(t^(t>>>7),61|t))^t;return((t^(t>>>14))>>>0)/4294967296;};})();`
+    headNodes.push(prng)
+  }
+  document.head.prepend(...headNodes)
   return `<!doctype html>${document.documentElement.outerHTML}`
 }

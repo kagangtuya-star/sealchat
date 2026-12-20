@@ -14,7 +14,8 @@ import (
 
 type ChannelExtensionScope = model.ChannelExtensionScope
 
-var ChannelExtensionCapabilities = []string{"context.read", "user.read", "members.read", "world.admins.read", "characters.read", "characterCard.read", "characterCard.write", "permissions.read", "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send", "attachments.upload", "theater.dialogue.subscribe", "theater.character.read"}
+var ChannelExtensionCapabilities = []string{"context.read", "user.read", "members.read", "world.admins.read", "characters.read", "characterCard.read", "characterCard.write", "permissions.read", "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send", "attachments.upload", "attachments.read", "attachments.replace", "attachments.delete", "attachments.manage", "theater.dialogue.subscribe", "theater.character.read",
+	"notes.read", "notes.write", "notes.push", "clues.read", "clues.write", "clues.publish", "notifications.read", "notifications.show", "notifications.push"}
 
 func HasChannelExtensionCapability(capabilities []string, expected string) bool {
 	for _, capability := range capabilities {
@@ -26,13 +27,17 @@ func HasChannelExtensionCapability(capabilities []string, expected string) bool 
 }
 
 func ChannelExtensionWriteCapability(capability string) bool {
-	return capability == "storage.write" || capability == "events.publish" || capability == "messages.send" || capability == "characterCard.write" || capability == "attachments.upload"
+	switch capability {
+	case "notes.write", "notes.push", "clues.write", "clues.publish", "notifications.show", "notifications.push":
+		return true
+	}
+	return capability == "storage.write" || capability == "events.publish" || capability == "messages.send" || capability == "characterCard.write" || capability == "attachments.upload" || capability == "attachments.replace" || capability == "attachments.delete" || capability == "attachments.manage"
 }
 
 func ChannelExtensionRequiresTextSendPermission(capability, scopeType string) bool {
 	// UI script storage is independent of posting messages; iForms retain their
 	// existing text-send requirement. Observer/read-only checks apply separately.
-	return (capability == "storage.write" && scopeType != "ui-customization") || capability == "events.publish" || capability == "messages.send"
+	return (capability == "storage.write" && scopeType != "ui-customization") || capability == "events.publish" || capability == "messages.send" || capability == "notifications.push"
 }
 
 func uiCustomizationChannelCapabilities(m *model.UICustomizationPackageModel) []string {
@@ -52,11 +57,17 @@ type ResolvedChannelExtensionScope struct {
 	WorldID      string
 	Capabilities []string
 	Form         *model.ChannelIFormModel
+	// App is set for "app" scopes; StorageOwner is always derived server-side.
+	App          *ResolvedChannelApp
+	StorageOwner model.ChannelExtensionStorageOwner
 }
 
 // GC notifications start with a physical key; only package IDs with a matching
 // hash may recover a customization scope. The key itself is never a public ID.
 func ChannelExtensionScopeForNamespace(key string) (ChannelExtensionScope, bool) {
+	if strings.HasPrefix(key, model.ChannelAppNamespacePrefix) {
+		return ChannelExtensionScope{Type: model.ChannelExtensionScopeApp, ID: strings.TrimPrefix(key, model.ChannelAppNamespacePrefix)}, true
+	}
 	if !strings.HasPrefix(key, "uic_") {
 		return ChannelExtensionScope{Type: "iform", ID: key}, true
 	}
@@ -127,7 +138,8 @@ func ResolveChannelExtensionScope(actorID, channelID string, scope ChannelExtens
 				}
 			}
 		}
-		if result.Form == nil {
+		// App instances never answer through the legacy iform scope.
+		if result.Form == nil || result.Form.WorldAppID != "" {
 			return nil, errors.New("NOT_FOUND: form")
 		}
 		if !result.Form.BridgePolicy.Enabled {
@@ -179,6 +191,40 @@ func ResolveChannelExtensionScope(actorID, channelID string, scope ChannelExtens
 			return nil, errors.New("NOT_FOUND: world")
 		}
 		result.Capabilities = uiCustomizationChannelCapabilities(&pkg)
+	case model.ChannelExtensionScopeApp:
+		app, err := ResolveChannelAppInstance(scope.ID)
+		if err != nil {
+			if errors.Is(err, ErrChannelAppNotFound) {
+				return nil, errors.New("NOT_FOUND: app")
+			}
+			return nil, err
+		}
+		instance := app.Instance
+		if channel.WorldID == "" || instance.WorldID != channel.WorldID {
+			return nil, errors.New("NOT_FOUND: app")
+		}
+		if instance.AppScope == model.ChannelAppScopeChannel && instance.ChannelID != channelID {
+			return nil, errors.New("NOT_FOUND: app")
+		}
+		if instance.AppScope == model.ChannelAppScopeWorld && instance.ChannelID != "" {
+			return nil, errors.New("NOT_FOUND: app")
+		}
+		if !app.WorldApp.Enabled {
+			return nil, errors.New("CAPABILITY_DENIED: app is not enabled in this world")
+		}
+		world, err := GetWorldByID(channel.WorldID)
+		if err != nil || world.Status != "active" {
+			return nil, errors.New("NOT_FOUND: world")
+		}
+		result.App = app
+		result.Capabilities = app.FrontendCapabilities
+		if channelAppHasFrontendInterop(app) {
+			result.Capabilities = append(append([]string{}, app.FrontendCapabilities...), ChannelAppInteropFrontendCapability)
+		}
+		result.StorageOwner = app.StorageOwner()
+	}
+	if result.StorageOwner.Kind == "" {
+		result.StorageOwner = model.LegacyChannelStorageOwner(channelID, scope.StorageNamespaceKey())
 	}
 	if !HasChannelExtensionCapability(result.Capabilities, capability) {
 		if scope.Type == "ui-customization" {

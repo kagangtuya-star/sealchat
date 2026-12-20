@@ -290,11 +290,11 @@ func (m *Manager) probeBrowserCandidate(ctx context.Context, c Candidate, cfg Co
 			break
 		}
 		if !errors.Is(renderErr, ErrRenderTimeout) || attempt == 2 || sctx.Err() != nil {
-			return b, fmt.Errorf("PDF 冒烟测试失败: %v", renderErr)
+			return b, fmt.Errorf("PDF 测试失败: %v", renderErr)
 		}
 	}
 	if err := ValidatePDFFile(out2); err != nil {
-		return b, fmt.Errorf("PDF 冒烟测试输出无效: %v", err)
+		return b, fmt.Errorf("PDF 测试输出无效: %v", err)
 	}
 	return b, nil
 }

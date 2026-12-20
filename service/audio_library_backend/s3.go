@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -36,6 +37,15 @@ func NewS3Backend(cfg utils.StorageConfig) (*S3Backend, error) {
 	}
 	if cfg.S3.AudioEnabled != nil && !*cfg.S3.AudioEnabled {
 		return nil, unavailablef("未启用 S3 音频存储")
+	}
+	return NewDirectS3Backend(cfg)
+}
+
+// NewDirectS3Backend builds the same dedicated direct-read client without the
+// audio module toggle. Callers own their feature switch and prefix policy.
+func NewDirectS3Backend(cfg utils.StorageConfig) (*S3Backend, error) {
+	if !cfg.S3.Enabled {
+		return nil, unavailablef("未启用 S3 存储")
 	}
 	if strings.TrimSpace(cfg.S3.Endpoint) == "" || strings.TrimSpace(cfg.S3.Bucket) == "" {
 		return nil, unavailablef("S3 配置不完整")
@@ -148,7 +158,8 @@ func (s *S3Backend) List(ctx context.Context, prefix, cursor string, limit int) 
 		return ListResult{Objects: items, Prefixes: prefixes, NextCursor: nextCursor, IsTruncated: truncated}
 	}
 
-	rawCursor := strings.TrimSpace(cursor)
+	// A V1 marker may be an object key ending in a space.
+	rawCursor := cursor
 	if strings.HasPrefix(rawCursor, v2CursorPrefix) {
 		v2, v2Err := s.core.ListObjectsV2(s.bucket, prefix, "", strings.TrimPrefix(rawCursor, v2CursorPrefix), "/", limit)
 		if v2Err != nil {
@@ -353,6 +364,40 @@ func (s *S3Backend) PresignedGetURL(ctx context.Context, objectKey string) (stri
 	return target.String(), nil
 }
 
+// OpenRead streams one object through the dedicated client, so reads use the
+// same addressing as List/Stat. The caller's context bounds the whole transfer;
+// metadata operation timeouts are too short for large media.
+func (s *S3Backend) OpenRead(ctx context.Context, objectKey string) (io.ReadCloser, error) {
+	if s == nil || s.client == nil {
+		return nil, ErrUnavailable
+	}
+	if strings.TrimSpace(objectKey) == "" {
+		return nil, fmt.Errorf("objectKey 不能为空")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	object, err := s.client.GetObject(ctx, s.bucket, objectKey, minio.GetObjectOptions{})
+	if err != nil {
+		return nil, normalizeError(err)
+	}
+	return &objectReader{object: object}, nil
+}
+
+type objectReader struct {
+	object *minio.Object
+}
+
+func (r *objectReader) Read(p []byte) (int, error) {
+	n, err := r.object.Read(p)
+	if err != nil && err != io.EOF {
+		return n, normalizeError(err)
+	}
+	return n, err
+}
+
+func (r *objectReader) Close() error { return r.object.Close() }
+
 func (s *S3Backend) BucketLabel() string {
 	if s == nil {
 		return ""
@@ -432,4 +477,7 @@ func normalizeError(err error) error {
 	return err
 }
 
-var _ Backend = (*S3Backend)(nil)
+var (
+	_ Backend      = (*S3Backend)(nil)
+	_ ObjectReader = (*S3Backend)(nil)
+)

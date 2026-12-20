@@ -255,15 +255,17 @@ func buildLogRelease(ctx context.Context, j *model.LogJobModel) (resultErr error
 	versions := map[string]int64{}
 	total := int64(len(d.Elements))
 	for _, s := range d.Sections {
-		row := model.LogChannelVersionModel{ChannelID: s.Source.ChannelID}
-		if err := model.GetDB().Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
-			return err
+		for _, channel := range logSectionChannels(s) {
+			row := model.LogChannelVersionModel{ChannelID: channel}
+			if err := model.GetDB().Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+				return err
+			}
+			v, err := logSourceVersion(channel)
+			if err != nil {
+				return err
+			}
+			versions[channel] = v
 		}
-		v, err := logSourceVersion(s.Source.ChannelID)
-		if err != nil {
-			return err
-		}
-		versions[s.Source.ChannelID] = v
 		var count int64
 		if err := logSourceQuery(p, s, j.ActorID).Where("is_whisper = ? AND is_revoked = ?", false, false).Count(&count).Error; err != nil {
 			return err
@@ -306,6 +308,11 @@ func buildLogRelease(ctx context.Context, j *model.LogJobModel) (resultErr error
 	// the publishing actor is authorized to read into the release snapshot.
 	display := newMessageDisplayResolver("", j.ActorID, messageDisplayLogArchive)
 	imageWidths := logMessageImageWidths(&d)
+	// The public channel table carries labels and colors only; nodes refer to it by index.
+	_, channelIndex, err := logPublicChannelTable(&d)
+	if err != nil {
+		return err
+	}
 	for _, section := range d.Sections {
 		addElements := func(kind, messageID, side, publicNodeID string) error {
 			for _, e := range elements {
@@ -323,21 +330,25 @@ func buildLogRelease(ctx context.Context, j *model.LogJobModel) (resultErr error
 		if err := addElements("sectionStart", "", "", ""); err != nil {
 			return err
 		}
-		var last *model.MessageModel
+		stream := logSectionMergeStream(model.GetDB(), p, section, j.ActorID, logSectionReadAll(j.ActorID, section), false, 100, func(q *gorm.DB) *gorm.DB {
+			return q.Where("is_whisper = ? AND is_revoked = ?", false, false).Preload("User", func(tx *gorm.DB) *gorm.DB { return tx.Select("id, is_bot") })
+		})
 		for {
 			if err := logRenewLease(ctx, j, ordinal); err != nil {
 				return err
 			}
-			q := logSourceQuery(p, section, j.ActorID).Where("is_whisper = ? AND is_revoked = ?", false, false)
-			if last != nil {
-				q = logOrderAfter(q, last.DisplayOrder, last.CreatedAt, last.ID, true)
+			rows := make([]*model.MessageModel, 0, 100)
+			for len(rows) < 100 {
+				m, err := stream.Next()
+				if err != nil {
+					return err
+				}
+				if m == nil {
+					break
+				}
+				rows = append(rows, m)
 			}
-			var rows []model.MessageModel
-			if err := q.Preload("User", func(tx *gorm.DB) *gorm.DB { return tx.Select("id, is_bot") }).Order("display_order, created_at, id").Limit(100).Find(&rows).Error; err != nil {
-				return err
-			}
-			for i := range rows {
-				m := &rows[i]
+			for _, m := range rows {
 				publicNodeID := utils.NewID()
 				if err := addElements("message", m.ID, "before", publicNodeID); err != nil {
 					return err
@@ -348,7 +359,7 @@ func buildLogRelease(ctx context.Context, j *model.LogJobModel) (resultErr error
 				}
 				display = display.forChannel(m.ChannelID)
 				m = logApplyContentOverride(display, m, d.MessageContentOverrides[m.ID])
-				if err := logBuildMessage(ctx, &release, display, section.ID, publicNodeID, m, ordinal, imageWidths[m.ID], section.Source.ShowQuoteContent, d.MessageTemplateOverrides[m.ID]); err != nil {
+				if err := logBuildMessage(ctx, &release, display, section.ID, publicNodeID, m, ordinal, imageWidths[m.ID], section.Source.ShowQuoteContent, d.MessageTemplateOverrides[m.ID], channelIndex[m.ChannelID]); err != nil {
 					return err
 				}
 				if err := addElements("message", m.ID, "after", publicNodeID); err != nil {
@@ -358,7 +369,6 @@ func buildLogRelease(ctx context.Context, j *model.LogJobModel) (resultErr error
 			if len(rows) < 100 {
 				break
 			}
-			last = &rows[len(rows)-1]
 		}
 		if err := addElements("sectionEnd", "", "", ""); err != nil {
 			return err

@@ -12,8 +12,14 @@ import {
   type ColorId, type DashId, type FillId, type FontId, type GeoId, type GridId,
   type ShapeType, type SizeId, type ThemeId, type ToolId,
 } from '@quickdrawjs/core'
+import {
+  QUICKDRAW_COLOR_LABELS, QUICKDRAW_DASH_LABELS, QUICKDRAW_FILL_LABELS, QUICKDRAW_FONT_IDS, QUICKDRAW_FONT_LABELS,
+  QUICKDRAW_GEO_LABELS, QUICKDRAW_GRID_LABELS, QUICKDRAW_SIZE_LABELS,
+} from '@/components/quickdraw/quickdrawMeta'
 
 const props = defineProps<{
+  screen?: boolean
+  portal?: HTMLElement
   theme: ThemeId
   activeTool: ToolId
   color: ColorId
@@ -61,17 +67,14 @@ const emit = defineEmits<{
   clear: []
 }>()
 
-const COLOR_LABELS: Record<ColorId, string> = {
-  black: '黑色', grey: '灰色', 'light-violet': '浅紫', violet: '紫色', blue: '蓝色', 'light-blue': '浅蓝',
-  yellow: '黄色', orange: '橙色', green: '绿色', 'light-green': '浅绿', 'light-red': '浅红', red: '红色',
-}
-const SIZE_LABELS: Record<SizeId, string> = { s: '细', m: '中', l: '粗', xl: '特粗' }
-const DASH_LABELS: Record<DashId, string> = { draw: '手绘', solid: '实线', dashed: '虚线', dotted: '点线' }
-const FILL_LABELS: Record<FillId, string> = { none: '无填充', semi: '半透明', solid: '实心', pattern: '图案' }
-const FONT_LABELS: Record<FontId, string> = { draw: '手写', sans: '无衬线', serif: '衬线', mono: '等宽' }
-const GEO_LABELS: Record<GeoId, string> = { rectangle: '矩形', ellipse: '椭圆', triangle: '三角形', diamond: '菱形', hexagon: '六边形', star: '星形' }
-const GRID_LABELS: Record<GridId, string> = { none: '无网格', lines: '线条网格', dots: '点阵网格' }
-const FONT_IDS: FontId[] = ['draw', 'sans', 'serif', 'mono']
+const COLOR_LABELS = props.screen ? { ...QUICKDRAW_COLOR_LABELS, grey: '白色' } : QUICKDRAW_COLOR_LABELS
+const SIZE_LABELS = QUICKDRAW_SIZE_LABELS
+const DASH_LABELS = QUICKDRAW_DASH_LABELS
+const FILL_LABELS = QUICKDRAW_FILL_LABELS
+const FONT_LABELS = QUICKDRAW_FONT_LABELS
+const GEO_LABELS = QUICKDRAW_GEO_LABELS
+const GRID_LABELS = QUICKDRAW_GRID_LABELS
+const FONT_IDS = QUICKDRAW_FONT_IDS
 const GRID_IDS: GridId[] = ['none', 'lines', 'dots']
 const geoIcons = { rectangle: Square, ellipse: Circle, triangle: Triangle, diamond: Diamond, hexagon: Hexagon, star: Star }
 
@@ -87,6 +90,7 @@ const showBend = computed(() => props.selectedKinds.length === 1 && (props.selec
 const showPenMode = computed(() => !props.hasSelection && (props.activeTool === 'draw' || props.activeTool === 'highlight'))
 
 function colorStyle(id: ColorId) {
+  if (props.screen && id === 'grey') return { background: '#f5f5f4' }
   return { background: THEMES[props.theme].colors[id].stroke }
 }
 </script>
@@ -96,11 +100,11 @@ function colorStyle(id: ColorId) {
     <header class="clue-board-drawing-inspector__header" @pointerdown="emit('drag-start', $event)">
       <NIcon :size="16"><GripHorizontal /></NIcon>
       <strong>绘图属性</strong>
-      <NTooltip>
+      <NTooltip :to="portal">
         <template #trigger><button type="button" class="inspector-icon-button" :aria-label="collapsed ? '展开属性面板' : '折叠属性面板'" @pointerdown.stop @click.stop="emit('toggle-collapse')"><NIcon :size="16"><component :is="collapsed ? ChevronDown : ChevronUp" /></NIcon></button></template>
         {{ collapsed ? '展开属性面板' : '折叠属性面板' }}
       </NTooltip>
-      <NTooltip>
+      <NTooltip :to="portal">
         <template #trigger><button type="button" class="inspector-icon-button" aria-label="关闭属性面板" @pointerdown.stop @click.stop="emit('close')"><NIcon :size="16"><X /></NIcon></button></template>
         关闭属性面板
       </NTooltip>
@@ -111,7 +115,7 @@ function colorStyle(id: ColorId) {
         <section class="inspector-section">
           <h4>{{ showFont && !showStroke ? '文字颜色' : '描边' }}</h4>
           <div class="inspector-grid inspector-grid--colors">
-            <NTooltip v-for="id in COLOR_IDS" :key="id">
+            <NTooltip :to="portal" v-for="id in COLOR_IDS" :key="id">
               <template #trigger><button type="button" class="inspector-color" :class="{ 'is-active': color === id }" :style="colorStyle(id)" :disabled="disabled" :aria-label="COLOR_LABELS[id]" @click="emit('color', id)" /></template>
               {{ COLOR_LABELS[id] }}
             </NTooltip>
@@ -121,7 +125,7 @@ function colorStyle(id: ColorId) {
         <section class="inspector-section">
           <h4>{{ showFont && !showStroke ? '字号' : '粗细' }}</h4>
           <div class="inspector-grid inspector-grid--four">
-            <NTooltip v-for="(id, index) in SIZE_IDS" :key="id">
+            <NTooltip :to="portal" v-for="(id, index) in SIZE_IDS" :key="id">
               <template #trigger><button type="button" class="inspector-tile" :class="{ 'is-active': size === id }" :disabled="disabled" :aria-label="SIZE_LABELS[id]" @click="emit('size', id)"><span class="inspector-weight" :style="{ height: `${index + 1}px` }" /></button></template>
               {{ showFont && !showStroke ? `字号：${SIZE_LABELS[id]}` : `粗细：${SIZE_LABELS[id]}` }}
             </NTooltip>
@@ -132,7 +136,7 @@ function colorStyle(id: ColorId) {
       <section v-if="showDash" class="inspector-section">
         <h4>线型</h4>
         <div class="inspector-grid inspector-grid--four">
-          <NTooltip v-for="id in DASH_IDS" :key="id">
+          <NTooltip :to="portal" v-for="id in DASH_IDS" :key="id">
             <template #trigger><button type="button" class="inspector-tile" :class="{ 'is-active': dash === id }" :disabled="disabled" :aria-label="DASH_LABELS[id]" @click="emit('dash', id)"><span class="inspector-dash" :class="`is-${id}`" /></button></template>
             {{ DASH_LABELS[id] }}
           </NTooltip>
@@ -142,7 +146,7 @@ function colorStyle(id: ColorId) {
       <section v-if="showBend" class="inspector-section">
         <h4>曲率</h4>
         <div class="inspector-grid inspector-grid--three">
-          <NTooltip v-for="preset in [{ value: -40, label: '左弯' }, { value: 0, label: '直线' }, { value: 40, label: '右弯' }]" :key="preset.value">
+          <NTooltip :to="portal" v-for="preset in [{ value: -40, label: '左弯' }, { value: 0, label: '直线' }, { value: 40, label: '右弯' }]" :key="preset.value">
             <template #trigger><button type="button" class="inspector-tile" :class="{ 'is-active': Math.sign(selectedBend) === Math.sign(preset.value) }" :disabled="disabled" :aria-label="preset.label" @click="emit('bend', preset.value)"><span class="inspector-bend" :class="preset.value < 0 ? 'is-left' : preset.value > 0 ? 'is-right' : 'is-straight'" /></button></template>
             {{ preset.label }}
           </NTooltip>
@@ -152,7 +156,7 @@ function colorStyle(id: ColorId) {
       <section v-if="showGeo" class="inspector-section">
         <h4>图形</h4>
         <div class="inspector-grid inspector-grid--three">
-          <NTooltip v-for="id in GEO_IDS" :key="id">
+          <NTooltip :to="portal" v-for="id in GEO_IDS" :key="id">
             <template #trigger><button type="button" class="inspector-tile" :class="{ 'is-active': geoKind === id }" :disabled="disabled" :aria-label="GEO_LABELS[id]" @click="emit('geo', id)"><NIcon :size="18"><component :is="geoIcons[id]" /></NIcon></button></template>
             {{ GEO_LABELS[id] }}
           </NTooltip>
@@ -162,7 +166,7 @@ function colorStyle(id: ColorId) {
       <section v-if="showFill" class="inspector-section">
         <h4>填充</h4>
         <div class="inspector-grid inspector-grid--four">
-          <NTooltip v-for="id in FILL_IDS" :key="id">
+          <NTooltip :to="portal" v-for="id in FILL_IDS" :key="id">
             <template #trigger><button type="button" class="inspector-tile" :class="{ 'is-active': fill === id }" :disabled="disabled" :aria-label="FILL_LABELS[id]" @click="emit('fill', id)"><span class="inspector-fill" :class="`is-${id}`" /></button></template>
             {{ FILL_LABELS[id] }}
           </NTooltip>
@@ -172,7 +176,7 @@ function colorStyle(id: ColorId) {
       <section v-if="showFont" class="inspector-section">
         <h4>字体</h4>
         <div class="inspector-grid inspector-grid--four">
-          <NTooltip v-for="id in FONT_IDS" :key="id">
+          <NTooltip :to="portal" v-for="id in FONT_IDS" :key="id">
             <template #trigger><button type="button" class="inspector-tile inspector-font" :class="[`is-${id}`, { 'is-active': font === id }]" :disabled="disabled" :aria-label="FONT_LABELS[id]" @click="emit('font', id)">A</button></template>
             {{ FONT_LABELS[id] }}
           </NTooltip>
@@ -182,7 +186,7 @@ function colorStyle(id: ColorId) {
       <section v-if="showAlign" class="inspector-section">
         <h4>对齐</h4>
         <div class="inspector-grid inspector-grid--three">
-          <NTooltip v-for="option in [{ id: 'start', label: '左对齐', icon: AlignLeft }, { id: 'middle', label: '居中', icon: AlignCenter }, { id: 'end', label: '右对齐', icon: AlignRight }]" :key="option.id">
+          <NTooltip :to="portal" v-for="option in [{ id: 'start', label: '左对齐', icon: AlignLeft }, { id: 'middle', label: '居中', icon: AlignCenter }, { id: 'end', label: '右对齐', icon: AlignRight }]" :key="option.id">
             <template #trigger><button type="button" class="inspector-tile" :class="{ 'is-active': selectedAlign === option.id }" :disabled="disabled" :aria-label="option.label" @click="emit('align', option.id as 'start' | 'middle' | 'end')"><NIcon :size="18"><component :is="option.icon" /></NIcon></button></template>
             {{ option.label }}
           </NTooltip>
@@ -191,16 +195,16 @@ function colorStyle(id: ColorId) {
 
       <section v-if="showPenMode" class="inspector-section">
         <h4>输入</h4>
-        <NTooltip>
+        <NTooltip :to="portal">
           <template #trigger><button type="button" class="inspector-wide-button" :class="{ 'is-active': penMode }" :disabled="disabled" :aria-pressed="penMode" @click="emit('pen-mode', !penMode)"><NIcon :size="17"><Send /></NIcon><span>手写笔模式</span></button></template>
           开启后忽略手掌触摸，压感由支持的手写笔自动提供
         </NTooltip>
       </section>
 
-      <section class="inspector-section">
+      <section v-if="!screen" class="inspector-section">
         <h4>画布</h4>
         <div class="inspector-grid inspector-grid--three">
-          <NTooltip v-for="id in GRID_IDS" :key="id">
+          <NTooltip :to="portal" v-for="id in GRID_IDS" :key="id">
             <template #trigger><button type="button" class="inspector-tile" :class="{ 'is-active': grid === id }" :disabled="disabled" :aria-label="GRID_LABELS[id]" @click="emit('grid', id)"><NIcon v-if="id === 'dots'" :size="18"><GridDots /></NIcon><Minus v-else-if="id === 'lines'" style="width: 18px" /><span v-else class="inspector-none" /></button></template>
             {{ GRID_LABELS[id] }}
           </NTooltip>
@@ -210,16 +214,16 @@ function colorStyle(id: ColorId) {
       <section class="inspector-section inspector-section--actions">
         <h4>对象与历史</h4>
         <div class="inspector-grid inspector-grid--six">
-          <NTooltip><template #trigger><button type="button" class="inspector-tile" :disabled="disabled || !hasSelection" aria-label="复制" @click="emit('copy')"><NIcon :size="18"><Copy /></NIcon></button></template>复制所选（Ctrl/Cmd+C）</NTooltip>
-          <NTooltip><template #trigger><button type="button" class="inspector-tile" :disabled="disabled || !hasSelection" aria-label="剪切" @click="emit('cut')"><NIcon :size="18"><Cut /></NIcon></button></template>剪切所选（Ctrl/Cmd+X）</NTooltip>
-          <NTooltip><template #trigger><button type="button" class="inspector-tile" :disabled="disabled" aria-label="粘贴" @click="emit('paste')"><NIcon :size="18"><Clipboard /></NIcon></button></template>粘贴绘图或图片（Ctrl/Cmd+V）</NTooltip>
-          <NTooltip><template #trigger><button type="button" class="inspector-tile" :disabled="disabled || !hasSelection" aria-label="删除" @click="emit('delete')"><NIcon :size="18"><Trash /></NIcon></button></template>删除所选（Del）</NTooltip>
-          <NTooltip><template #trigger><button type="button" class="inspector-tile" :disabled="disabled || !hasSelection" aria-label="置于顶层" @click="emit('front')"><NIcon :size="18"><ArrowBarToUp /></NIcon></button></template>置于顶层</NTooltip>
-          <NTooltip><template #trigger><button type="button" class="inspector-tile" :disabled="disabled || !hasSelection" aria-label="置于底层" @click="emit('back')"><NIcon :size="18"><ArrowBarToDown /></NIcon></button></template>置于底层</NTooltip>
-          <NTooltip><template #trigger><button type="button" class="inspector-tile" :disabled="disabled || !canUndo" aria-label="撤销" @click="emit('undo')"><NIcon :size="18"><ArrowBackUp /></NIcon></button></template>撤销（Ctrl/Cmd+Z）</NTooltip>
-          <NTooltip><template #trigger><button type="button" class="inspector-tile" :disabled="disabled || !canRedo" aria-label="重做" @click="emit('redo')"><NIcon :size="18"><ArrowForwardUp /></NIcon></button></template>重做</NTooltip>
-          <NTooltip><template #trigger><button type="button" class="inspector-tile" aria-label="适配内容" @click="emit('fit')"><NIcon :size="18"><Focus2 /></NIcon></button></template>适配绘图内容</NTooltip>
-          <NTooltip><template #trigger><button type="button" class="inspector-tile is-danger" :disabled="disabled" aria-label="清空绘图" @click="emit('clear')"><NIcon :size="18"><TrashX /></NIcon></button></template>清空绘图，不影响线索卡片、位置和关系</NTooltip>
+          <NTooltip :to="portal"><template #trigger><button type="button" class="inspector-tile" :disabled="disabled || !hasSelection" aria-label="复制" @click="emit('copy')"><NIcon :size="18"><Copy /></NIcon></button></template>复制所选（Ctrl/Cmd+C）</NTooltip>
+          <NTooltip :to="portal"><template #trigger><button type="button" class="inspector-tile" :disabled="disabled || !hasSelection" aria-label="剪切" @click="emit('cut')"><NIcon :size="18"><Cut /></NIcon></button></template>剪切所选（Ctrl/Cmd+X）</NTooltip>
+          <NTooltip :to="portal"><template #trigger><button type="button" class="inspector-tile" :disabled="disabled" aria-label="粘贴" @click="emit('paste')"><NIcon :size="18"><Clipboard /></NIcon></button></template>粘贴绘图或图片（Ctrl/Cmd+V）</NTooltip>
+          <NTooltip :to="portal"><template #trigger><button type="button" class="inspector-tile" :disabled="disabled || !hasSelection" aria-label="删除" @click="emit('delete')"><NIcon :size="18"><Trash /></NIcon></button></template>删除所选（Del）</NTooltip>
+          <NTooltip :to="portal"><template #trigger><button type="button" class="inspector-tile" :disabled="disabled || !hasSelection" aria-label="置于顶层" @click="emit('front')"><NIcon :size="18"><ArrowBarToUp /></NIcon></button></template>置于顶层</NTooltip>
+          <NTooltip :to="portal"><template #trigger><button type="button" class="inspector-tile" :disabled="disabled || !hasSelection" aria-label="置于底层" @click="emit('back')"><NIcon :size="18"><ArrowBarToDown /></NIcon></button></template>置于底层</NTooltip>
+          <NTooltip :to="portal"><template #trigger><button type="button" class="inspector-tile" :disabled="disabled || !canUndo" aria-label="撤销" @click="emit('undo')"><NIcon :size="18"><ArrowBackUp /></NIcon></button></template>撤销（Ctrl/Cmd+Z）</NTooltip>
+          <NTooltip :to="portal"><template #trigger><button type="button" class="inspector-tile" :disabled="disabled || !canRedo" aria-label="重做" @click="emit('redo')"><NIcon :size="18"><ArrowForwardUp /></NIcon></button></template>重做</NTooltip>
+          <NTooltip :to="portal" v-if="!screen"><template #trigger><button type="button" class="inspector-tile" aria-label="适配内容" @click="emit('fit')"><NIcon :size="18"><Focus2 /></NIcon></button></template>适配绘图内容</NTooltip>
+          <NTooltip :to="portal"><template #trigger><button type="button" class="inspector-tile is-danger" :disabled="disabled" :aria-label="screen ? '清除我的绘图' : '清空绘图'" @click="emit('clear')"><NIcon :size="18"><TrashX /></NIcon></button></template>{{ screen ? '清除我的绘图' : '清空绘图，不影响线索卡片、位置和关系' }}</NTooltip>
         </div>
       </section>
     </div>

@@ -8,7 +8,7 @@ import type { WorkbenchLayout, WorkbenchPresentationInput, WorkbenchUpdatedEvent
 
 const REFRESH_DEBOUNCE = 120
 
-export function useChannelWorkbench(channelId: Ref<string>, enabled: Ref<boolean>) {
+export function useChannelWorkbench(channelId: Ref<string>, enabled: Ref<boolean>, editing: Ref<boolean>) {
   const view = shallowRef<WorkbenchView | null>(null)
   const loading = ref(false)
   const error = ref('')
@@ -16,17 +16,21 @@ export function useChannelWorkbench(channelId: Ref<string>, enabled: Ref<boolean
   let epoch = 0
   let controller: AbortController | null = null
   let refreshTimer: number | null = null
+  let refreshAfterLoad = false
+  let selected = ''
+  let switchRevision = 0
 
   const cancelPending = () => {
     controller?.abort()
     controller = null
+    refreshAfterLoad = false
     if (refreshTimer !== null) {
       window.clearTimeout(refreshTimer)
       refreshTimer = null
     }
   }
 
-  const reload = async () => {
+  const reload = async (requested = selected): Promise<WorkbenchView | null> => {
     const targetChannelId = channelId.value
     cancelPending()
     const requestEpoch = ++epoch
@@ -40,20 +44,31 @@ export function useChannelWorkbench(channelId: Ref<string>, enabled: Ref<boolean
     controller = request
     loading.value = !view.value || view.value.channelId !== targetChannelId
     try {
-      const next = await fetchWorkbench(targetChannelId, request.signal)
+      const next = await fetchWorkbench(targetChannelId, request.signal, requested)
       if (requestEpoch !== epoch || channelId.value !== targetChannelId) return null
+      // A missed switch (including a re-sync of the same design) ends a personal choice.
+      if (!editing.value && requested && next.switchRevision > switchRevision) return reload('')
+      switchRevision = Math.max(switchRevision, next.switchRevision)
+      selected = editing.value || next.designId !== next.activeDesignId ? next.designId : ''
       view.value = next
       error.value = ''
       return next
     } catch (err) {
       if (requestEpoch !== epoch || request.signal.aborted) return null
-      if (view.value?.channelId !== targetChannelId) view.value = null
+      const status = (err as { response?: { status?: number } }).response?.status
+      if (requested && (status === 403 || status === 404)) {
+        selected = ''
+        view.value = null
+        return reload('')
+      }
+      if (view.value?.channelId !== targetChannelId || status === 403 || status === 404) view.value = null
       error.value = workbenchErrorMessage(err, '布局加载失败')
       return null
     } finally {
       if (requestEpoch === epoch) {
         loading.value = false
         controller = null
+        if (refreshAfterLoad) scheduleReload()
       }
     }
   }
@@ -62,17 +77,19 @@ export function useChannelWorkbench(channelId: Ref<string>, enabled: Ref<boolean
     if (refreshTimer !== null) window.clearTimeout(refreshTimer)
     refreshTimer = window.setTimeout(() => {
       refreshTimer = null
-      void reload()
+      if (controller) refreshAfterLoad = true
+      else void reload()
     }, REFRESH_DEBOUNCE)
   }
 
   const saveLayout = async (layout: WorkbenchLayout, baseRevision: number) => {
     const targetChannelId = channelId.value
-    const saved = await saveWorkbenchLayout(targetChannelId, layout, baseRevision)
-    if (channelId.value === targetChannelId) {
-      // 保存结果直接成为新视图；随后到达的自身广播只会再拉取一次相同版本。
-      epoch++
-      cancelPending()
+    const designId = view.value?.designId
+    if (!designId) throw new Error('设计已失效')
+    const saved = await saveWorkbenchLayout(targetChannelId, layout, baseRevision, designId)
+    if (channelId.value === targetChannelId && view.value?.designId === designId &&
+      saved.switchRevision >= switchRevision && saved.layoutRevision >= view.value.layoutRevision &&
+      saved.presentationRevision >= view.value.presentationRevision) {
       view.value = saved
       error.value = ''
     }
@@ -81,20 +98,23 @@ export function useChannelWorkbench(channelId: Ref<string>, enabled: Ref<boolean
 
   const applyPresentation = async (input: WorkbenchPresentationInput) => {
     const targetChannelId = channelId.value
-    await applyWorkbenchPresentation(targetChannelId, input)
+    if (!view.value) return
+    await applyWorkbenchPresentation(targetChannelId, input, view.value.designId)
     if (channelId.value === targetChannelId) await reload()
   }
 
   const handleUpdated = (event?: { channelWorkbench?: WorkbenchUpdatedEventPayload; channel?: { id?: string } }) => {
     const target = event?.channelWorkbench?.channelId || event?.channel?.id || ''
     if (!enabled.value || !target || target !== channelId.value) return
-    const current = view.value
     const payload = event?.channelWorkbench
-    if (current && payload) {
-      const layoutCurrent = !payload.layoutRevision || payload.layoutRevision <= current.layoutRevision
-      const presentationCurrent = !payload.presentationRevision || payload.presentationRevision <= current.presentationRevision
-      if (layoutCurrent && presentationCurrent) return
+    if (payload?.switchRevision) {
+      if (payload.switchRevision <= switchRevision) return
+      switchRevision = payload.switchRevision
+      if (!editing.value) selected = ''
+      void reload()
+      return
     }
+    // Other designs have independent revision sequences. Never compare them across designs.
     scheduleReload()
   }
 
@@ -103,17 +123,35 @@ export function useChannelWorkbench(channelId: Ref<string>, enabled: Ref<boolean
   }
 
   watch([channelId, enabled], () => {
+    selected = ''
+    switchRevision = 0
     view.value = view.value?.channelId === channelId.value ? view.value : null
     void reload()
   }, { immediate: true })
 
+  watch(editing, (active) => {
+    if (active) {
+      selected = view.value?.designId || ''
+      if (controller) void reload()
+    }
+    else {
+      selected = ''
+      if (view.value && enabled.value) {
+        if (view.value.designId !== view.value.activeDesignId) view.value = null
+        void reload()
+      }
+    }
+  }, { flush: 'sync' })
+
   chatEvent.on('channel-workbench-updated' as any, handleUpdated as any)
+  chatEvent.on('channel-workbench-switched' as any, handleUpdated as any)
   chatEvent.on('connected', handleConnected)
 
   onBeforeUnmount(() => {
     epoch++
     cancelPending()
     chatEvent.off('channel-workbench-updated' as any, handleUpdated as any)
+    chatEvent.off('channel-workbench-switched' as any, handleUpdated as any)
     chatEvent.off('connected', handleConnected)
   })
 

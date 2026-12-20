@@ -136,7 +136,7 @@ func ProbeMerger(ctx context.Context, runner CommandRunner, c Candidate, workDir
 	defer cancel()
 	merger := &CLIMerger{Merger: m, Runner: runner}
 	if err := merger.Merge(sctx, []string{a, b}, filepath.Join(dir, "out.pdf")); err != nil {
-		return m, fmt.Errorf("合并冒烟测试失败: %v", err)
+		return m, fmt.Errorf("合并测试失败: %v", err)
 	}
 	return m, nil
 }

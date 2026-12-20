@@ -20,7 +20,7 @@ import (
 func uploadFiles(
 	files []*multipart.FileHeader,
 	uid string,
-	preserveGIF bool,
+	rootType string,
 	modelSolve func(item *model.AttachmentModel),
 	mimeMatcher []string,
 	mimeCheckResult func(file *multipart.FileHeader, contentType string, allowed bool) int, // 返回0继续上传 返回-1跳过，返回-2中止
@@ -60,15 +60,26 @@ func uploadFiles(
 		if limit == 0 {
 			limit = limits.INT_MAX
 		}
-		saveResult, err := saveMultipartFile(file, tempFile, limit, preserveGIF)
+		saveResult, err := saveMultipartFile(file, tempFile, limit, rootType == "world_cover")
 		if err != nil {
+			_ = tempFile.Close()
+			_ = appFs.Remove(tempFile.Name())
 			return err, nil, nil
 		}
 		hexString := hex.EncodeToString(saveResult.Hash)
 		fn := fmt.Sprintf("%s_%d", hexString, saveResult.Size)
 
 		_ = tempFile.Close()
-		location, err := service.PersistAttachmentFile(saveResult.Hash, saveResult.Size, tempFile.Name(), saveResult.MimeType)
+		var location *service.AttachmentLocation
+		if rootType == model.ScreenAttachmentRoot {
+			if !model.IsScreenImageType(saveResult.MimeType) {
+				_ = appFs.Remove(tempFile.Name())
+				return errors.New("画板仅支持 PNG、JPEG、WebP 和 GIF 图片"), nil, nil
+			}
+			location, err = service.PersistAttachmentFileForceNew(saveResult.Hash, saveResult.Size, tempFile.Name(), saveResult.MimeType, file.Filename)
+		} else {
+			location, err = service.PersistAttachmentFile(saveResult.Hash, saveResult.Size, tempFile.Name(), saveResult.MimeType)
+		}
 		if err != nil {
 			return err, nil, nil
 		}
@@ -89,7 +100,9 @@ func uploadFiles(
 		if modelSolve != nil {
 			modelSolve(attachment)
 		}
-		model.AttachmentCreate(attachment)
+		if tx, _ := model.AttachmentCreate(attachment); tx.Error != nil {
+			return errors.New("保存附件记录失败"), nil, nil
+		}
 
 		filenames = append(filenames, fn)
 		ids = append(ids, attachment.ID)
@@ -131,7 +144,15 @@ func uploadRawForOwner(c *fiber.Ctx, ownerUserID string, uploadCallback func(ite
 	extra := getFromForm("extra")
 
 	// 遍历每个文件
-	err, ids, filenames := uploadFiles(files, ownerUserID, rootIdType == "world_cover", func(item *model.AttachmentModel) {
+	if rootIdType == model.ScreenAttachmentRoot {
+		if ownerUserID != ui.ID {
+			return nil, service.ErrWorldClueBoardDenied
+		}
+		if err := service.CheckScreenUpload(rootId, ui.ID); err != nil {
+			return nil, err
+		}
+	}
+	err, ids, filenames := uploadFiles(files, ownerUserID, rootIdType, func(item *model.AttachmentModel) {
 		item.ParentID = parentId
 		item.ParentIDType = parentIdType
 		item.RootID = rootId
@@ -161,7 +182,7 @@ func uploadRawForOwner(c *fiber.Ctx, ownerUserID string, uploadCallback func(ite
 		"files":   filenames,
 		"ids":     ids,
 		"extra":   extra,
-	}, nil
+	}, err
 }
 
 func UploadRaw(c *fiber.Ctx, uploadCallback func(item *model.AttachmentModel)) (fiber.Map, error) {
@@ -218,6 +239,9 @@ func AttachmentUploadQuick(c *fiber.Ctx) error {
 		return wrapError(c, err, "提交的数据存在问题")
 	}
 
+	if body.RootIdType == model.ScreenAttachmentRoot {
+		return wrapError(c, nil, "画板图片请使用标准上传接口")
+	}
 	hashBytes, err := hex.DecodeString(body.Hash)
 	if err != nil {
 		return wrapError(c, err, "提交的数据存在问题")
@@ -225,7 +249,7 @@ func AttachmentUploadQuick(c *fiber.Ctx) error {
 
 	db := model.GetDB()
 	var item model.AttachmentModel
-	model.ExcludeTTSAttachments(db).Where("hash = ? and size = ?", hashBytes, body.Size).Limit(1).Find(&item)
+	model.OrdinaryAttachments(db).Where("hash = ? and size = ?", hashBytes, body.Size).Limit(1).Find(&item)
 	if item.ID == "" {
 		return wrapError(c, nil, "此项数据无法进行快速上传")
 	}

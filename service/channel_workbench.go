@@ -15,6 +15,7 @@ import (
 
 	"sealchat/model"
 	"sealchat/pm"
+	"sealchat/utils"
 )
 
 // 布局频道（工作台）协议版本。存储、接口与导入导出共用同一份 layout 结构；
@@ -144,6 +145,10 @@ type ChannelWorkbenchPresentation struct {
 }
 
 type ChannelWorkbenchView struct {
+	DesignID             string                       `json:"designId"`
+	ActiveDesignID       string                       `json:"activeDesignId"`
+	SwitchRevision       uint64                       `json:"switchRevision"`
+	Designs              []WorkbenchDesignSummary     `json:"designs"`
 	ChannelID            string                       `json:"channelId"`
 	WorldID              string                       `json:"worldId"`
 	DisplayMode          string                       `json:"displayMode"`
@@ -156,6 +161,7 @@ type ChannelWorkbenchView struct {
 }
 
 type ChannelWorkbenchPresentationInput struct {
+	DesignID   string `json:"designId"`
 	Action     string `json:"action"`
 	PanelID    string `json:"panelId"`
 	Visibility string `json:"visibility"`
@@ -512,12 +518,8 @@ func resolveChannelWorkbenchAccess(channelID, userID string, requireManage bool)
 	return channel, canManage, nil
 }
 
-func ChannelWorkbenchGetView(channelID, userID string) (*ChannelWorkbenchView, error) {
+func ChannelWorkbenchGetView(channelID, userID string, designIDs ...string) (*ChannelWorkbenchView, error) {
 	channel, canManage, err := resolveChannelWorkbenchAccess(channelID, userID, false)
-	if err != nil {
-		return nil, err
-	}
-	record, err := model.ChannelWorkbenchGet(nil, channel.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -530,6 +532,10 @@ func ChannelWorkbenchGetView(channelID, userID string) (*ChannelWorkbenchView, e
 		Presentation: ChannelWorkbenchPresentation{
 			Version: ChannelWorkbenchPresentationVersion,
 		},
+	}
+	record, err := loadWorkbenchDesign(view, designTarget(designIDs))
+	if err != nil {
+		return nil, err
 	}
 	if record != nil {
 		view.Layout = decodeStoredChannelWorkbenchLayout(record.LayoutJSON)
@@ -546,7 +552,7 @@ func ChannelWorkbenchGetView(channelID, userID string) (*ChannelWorkbenchView, e
 }
 
 // ChannelWorkbenchSaveLayout publishes a design-mode layout with optimistic concurrency.
-func ChannelWorkbenchSaveLayout(channelID, userID string, raw json.RawMessage, baseRevision uint64) (*model.ChannelModel, uint64, error) {
+func ChannelWorkbenchSaveLayout(channelID, userID string, raw json.RawMessage, baseRevision uint64, designIDs ...string) (*model.ChannelModel, uint64, error) {
 	channel, _, err := resolveChannelWorkbenchAccess(channelID, userID, true)
 	if err != nil {
 		return nil, 0, err
@@ -559,7 +565,7 @@ func ChannelWorkbenchSaveLayout(channelID, userID string, raw json.RawMessage, b
 	if err != nil {
 		return nil, 0, err
 	}
-	applied, err := model.ChannelWorkbenchLayoutCompareAndSet(nil, channel.ID, channel.WorldID, ChannelWorkbenchLayoutVersion, string(encoded), baseRevision, userID)
+	applied, err := model.ChannelWorkbenchLayoutCompareAndSet(nil, channel.ID, channel.WorldID, ChannelWorkbenchLayoutVersion, string(encoded), baseRevision, userID, designTarget(designIDs))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -570,8 +576,8 @@ func ChannelWorkbenchSaveLayout(channelID, userID string, raw json.RawMessage, b
 }
 
 // ChannelWorkbenchCurrentLayoutRevision is used to report the winning revision after a conflict.
-func ChannelWorkbenchCurrentLayoutRevision(channelID string) uint64 {
-	record, err := model.ChannelWorkbenchGet(nil, channelID)
+func ChannelWorkbenchCurrentLayoutRevision(channelID string, designIDs ...string) uint64 {
+	record, err := model.ChannelWorkbenchGet(nil, channelID, designIDs...)
 	if err != nil || record == nil {
 		return 0
 	}
@@ -663,8 +669,21 @@ func ChannelWorkbenchApplyPresentation(channelID, userID string, input ChannelWo
 	if err != nil {
 		return nil, 0, err
 	}
+	if input.DesignID == "" {
+		var state model.ChannelWorkbenchModel
+		if err := model.GetDB().Select("active_design_id", "switch_revision").Where("channel_id = ?", channel.ID).Limit(1).Find(&state).Error; err != nil {
+			return nil, 0, err
+		}
+		if state.SwitchRevision != 0 {
+			return nil, 0, ErrChannelWorkbenchConflict
+		}
+		input.DesignID = state.ActiveDesignID
+		if input.DesignID == "" {
+			return nil, 0, workbenchInvalid("布局尚未保存")
+		}
+	}
 	for attempt := 0; attempt < channelWorkbenchCASRetries; attempt++ {
-		record, err := model.ChannelWorkbenchGet(nil, channel.ID)
+		record, err := model.ChannelWorkbenchGet(nil, channel.ID, input.DesignID)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -680,7 +699,7 @@ func ChannelWorkbenchApplyPresentation(channelID, userID string, input ChannelWo
 		if err != nil {
 			return nil, 0, err
 		}
-		applied, err := model.ChannelWorkbenchPresentationCompareAndSet(nil, channel.ID, string(encoded), record.PresentationRevision, userID)
+		applied, err := model.ChannelWorkbenchPresentationCompareAndSet(nil, channel.ID, record.ID, string(encoded), record.PresentationRevision, record.LayoutRevision, userID)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -694,19 +713,26 @@ func ChannelWorkbenchApplyPresentation(channelID, userID string, input ChannelWo
 // CloneChannelWorkbenchTx copies the layout of a channel into a freshly cloned channel.
 // Shared presentation state is runtime data and intentionally starts empty.
 func CloneChannelWorkbenchTx(tx *gorm.DB, sourceChannelID, targetChannelID, targetWorldID, actorID string) error {
-	record, err := model.ChannelWorkbenchGet(tx, sourceChannelID)
-	if err != nil || record == nil || strings.TrimSpace(record.LayoutJSON) == "" {
+	var source model.ChannelWorkbenchModel
+	if err := tx.Select("active_design_id").Where("channel_id = ?", sourceChannelID).Limit(1).Find(&source).Error; err != nil || source.ActiveDesignID == "" {
 		return err
 	}
-	now := time.Now()
-	return tx.Create(&model.ChannelWorkbenchModel{
-		ChannelID:      targetChannelID,
-		WorldID:        targetWorldID,
-		SchemaVersion:  record.SchemaVersion,
-		LayoutJSON:     record.LayoutJSON,
-		LayoutRevision: 1,
-		UpdatedBy:      actorID,
-		CreatedAt:      now,
-		UpdatedAt:      now,
-	}).Error
+	var designs []model.ChannelWorkbenchDesign
+	if err := tx.Where("channel_id = ?", sourceChannelID).Find(&designs).Error; err != nil {
+		return err
+	}
+	for _, d := range designs {
+		id := utils.NewID()
+		if d.ID == source.ActiveDesignID {
+			id = targetChannelID
+		}
+		copy := model.ChannelWorkbenchDesign{ID: id, ChannelID: targetChannelID, Name: d.Name, SortOrder: d.SortOrder, UserSelectable: d.UserSelectable, SchemaVersion: d.SchemaVersion, LayoutJSON: d.LayoutJSON, UpdatedBy: actorID}
+		if d.LayoutJSON != "" {
+			copy.LayoutRevision = 1
+		}
+		if err := tx.Create(&copy).Error; err != nil {
+			return err
+		}
+	}
+	return tx.Create(&model.ChannelWorkbenchModel{ChannelID: targetChannelID, ActiveDesignID: targetChannelID, WorldID: targetWorldID, UpdatedBy: actorID}).Error
 }

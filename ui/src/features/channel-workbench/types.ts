@@ -87,7 +87,17 @@ export interface WorkbenchPresentation {
   spotlight?: WorkbenchSpotlight | null
 }
 
+export interface WorkbenchDesign {
+  id: string
+  name: string
+  userSelectable: boolean
+}
+
 export interface WorkbenchView {
+  designId: string
+  activeDesignId: string
+  switchRevision: number
+  designs: WorkbenchDesign[]
   channelId: string
   worldId: string
   displayMode: string
@@ -106,6 +116,8 @@ export type WorkbenchPresentationInput =
   | { action: 'reset' }
 
 export interface WorkbenchUpdatedEventPayload {
+  switchRevision?: number
+  activeDesignId?: string
   channelId: string
   layoutRevision?: number
   presentationRevision?: number

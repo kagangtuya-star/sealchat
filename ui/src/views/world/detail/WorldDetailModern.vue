@@ -2,16 +2,18 @@
 import { computed, ref, shallowRef, watch, type Component } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useDialog, useMessage } from 'naive-ui';
-import { Bell, Book, Code, DoorExit, Eye, History, LayoutGrid, Robot, Settings, Share, ShieldCheck, Users } from '@vicons/tabler';
+import { ArrowsLeftRight, Bell, Book, Code, DoorExit, Eye, History, LayoutGrid, Robot, Settings, Share, ShieldCheck, Users } from '@vicons/tabler';
 import { useChatStore } from '@/stores/chat';
 import WorldManager from '../WorldManager.vue';
 import WorldMemberManager from '../WorldMemberManager.vue';
+import WorldTransferOwnerModal from '../WorldTransferOwnerModal.vue';
 import EmailNotificationManager from '@/views/split/components/EmailNotificationManager.vue';
 import { getInviteStatusInfo, pickLatestInviteByRole } from '../worldInviteStatus';
 import WorldDetailHero from './WorldDetailHero.vue';
 import WorldDetailAccessPanel from './WorldDetailAccessPanel.vue';
 import UICustomizationManager from '@/components/ui-customization/UICustomizationManager.vue';
 import WorldPresentationSettings from '@/features/presentation/WorldPresentationSettings.vue';
+import WorldChannelApps from '@/features/channel-app/WorldChannelApps.vue';
 import WorldActionRibbonLayoutPanel from '@/features/action-ribbon-layout/components/WorldActionRibbonLayoutPanel.vue';
 import { getUICustomizationTrustStore, useUICustomizationTrustPrompt } from '@/services/ui-customization/runtime';
 
@@ -24,8 +26,8 @@ const router = useRouter();
 const message = useMessage();
 const dialog = useDialog();
 
-type SectionKey = 'overview' | 'access' | 'notify' | 'manage' | 'ui' | 'ribbon' | 'more';
-type AccessDrawerKind = 'observer' | 'agent' | 'log';
+type SectionKey = 'overview' | 'access' | 'notify' | 'manage' | 'ui' | 'channel-apps' | 'ribbon' | 'more';
+type AccessDrawerKind = 'observer' | 'agent' | 'log' | 'replay';
 
 const detail = ref<any>(null);
 const loading = ref(false);
@@ -35,6 +37,7 @@ const joining = ref(false);
 const activeSection = ref<SectionKey>('overview');
 const worldManagerVisible = ref(false);
 const memberManagerVisible = ref(false);
+const transferOwnerVisible = ref(false);
 const inviteMap = ref<Record<string, any>>({});
 const accessDrawerKind = ref<AccessDrawerKind | null>(null);
 // 世界统计弹窗及其展示代码只在首次点击时加载。
@@ -65,6 +68,7 @@ const roleLabel = computed(() => {
   }
 });
 const canManageWorld = computed(() => memberRole.value === 'owner' || memberRole.value === 'admin');
+const isWorldOwner = computed(() => isMember.value && memberRole.value === 'owner');
 const canLeaveWorld = computed(() => isMember.value && memberRole.value !== 'owner');
 const isSpectator = computed(() => memberRole.value === 'spectator');
 const memberCount = computed(() => Number(detail.value?.memberCount) || 0);
@@ -81,6 +85,7 @@ const sections = computed(() => {
       { key: 'notify', label: '通知' },
       { key: 'manage', label: '管理' },
       { key: 'ui', label: '界面与扩展' },
+      { key: 'channel-apps', label: '应用库' },
       { key: 'ribbon', label: '更多跑团功能' },
     );
   }
@@ -152,6 +157,7 @@ watch(() => props.worldId, () => {
   activeSection.value = 'overview';
   worldManagerVisible.value = false;
   memberManagerVisible.value = false;
+  transferOwnerVisible.value = false;
   worldStatsVisible.value = false;
   void loadDetail();
 }, { immediate: true });
@@ -190,6 +196,12 @@ watch(canManageWorld, (canManage) => {
   }
 });
 
+watch(isWorldOwner, (owner) => {
+  if (!owner) {
+    transferOwnerVisible.value = false;
+  }
+});
+
 // World script decisions are per browser; members can reset them here.
 const scriptDecisionVersion = ref(0);
 const scriptDecisions = computed(() => {
@@ -224,7 +236,7 @@ const openAccessDrawer = (kind: AccessDrawerKind) => {
 const applyRouteManagementTarget = () => {
   if (!canManageWorld.value) return;
   const target = typeof route.query.open === 'string' ? route.query.open : '';
-  if (target === 'log' || target === 'observer') {
+  if (target === 'log' || target === 'observer' || target === 'replay') {
     openAccessDrawer(target);
   } else if (target === 'ui' || target === 'ribbon') {
     selectSection(target);
@@ -246,6 +258,11 @@ watch(memberManagerVisible, (visible, wasVisible) => {
   }
 });
 
+const openTheaterReplay = () => {
+  if (!props.worldId) return;
+  void router.push({ name: 'theater-replay', params: { worldId: props.worldId } });
+};
+
 const goWorldLobby = () => {
   router.push({ name: 'world-lobby' });
 };
@@ -253,6 +270,10 @@ const goWorldLobby = () => {
 const handleWorldDeleted = () => {
   deletedWorldId = props.worldId;
   goWorldLobby();
+};
+
+const handleOwnershipTransferred = () => {
+  void loadDetail();
 };
 
 const enterWorld = async () => {
@@ -423,6 +444,18 @@ const handleLeaveWorld = () => {
             </footer>
           </section>
 
+          <section v-if="isMember" class="world-console-panel world-console-card">
+            <header class="world-console-card__head">
+              <n-icon size="18"><History /></n-icon>
+              <h2 class="world-console-section-title">小剧场回访</h2>
+            </header>
+            <p class="world-console-section-desc">重播本世界各频道录制的小剧场舞台变化与对白演出。</p>
+            <footer class="world-console-card__foot">
+              <n-button size="small" type="primary" secondary @click="openTheaterReplay">进入回访</n-button>
+              <n-button v-if="canManageWorld" size="small" secondary @click="openAccessDrawer('replay')">管理档案</n-button>
+            </footer>
+          </section>
+
           <section v-if="canManageWorld" class="world-console-panel world-console-card">
             <header class="world-console-card__head">
               <n-icon size="18"><Book /></n-icon>
@@ -528,6 +561,10 @@ const handleLeaveWorld = () => {
           </div>
         </section>
 
+        <section v-else-if="activeSection === 'channel-apps' && canManageWorld" class="world-console-panel world-console-embed">
+          <WorldChannelApps :key="worldId" :world-id="worldId" />
+        </section>
+
         <section v-else-if="activeSection === 'ribbon' && canManageWorld" class="world-console-panel">
           <header class="world-console-section-head">
             <h2 class="world-console-section-title">更多跑团功能</h2>
@@ -575,6 +612,18 @@ const handleLeaveWorld = () => {
                 退出世界
               </n-button>
             </div>
+            <div v-if="isWorldOwner" class="world-console-row world-console-row--danger">
+              <n-icon class="world-console-row__icon" size="20"><ArrowsLeftRight /></n-icon>
+              <div class="world-console-row__text">
+                <div class="world-console-row__title">转移世界所有权</div>
+                <div class="world-console-row__desc">
+                  将世界拥有者身份移交给其他成员。转移后您将降级为管理员，之后可退出世界。
+                </div>
+              </div>
+              <n-button size="small" type="warning" secondary @click="transferOwnerVisible = true">
+                转移所有权
+              </n-button>
+            </div>
           </div>
         </section>
       </template>
@@ -599,6 +648,13 @@ const handleLeaveWorld = () => {
       @deleted="handleWorldDeleted"
     />
     <WorldMemberManager v-if="canManageWorld" :world-id="worldId" v-model:visible="memberManagerVisible" />
+    <WorldTransferOwnerModal
+      v-if="isWorldOwner"
+      :world-id="worldId"
+      :world-name="world?.name"
+      v-model:visible="transferOwnerVisible"
+      @transferred="handleOwnershipTransferred"
+    />
     <component
       :is="worldStatsComponent"
       v-if="canManageWorld && worldStatsComponent"

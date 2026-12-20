@@ -35,6 +35,30 @@ export interface ChannelIForm {
   templateArchived?: boolean;
   mediaOptions?: ChannelIFormMediaOptions;
   bridgePolicy?: ChannelIFormBridgePolicy;
+  /** Set for managed Channel App instances; code/capabilities come from the world app. */
+  app?: ChannelIFormApp;
+}
+
+export interface ChannelIFormApp {
+  worldAppId: string;
+  instanceId: string;
+  appId: string;
+  name: string;
+  version?: string;
+  scope: 'world' | 'channel';
+  worldId: string;
+  ownerChannelId?: string;
+  publicHash?: string;
+  entryUrl?: string;
+  enabled: boolean;
+  available: boolean;
+  readiness?: 'unavailable' | 'pending' | 'needs_config' | 'limited' | 'ready';
+  capabilities: string[];
+  missingCapabilities?: string[];
+  backendStatus: 'none' | 'enabled' | 'config-required' | string;
+  generation?: string;
+  /** The world approved at least one interop import; enables apps.* in the SDK. */
+  interop?: boolean;
 }
 
 export interface ChannelIFormTemplateOverrides {
@@ -58,6 +82,27 @@ export interface ChannelIFormTemplateCatalogItem {
   enabled?: boolean;
   editable?: boolean;
   readOnly?: boolean;
+  appPackage?: boolean;
+  appId?: string;
+  version?: string;
+  sourceType?: 'upload' | 'template' | 'url' | 'market' | string;
+  manifestUrl?: string;
+  autoCheck?: boolean;
+  canRollback?: boolean;
+  update?: {
+    hasUpdate: boolean;
+    currentVersion?: string;
+    latestVersion?: string;
+    latestReleaseUrl?: string;
+    latestDownloadUrl?: string;
+    latestChangelog?: string;
+    latestPublishedAt?: number;
+    prerelease?: boolean;
+    compatible: boolean;
+    compatibilityReason?: string;
+    lastCheckedAt?: number;
+    lastError?: string;
+  };
 }
 
 export interface ChannelIFormBridgePolicy {

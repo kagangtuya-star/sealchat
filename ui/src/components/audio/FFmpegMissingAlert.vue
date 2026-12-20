@@ -3,9 +3,9 @@
     <div class="ffmpeg-missing__icon">
       <n-icon :size="48" :component="MusicalNotesOutline" />
     </div>
-    <h3 class="ffmpeg-missing__title">音频工作台暂不可用</h3>
+    <h3 class="ffmpeg-missing__title">本地音轨暂不可用</h3>
     <p class="ffmpeg-missing__desc">
-      当服务器未检测到 FFmpeg，音频工作台功能已禁用，请参考用户交流群文档进行安装。
+      服务器未检测到 FFmpeg，网络音乐不受影响。
     </p>
     <div class="ffmpeg-missing__action">
       <n-button type="primary" tag="a" :href="downloadUrl" target="_blank" rel="noopener noreferrer">

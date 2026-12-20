@@ -7,6 +7,7 @@ import StageSurfaceIframe from '../src/views/theater/stage/StageSurfaceIframe.vu
 import StageTextOverlay from '../src/views/theater/stage/StageTextOverlay.vue'
 import { planStageObjectRenderBands } from '../src/views/theater/stage/stage-layer-order'
 import { chat } from '@/stores/chat'
+import { checkGroupBands } from './theater-stage-group-bands-browser'
 
 const assert = (condition: unknown, message: string) => { if (!condition) throw new Error(message) }
 const origin = location.origin
@@ -152,6 +153,7 @@ async function run() {
   assert((window as any).iformStops === 1 && !surfaceFrame('background'), 'context change unmounts IForm/Bridge owner')
   app.unmount(); stage.destroy()
   assert(!document.querySelector('iframe'), 'unmount removes frames')
+  await checkGroupBands()
   document.querySelector('#result')!.textContent = 'PASS: surface DOM layering, pointer ownership, camera, iframe identity, local test state, IForm context and cleanup'
 }
 run().catch(error => { document.querySelector('#result')!.textContent = String(error.stack || error) })

@@ -58,6 +58,12 @@ func applyTheaterMutation(ctx context.Context, actorID string, command TheaterMu
 		return nil, err
 	}
 	_, channel, err := requireTheaterPermission(actorID, command.WorldID, command.ChannelID, permission)
+	memberSwitch := command.Type == TheaterMutationSceneApply && command.ChannelID == "" && meta.Source == "http" &&
+		worldRoleEquals(command.WorldID, actorID, model.WorldRoleMember) && !CanSwitchTheaterScene(actorID, command.WorldID, "")
+	publishedOnly := memberSwitch && authorization == theaterMutationAuthorizationDirect
+	if publishedOnly {
+		_, channel, err = requireTheaterPermission(actorID, command.WorldID, "", TheaterPermissionActionTrigger)
+	}
 	delegatedObjectEdit := false
 	if err != nil && authorization == theaterMutationAuthorizationDirect && (command.Type == TheaterMutationObjectUpdate || command.Type == TheaterMutationObjectBatchUpdate) {
 		if _, delegatedChannel, delegatedErr := requireTheaterPermission(actorID, command.WorldID, command.ChannelID, TheaterPermissionObjectEditDelegated); delegatedErr == nil {
@@ -153,6 +159,7 @@ func applyTheaterMutation(ctx context.Context, actorID string, command TheaterMu
 	}
 
 	var result *TheaterMutationResult
+	var musicScene TheaterSceneSnapshot
 	var outcomeErr error
 	createdMutation := false
 	err = model.GetDB().Transaction(func(tx *gorm.DB) error {
@@ -200,6 +207,13 @@ func applyTheaterMutation(ctx context.Context, actorID string, command TheaterMu
 		} else {
 			if err := tx.Where("id = ?", room.ID).First(&current).Error; err != nil {
 				return err
+			}
+		}
+		if publishedOnly {
+			payload := decoded.(*theaterSceneApplyPayload)
+			scene, loadErr := loadTheaterScene(tx, current.ID, payload.SceneID)
+			if loadErr != nil || !scene.Published || payload.Transition != nil || current.ConstructionSceneID != "" {
+				return newTheaterError(TheaterErrorPermissionDenied, "成员只能切换已发布场景", 403, nil)
 			}
 		}
 		if current.Revision != command.ExpectedRevision {
@@ -293,6 +307,9 @@ func applyTheaterMutation(ctx context.Context, actorID string, command TheaterMu
 			return err
 		}
 		result = &TheaterMutationResult{MutationID: command.MutationID, RevisionBefore: command.ExpectedRevision, Revision: nextRevision, Type: command.Type, Payload: resultPayload, Checksum: checksum}
+		if memberSwitch {
+			musicScene = snapshot.Scenes[current.ActiveSceneID]
+		}
 		resultJSON, err := json.Marshal(result)
 		if err != nil {
 			return err
@@ -380,7 +397,7 @@ func applyTheaterMutation(ctx context.Context, actorID string, command TheaterMu
 		if outcomeErr != nil {
 			_ = PublishTheaterMutationNow(ctx, room.ID, command.MutationID)
 		} else {
-			EnqueueTheaterMutation(command.MutationID)
+			EnqueueTheaterMutationForRoom(room.WorldID, room.ChannelID, command.MutationID)
 		}
 	}
 	if outcomeErr != nil {
@@ -389,6 +406,12 @@ func applyTheaterMutation(ctx context.Context, actorID string, command TheaterMu
 	}
 	if createdMutation {
 		RecordTheaterMetric("theater_mutation_total", map[string]string{"type": command.Type, "outcome": "applied"}, 1)
+		if memberSwitch {
+			result.SceneMusic, err = applyMemberSceneMusic(actorID, command, musicScene, result.Revision)
+			if err != nil {
+				result.SceneMusicError = "场景已切换，无法应用场景音乐，请检查频道访问权限和播放状态"
+			}
+		}
 	}
 	return result, nil
 }

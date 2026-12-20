@@ -186,7 +186,7 @@ func logReorderGaps(rows []logOrderedMessage, ids []string) []logReorderGap {
 	return gaps
 }
 
-func checkLogReorderVisibility(tx *gorm.DB, p *model.LogProjectModel, section LogSection, actor string, readAll bool, ids []string) error {
+func checkLogReorderVisibility(tx *gorm.DB, p *model.LogProjectModel, section LogSection, actor string, readAll map[string]bool, ids []string) error {
 	seen := make(map[string]bool, len(ids))
 	unique := make([]string, 0, len(ids))
 	for _, id := range ids {
@@ -220,10 +220,10 @@ func PrepareLogReorderHistory(actor, channel, project, sectionID string) (func(*
 	if err != nil {
 		return nil, err
 	}
-	if section.Source.ChannelID != channel {
+	if !logSectionHasChannel(section, channel) {
 		return nil, logError("PERMISSION_DENIED", "消息不属于当前来源片段")
 	}
-	readAll := CanUserReadAllWhispersInChannel(actor, channel)
+	readAll := logSectionReadAll(actor, section)
 	return func(tx *gorm.DB, ids []string) (LogSection, error) {
 		return section, checkLogReorderVisibility(tx, p, section, actor, readAll, ids)
 	}, nil
@@ -238,7 +238,16 @@ func CaptureLogReorderHistory(tx *gorm.DB, actor, clientOp, channel string, draf
 	if clientOp == "" || draft.History.SourceVersion < 1 || draft.History.SourceVersion > LogMaxVersion {
 		return nil, logError("INVALID_INPUT", "缺少排序历史版本或操作标识")
 	}
-	version, err := lockLogReorderSource(tx, channel)
+	channelVersion, err := lockLogReorderSource(tx, channel)
+	if err != nil {
+		return nil, err
+	}
+	// The section version is the window token: the channel version, or the merged hash.
+	current, err := check(tx, nil)
+	if err != nil {
+		return nil, err
+	}
+	version, err := logSectionSourceVersionDB(tx, current)
 	if err != nil {
 		return nil, err
 	}
@@ -264,7 +273,13 @@ func CaptureLogReorderHistory(tx *gorm.DB, actor, clientOp, channel string, draf
 		if err != nil {
 			return nil, err
 		}
-		if head.Version != version {
+		// Merged sections chain undo per section and channel.
+		if logSectionIsMultiChannel(current) && head.SectionID != draft.SectionID {
+			return nil, logError("NOT_FOUND", "排序历史不可用")
+		}
+		// Heads record their own channel's version, so moves in the other channels of a
+		// merged section do not break this channel's chain. Single channel: same value.
+		if head.Version != channelVersion {
 			return nil, logError("SOURCE_CHANGED", "排序历史的来源版本已变化")
 		}
 		chain = head.Chain
@@ -287,13 +302,18 @@ func (h *LogReorderHistory) Finish(tx *gorm.DB, clientOp string, record map[stri
 	if err != nil {
 		return err
 	}
-	var source model.LogChannelVersionModel
-	if err := tx.Where("channel_id = ?", h.ChannelID).Take(&source).Error; err != nil {
+	channelVersion, err := logSourceVersionDB(tx, h.ChannelID)
+	if err != nil {
 		return err
 	}
-	h.Version = source.Version
+	// The receipt carries the window token (section version); the head keeps the channel version.
+	sectionVersion, err := logSectionSourceVersionDB(tx, LogSection{Source: h.Source})
+	if err != nil {
+		return err
+	}
+	h.Version = channelVersion
 	h.OrderHash = logOrderHash(rows)
-	record["history"] = LogReorderHistoryReceipt{Token: clientOp, SourceVersion: h.Version, Changed: h.OrderHash != h.BeforeOrder || len(h.Placements) != 0}
+	record["history"] = LogReorderHistoryReceipt{Token: clientOp, SourceVersion: sectionVersion, Changed: h.OrderHash != h.BeforeOrder || len(h.Placements) != 0}
 	return nil
 }
 
@@ -427,7 +447,7 @@ func RestoreLogMessageReorder(actor string, input LogReorderRestoreRequest, canR
 
 func sameLogReorderSource(a, b LogSourceSpec) bool {
 	fromEqual := a.FromTime == nil && b.FromTime == nil || a.FromTime != nil && b.FromTime != nil && a.FromTime.Equal(*b.FromTime)
-	return a.ChannelID == b.ChannelID && fromEqual && a.FromExclusive == b.FromExclusive && a.ToTime.Equal(b.ToTime) &&
+	return a.ChannelID == b.ChannelID && slices.Equal(a.ChannelIDs, b.ChannelIDs) && a.MergeMode == b.MergeMode && fromEqual && a.FromExclusive == b.FromExclusive && a.ToTime.Equal(b.ToTime) &&
 		a.IncludeOOC == b.IncludeOOC && a.IncludeArchived == b.IncludeArchived &&
 		slices.Equal(slices.Sorted(slices.Values(a.IdentityIDs)), slices.Sorted(slices.Values(b.IdentityIDs)))
 }

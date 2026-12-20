@@ -123,7 +123,7 @@ func ChannelIFormCreate(c *fiber.Ctx) error {
 	if !canManageIForm(user.ID, channelID) {
 		return wrapErrorStatus(c, fiber.StatusForbidden, nil, "没有权限管理 iForm 控件")
 	}
-	var payload channelIFormCreateRequest
+	payload := channelIFormCreateRequest{DefaultFloating: true}
 	if err := c.BodyParser(&payload); err != nil {
 		return wrapErrorStatus(c, fiber.StatusBadRequest, err, "请求体解析失败")
 	}
@@ -147,8 +147,12 @@ func ChannelIFormUpdate(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	if !canManageIForm(user.ID, channelID) {
-		return wrapErrorStatus(c, fiber.StatusForbidden, nil, "没有权限管理 iForm 控件")
+	canManageChannel := canManageIForm(user.ID, channelID)
+	if !canManageChannel {
+		channel, _ := model.ChannelGet(channelID)
+		if channel == nil || (!service.IsWorldAdmin(channel.WorldID, user.ID) && !pm.CanWithSystemRole(user.ID, pm.PermModAdmin)) {
+			return wrapErrorStatus(c, fiber.StatusForbidden, nil, "没有权限管理 iForm 控件")
+		}
 	}
 	formID := strings.TrimSpace(c.Params("formId"))
 	if formID == "" {
@@ -160,6 +164,11 @@ func ChannelIFormUpdate(c *fiber.Ctx) error {
 	}
 	if form == nil {
 		return wrapErrorStatus(c, fiber.StatusNotFound, nil, "控件不存在")
+	}
+	// World instances use world administration permission in updateChannelIForm;
+	// channel permission remains required for local forms and legacy references.
+	if (form.WorldAppID == "" || form.AppScope != model.ChannelAppScopeWorld) && !canManageChannel {
+		return wrapErrorStatus(c, fiber.StatusForbidden, nil, "没有权限管理 iForm 控件")
 	}
 	var payload channelIFormUpdateRequest
 	if err := c.BodyParser(&payload); err != nil {
@@ -257,6 +266,15 @@ func createChannelIForm(user *model.UserModel, channelID string, payload *channe
 // form) in sourceChannelID. It returns changed=false and the current form when
 // the payload contains no effective updates.
 func updateChannelIForm(user *model.UserModel, form *model.ChannelIFormModel, sourceChannelID string, payload *channelIFormUpdateRequest, body []byte) (*model.ChannelIFormModel, bool, error) {
+	return updateChannelIFormWithBroadcast(user, form, sourceChannelID, payload, body, true)
+}
+
+func updateChannelIFormWithBroadcast(user *model.UserModel, form *model.ChannelIFormModel, sourceChannelID string, payload *channelIFormUpdateRequest, body []byte, broadcast bool) (*model.ChannelIFormModel, bool, error) {
+	if form.WorldAppID != "" && form.AppScope == model.ChannelAppScopeWorld {
+		if user == nil || (!service.IsWorldAdmin(form.WorldID, user.ID) && !pm.CanWithSystemRole(user.ID, pm.PermModAdmin)) {
+			return nil, false, newIFormMutationError(fiber.StatusForbidden, nil, "只有世界管理员可以修改世界应用实例设置")
+		}
+	}
 	formID := form.ID
 	if strings.TrimSpace(form.TemplateRef) != "" && (jsonFieldPresent(body, "url") || jsonFieldPresent(body, "embedCode")) {
 		return nil, false, newIFormMutationError(fiber.StatusBadRequest, nil, "模板引用控件的 URL 和嵌入代码由模板管理")
@@ -271,9 +289,15 @@ func updateChannelIForm(user *model.UserModel, form *model.ChannelIFormModel, so
 	}
 	var updates map[string]interface{}
 	var err error
-	if strings.TrimSpace(form.TemplateRef) != "" {
+	switch {
+	case strings.TrimSpace(form.WorldAppID) != "":
+		// App instance code and capabilities belong to the world app, so its
+		// empty URL/HTML must not hit the legacy validation; any resent
+		// code/capability fields are ignored.
+		updates, err = buildIFormAppInstanceUpdateMap(payload)
+	case strings.TrimSpace(form.TemplateRef) != "":
 		updates, err = buildIFormReferenceUpdateMap(payload, form, body)
-	} else {
+	default:
 		updates, err = buildIFormUpdateMap(payload, form)
 	}
 	if err != nil {
@@ -286,11 +310,34 @@ func updateChannelIForm(user *model.UserModel, form *model.ChannelIFormModel, so
 	if err := model.ChannelIFormUpdate(sourceChannelID, formID, updates); err != nil {
 		return nil, false, newIFormMutationError(fiber.StatusInternalServerError, err, "更新控件失败")
 	}
-	if err := broadcastIFormSnapshotsForFormIDs(user, []string{formID}); err != nil {
-		return nil, false, newIFormMutationError(fiber.StatusInternalServerError, err, "广播更新失败")
+	if broadcast {
+		if err := broadcastIFormSnapshotsForFormIDs(user, []string{formID}); err != nil {
+			return nil, false, newIFormMutationError(fiber.StatusInternalServerError, err, "广播更新失败")
+		}
 	}
 	form, _ = model.ChannelIFormGet(sourceChannelID, formID)
 	return form, true, nil
+}
+
+// updateChannelAppInstanceDisplay updates the display settings of a Channel App
+// instance addressed by its ID. World instances need world administration;
+// channel instances also accept the owner channel's iForm managers.
+func updateChannelAppInstanceDisplay(user *model.UserModel, instanceID string, payload *channelIFormUpdateRequest, body []byte, broadcast bool) (*model.ChannelIFormModel, bool, error) {
+	instance, err := model.ChannelAppInstanceGet(instanceID)
+	if err != nil {
+		return nil, false, newIFormMutationError(fiber.StatusInternalServerError, err, "获取控件失败")
+	}
+	if instance == nil {
+		return nil, false, newIFormMutationError(fiber.StatusNotFound, nil, "应用实例不存在")
+	}
+	allowed := service.IsWorldAdmin(instance.WorldID, user.ID) || pm.CanWithSystemRole(user.ID, pm.PermModAdmin)
+	if instance.AppScope != model.ChannelAppScopeWorld {
+		allowed = allowed || service.CanManageChannelAppInstances(user.ID, instance.ChannelID)
+	}
+	if !allowed {
+		return nil, false, newIFormMutationError(fiber.StatusForbidden, nil, "没有权限修改应用实例设置")
+	}
+	return updateChannelIFormWithBroadcast(user, instance, instance.ChannelID, payload, body, broadcast)
 }
 
 // deleteChannelIForm permanently deletes a form owned by channelID; world-shared
@@ -388,31 +435,41 @@ func ChannelIFormWorldShare(c *fiber.Ctx) error {
 	if err := c.BodyParser(&payload); err != nil {
 		return wrapErrorStatus(c, fiber.StatusBadRequest, err, "请求体解析失败")
 	}
-	if len(payload.FormIDs) == 0 {
-		return wrapErrorStatus(c, fiber.StatusBadRequest, nil, "请至少选择一个控件")
-	}
-	affectedBefore, err := collectAffectedChannelsForForms(payload.FormIDs)
-	if err != nil {
-		return wrapErrorStatus(c, fiber.StatusInternalServerError, err, "计算受影响频道失败")
-	}
-	if err := service.SetWorldSharedChannelIForms(channelID, user.ID, payload.FormIDs, payload.Enabled); err != nil {
-		switch {
-		case errors.Is(err, service.ErrWorldPermission):
-			return wrapErrorStatus(c, fiber.StatusForbidden, nil, "没有权限管理世界共享 iForm")
-		case errors.Is(err, service.ErrWorldNotFound):
-			return wrapErrorStatus(c, fiber.StatusNotFound, nil, "所属世界不存在")
-		default:
-			return wrapErrorStatus(c, fiber.StatusBadRequest, err, err.Error())
-		}
-	}
-	affectedAfter, err := collectAffectedChannelsForForms(payload.FormIDs)
-	if err != nil {
-		return wrapErrorStatus(c, fiber.StatusInternalServerError, err, "计算受影响频道失败")
-	}
-	if err := broadcastIFormSnapshotsForChannels(user, mergeChannelIDs(affectedBefore, affectedAfter)); err != nil {
-		return wrapErrorStatus(c, fiber.StatusInternalServerError, err, "广播更新失败")
+	if err := setChannelIFormWorldShare(user, channelID, payload.FormIDs, payload.Enabled); err != nil {
+		return wrapIFormMutationError(c, err)
 	}
 	return c.JSON(fiber.Map{"message": "操作成功", "enabled": payload.Enabled, "count": len(payload.FormIDs)})
+}
+
+// setChannelIFormWorldShare toggles world sharing of forms owned by channelID.
+// The service checks world administration; every channel that showed the
+// forms before or after the change receives a snapshot.
+func setChannelIFormWorldShare(user *model.UserModel, channelID string, formIDs []string, enabled bool) error {
+	if len(formIDs) == 0 {
+		return newIFormMutationError(fiber.StatusBadRequest, nil, "请至少选择一个控件")
+	}
+	affectedBefore, err := collectAffectedChannelsForForms(formIDs)
+	if err != nil {
+		return newIFormMutationError(fiber.StatusInternalServerError, err, "计算受影响频道失败")
+	}
+	if err := service.SetWorldSharedChannelIForms(channelID, user.ID, formIDs, enabled); err != nil {
+		switch {
+		case errors.Is(err, service.ErrWorldPermission):
+			return newIFormMutationError(fiber.StatusForbidden, nil, "没有权限管理世界共享 iForm")
+		case errors.Is(err, service.ErrWorldNotFound):
+			return newIFormMutationError(fiber.StatusNotFound, nil, "所属世界不存在")
+		default:
+			return newIFormMutationError(fiber.StatusBadRequest, err, err.Error())
+		}
+	}
+	affectedAfter, err := collectAffectedChannelsForForms(formIDs)
+	if err != nil {
+		return newIFormMutationError(fiber.StatusInternalServerError, err, "计算受影响频道失败")
+	}
+	if err := broadcastIFormSnapshotsForChannels(user, mergeChannelIDs(affectedBefore, affectedAfter)); err != nil {
+		return newIFormMutationError(fiber.StatusInternalServerError, err, "广播更新失败")
+	}
+	return nil
 }
 
 func ChannelIFormMigrate(c *fiber.Ctx) error {
@@ -465,6 +522,11 @@ func ChannelIFormMigrate(c *fiber.Ctx) error {
 	}
 	if len(selected) == 0 {
 		return wrapErrorStatus(c, fiber.StatusBadRequest, nil, "未找到可迁移的控件")
+	}
+	for _, form := range selected {
+		if strings.TrimSpace(form.WorldAppID) != "" {
+			return wrapErrorStatus(c, fiber.StatusBadRequest, nil, "频道应用实例不能复制或迁移，请在目标频道安装世界应用")
+		}
 	}
 	summary := []fiber.Map{}
 	for _, targetID := range targets {
@@ -545,7 +607,7 @@ func resolveEffectiveIFormForMutation(channelID, formID string) (*model.ChannelI
 		if sourceChannelID == "" {
 			sourceChannelID = strings.TrimSpace(item.SourceChannelID)
 		}
-		if sourceChannelID == "" {
+		if sourceChannelID == "" && !(item.WorldAppID != "" && item.AppScope == model.ChannelAppScopeWorld) {
 			return nil, "", nil
 		}
 		return item.ChannelIFormModel, sourceChannelID, nil
@@ -886,6 +948,34 @@ func buildIFormUpdateMap(payload *channelIFormUpdateRequest, current *model.Chan
 	if strings.TrimSpace(finalURL) == "" && strings.TrimSpace(finalEmbed) == "" {
 		return nil, errors.New("需要保留 URL 或嵌入代码")
 	}
+	applyIFormDisplayUpdates(payload, updates)
+	if payload.BridgePolicy != nil {
+		updates["bridge_policy"] = normalizeBridgePolicy(payload.BridgePolicy)
+	}
+	return updates, nil
+}
+
+// buildIFormAppInstanceUpdateMap accepts only the display fields of a Channel
+// App instance. Instance names follow CreateChannelAppInstance's limit.
+func buildIFormAppInstanceUpdateMap(payload *channelIFormUpdateRequest) (map[string]interface{}, error) {
+	updates := map[string]interface{}{}
+	if payload.Name != nil {
+		name := strings.TrimSpace(*payload.Name)
+		if name == "" {
+			return nil, errors.New("名称不能为空")
+		}
+		if utf8.RuneCountInString(name) > 100 {
+			return nil, errors.New("名称长度不能超过100字符")
+		}
+		updates["name"] = name
+	}
+	applyIFormDisplayUpdates(payload, updates)
+	return updates, nil
+}
+
+// applyIFormDisplayUpdates copies the size/state/media fields shared by
+// standalone forms and app instances.
+func applyIFormDisplayUpdates(payload *channelIFormUpdateRequest, updates map[string]interface{}) {
 	if payload.DefaultWidth != nil {
 		updates["default_width"] = sanitizeSize(*payload.DefaultWidth, defaultEmbedWidth)
 	}
@@ -907,10 +997,6 @@ func buildIFormUpdateMap(payload *channelIFormUpdateRequest, current *model.Chan
 	if payload.MediaOptions != nil {
 		updates["media_options"] = normalizeMediaOptions(*payload.MediaOptions)
 	}
-	if payload.BridgePolicy != nil {
-		updates["bridge_policy"] = normalizeBridgePolicy(payload.BridgePolicy)
-	}
-	return updates, nil
 }
 
 func normalizeURL(raw string) (string, error) {
@@ -1193,6 +1279,15 @@ func convertIFormViewToProtocol(item *service.ChannelIFormView) *protocol.Channe
 	protoItem.TemplateName = item.TemplateName
 	protoItem.TemplateMissing = item.TemplateMissing
 	protoItem.TemplateArchived = item.TemplateArchived
+	if app := item.App; app != nil {
+		protoItem.App = &protocol.ChannelIFormApp{
+			WorldAppID: app.WorldAppID, InstanceID: app.InstanceID, AppID: app.AppID, Name: app.Name, Version: app.Version,
+			Scope: app.Scope, WorldID: app.WorldID, OwnerChannelID: app.OwnerChannelID, PublicHash: app.PublicHash,
+			EntryURL: app.EntryURL, Enabled: app.Enabled, Available: app.Available, Readiness: app.Readiness,
+			Capabilities: append([]string{}, app.Capabilities...), MissingCapabilities: app.MissingCapabilities,
+			BackendStatus: app.BackendStatus, Generation: app.Generation, Interop: app.Interop,
+		}
+	}
 	return protoItem
 }
 

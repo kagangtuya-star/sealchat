@@ -6,20 +6,24 @@
 
 | 位置 | 内容 |
 | --- | --- |
-| `model/channel_workbench.go` | `channel_workbenches` 表（每频道一行）与 CAS 写入 |
+| `model/channel_workbench.go` | 频道当前设计、设计表、旧布局回填与 CAS 写入 |
+| `service/channel_workbench_design.go` | 设计可见性、管理与全员切换 |
 | `service/channel_workbench.go` | 布局 schema、校验 / 迁移、权限、展示状态、复制频道 |
 | `api/channel_workbench.go` | REST 与 WS 失效通知 |
 | `ui/src/features/channel-workbench/` | 前端协议、网格操作、导入导出、宿主组件 |
 
-## 1. 三类状态
+## 1. 频道与设计状态
 
 | 状态 | 存储 | 版本 | 谁能改 |
 | --- | --- | --- | --- |
-| 布局定义 | `channel_workbenches.layout_json` | `layoutRevision` | 管理者（世界管理员、拥有频道“管理信息”权限者、平台管理员） |
-| GM 展示状态 | `channel_workbenches.presentation_json` | `presentationRevision` | 同上 |
+| 当前设计 | `channel_workbenches.active_design_id` | `switchRevision` | 管理者（世界管理员、拥有频道“管理信息”权限者、平台管理员） |
+| 布局定义 | `channel_workbench_designs.layout_json` | `layoutRevision` | 同上 |
+| GM 展示状态 | `channel_workbench_designs.presentation_json` | `presentationRevision` | 同上 |
 | 本地显示状态 | 浏览器 localStorage | — | 每个用户自己 |
 
 本地状态：`sealchat:workbench-view:v1:<userId>:<channelId>`（折叠、展开、移动端标签、已退出的聚焦）、`sealchat:workbench-draft:v1:<userId>:<channelId>`（未保存的设计草稿）、`sealchat:workbench-device:v1:<userId>`（浏览布局手动选择 `desktop` / `mobile`；缺省为自动，对该用户在本浏览器的所有布局频道生效）、`sealchat:workbench-floating-windows:v2:<userId>:<worldId>:<channelId>`（固定弹出的个人浮窗，由 Floating Host 持久化；临时弹出不持久化）。固定浮窗属于用户本地状态，账号之间隔离；无用户 ID 时不恢复或保存，不迁移缺少 owner 信息的旧 v1 浮窗。
+
+首次升级通过 `channel_workbench_designs_v1` 回填「默认」，保留旧字段但不再写入。初始设计 ID 等于频道 ID，沿用原本地键；其他设计把上述键中的频道段换成整体 URL 编码的 `channelId:designId`。个人临时选择只在当前频道会话内有效，不持久化。设备偏好仍按用户共享。
 
 ## 2. 布局 schema（version 1）
 
@@ -91,12 +95,20 @@
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/v1/channels/:id/workbench` | 读取视图。非管理者只收到当前对其可见的面板，展示状态只含聚焦（不含操作者与显隐表） |
-| PUT | `/api/v1/channels/:id/workbench/layout` | `{ layout, baseRevision }`，CAS；冲突返回 409 `{ message, layoutRevision }` |
+| GET | `/api/v1/channels/:id/workbench` | 可选 `?designId=...`，默认读取频道当前设计。非管理者只收到可见面板和聚焦（不含操作者与显隐表） |
+| POST | `/api/v1/channels/:id/workbench/designs` | `{ name, copyFrom?, userSelectable? }`，默认空白、不可自选。复制只取已保存布局。每频道最多 64 套，名称 1 到 24 字且不重名 |
+| PATCH | `/api/v1/channels/:id/workbench/designs/:designId` | `{ name?, userSelectable?, move?: 'up'\|'down' }` |
+| DELETE | `/api/v1/channels/:id/workbench/designs/:designId` | 不允许删除当前设计或最后一个设计 |
+| POST | `/api/v1/channels/:id/workbench/switch` | `{ designId }`，切换全员；重复选择当前设计为重新同步 |
+| PUT | `/api/v1/channels/:id/workbench/layout` | `{ designId, layout, baseRevision }`，CAS；冲突返回 409 `{ message, layoutRevision }` |
 | PUT | `/api/v1/channels/:id/workbench/mode` | `{ displayMode: '' \| 'workbench' }`，变化时广播频道树失效 |
 | POST | `/api/v1/channels/:id/workbench/presentation` | `{ action: 'visibility', panelId, visibility: 'shown'\|'hidden'\|'default' }`、`{ action: 'spotlight', panelId, reveal? }`、`{ action: 'clear-spotlight' }`、`{ action: 'reset' }` |
 
-WS 事件 `channel-workbench-updated`（`channelWorkbench: { channelId, layoutRevision, presentationRevision, reason, operatorId }`）只是失效通知，客户端重新 GET，隐藏面板不会经广播泄露。聚焦隐藏面板必须带 `reveal: true`，会同时把它设为对玩家显示；隐藏正在聚焦的面板会结束聚焦。复制频道时复制布局与展示形态，不复制展示状态。
+GET 返回 `designs: [{id, name, userSelectable}]`、`activeDesignId`、`switchRevision` 和实际读取的 `designId`，只含一套布局。玩家只能列出和读取当前设计或允许自选的设计，其他设计返回 404。写操作仅限管理者，设计管理操作返回 `{designId, switchRevision}`。布局及演示写入均应带 `designId`，首次全员切换或重新同步后省略将返回 409。编辑、保存、单设计导入导出不会改变全员选择。
+
+WS 事件 `channel-workbench-switched` 的 `channelWorkbench` 包含 `{channelId, activeDesignId, switchRevision, operatorId}`。所有浏览者清除临时选择并重新 GET；编辑者保留编辑目标。重连时通过 `switchRevision` 补偿漏掉的切换。实际切换至另一设计时清除目标设计的旧聚焦，保留各自的显隐状态。
+
+`channel-workbench-updated`（`channelWorkbench: { channelId, layoutRevision, presentationRevision, reason, operatorId }`）只是失效通知，`reason=designs` 表示列表变化。不同设计间不可比较布局或演示版本。客户端按自身权限重新 GET；自选目标被删除或撤权时回到频道当前设计。聚焦隐藏面板必须带 `reveal: true`，会同时把它设为对玩家显示；隐藏正在聚焦的面板会结束聚焦。复制频道时复制全部设计、开放设置、顺序及当前选择，不复制演示状态。
 
 隐藏只是展示控制，不是资源权限：被引用的资源仍由各自的 Internal Surface / Embed 权限检查。
 

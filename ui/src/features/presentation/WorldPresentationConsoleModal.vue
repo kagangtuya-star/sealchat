@@ -10,6 +10,7 @@ const show = defineModel<boolean>('show', { required: true })
 const emit = defineEmits<{ saved: [revision: string] }>()
 const dialog = useDialog()
 const workspace = ref<InstanceType<typeof WorldPresentationWorkspace> | null>(null)
+const compact = ref(false)
 
 const requestClose = () => {
   if (workspace.value?.isSaving()) return
@@ -46,10 +47,11 @@ const handleEscape = (event: KeyboardEvent) => {
     :auto-focus="false"
     :trap-focus="false"
     :close-on-esc="false"
+    :block-scroll="!compact"
     @update:show="value => { if (!value) requestClose() }"
   >
-    <div class="wp-console-shell" role="dialog" aria-modal="true" aria-label="演出与特效" @keydown.esc="handleEscape">
-      <WorldPresentationWorkspace ref="workspace" :world-id="worldId" :live="live" @saved="emit('saved', $event)">
+    <div class="wp-console-shell" :class="{ 'is-compact': compact }" role="dialog" :aria-modal="!compact" aria-label="演出管理器" @keydown.esc="handleEscape">
+      <WorldPresentationWorkspace ref="workspace" v-model:compact="compact" :world-id="worldId" :live="live" @saved="emit('saved', $event)" @close="requestClose">
         <template #header-extra>
           <n-button quaternary circle size="small" :disabled="workspace?.isSaving()" aria-label="关闭演出控制台" title="关闭" @click="requestClose">
             <template #icon><n-icon><X /></n-icon></template>
@@ -65,10 +67,14 @@ const handleEscape = (event: KeyboardEvent) => {
   width: min(1240px, calc(100vw - 48px));
   height: min(820px, calc(100dvh - 48px));
   border: 1px solid var(--sc-border-strong);
-  border-radius: 14px;
+  border-radius: 8px;
   background: var(--sc-bg-surface);
   box-shadow: 0 24px 80px rgba(0, 0, 0, .28);
 }
+.wp-console-shell.is-compact { position:fixed; top:12px; right:12px; width:min(420px,calc(100vw - 24px)); height:min(580px,calc(100dvh - 24px)); }
+:global(.n-modal-container:has(.wp-console-shell.is-compact) .n-modal-body-wrapper) { pointer-events:none; }
+:global(.n-modal-container:has(.wp-console-shell.is-compact) .n-modal-mask) { display:none; }
+.wp-console-shell.is-compact { pointer-events:auto; }
 
 @media (max-width: 640px) {
   .wp-console-shell {

@@ -343,7 +343,7 @@ const handleSelect = async (key: string | number) => {
             type="button"
             class="sc-icon-button sc-search-button"
             :class="{ 'is-active': embedPanelActive }"
-            aria-label="频道嵌入窗"
+            aria-label="频道应用"
             :disabled="embedPanelDisabled"
             @click="emit('open-embed-panel')"
           >
@@ -351,7 +351,7 @@ const handleSelect = async (key: string | number) => {
             <n-icon :component="BrowsersOutline" size="16" />
           </button>
         </template>
-        <span>频道嵌入窗</span>
+        <span>频道应用</span>
       </n-tooltip>
 
       <n-tooltip placement="bottom" trigger="hover">

@@ -123,6 +123,7 @@ type TheaterPackageAppearanceAsset struct {
 	Width                int                 `json:"width"`
 	Height               int                 `json:"height"`
 	DurationMS           int64               `json:"durationMs,omitempty"`
+	LoopCount            *int                `json:"loopCount,omitempty"`
 	SourceAttachmentID   string              `json:"sourceAttachmentId"`
 	DisplayAttachmentID  string              `json:"displayAttachmentId,omitempty"`
 	FallbackAttachmentID string              `json:"fallbackAttachmentId,omitempty"`
@@ -261,6 +262,16 @@ func theaterPackageStorageDir() string {
 }
 
 func runTheaterPackageWorker(ctx context.Context) {
+	runPackageQueue(ctx, cleanupExpiredTheaterPackageJobs, func() error {
+		job, err := acquireNextTheaterPackageJob()
+		if err != nil || job == nil {
+			return err
+		}
+		return processTheaterPackageJob(ctx, job)
+	}, "theater package")
+}
+
+func runPackageQueue(ctx context.Context, cleanup, processNext func() error, name string) {
 	ticker := time.NewTicker(time.Second)
 	cleanupTicker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
@@ -270,18 +281,12 @@ func runTheaterPackageWorker(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-cleanupTicker.C:
-			_ = cleanupExpiredTheaterPackageJobs()
+			if err := cleanup(); err != nil {
+				log.Printf("%s: 清理任务失败: %v", name, err)
+			}
 		case <-ticker.C:
-			job, err := acquireNextTheaterPackageJob()
-			if err != nil {
-				log.Printf("theater package: 获取任务失败: %v", err)
-				continue
-			}
-			if job == nil {
-				continue
-			}
-			if err := processTheaterPackageJob(ctx, job); err != nil {
-				log.Printf("theater package: 任务 %s 失败: %v", job.ID, err)
+			if err := processNext(); err != nil {
+				log.Printf("%s: 处理任务失败: %v", name, err)
 			}
 		}
 	}

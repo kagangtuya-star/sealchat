@@ -96,7 +96,7 @@ func initConfigWithDB() configInitResult {
 
 	if dbConfig != nil && dbConfig.ConfigJSON != "" {
 		// 从数据库恢复配置
-		var config utils.AppConfig
+		config := utils.AppConfig{QoS: utils.DefaultQoSConfig()}
 		if err := json.Unmarshal([]byte(dbConfig.ConfigJSON), &config); err != nil {
 			log.Printf("[配置] 解析数据库配置失败: %v，使用默认配置", err)
 			config := utils.ReadConfig()
@@ -249,7 +249,7 @@ func handleConfigRollback(version int64) {
 	}
 
 	// 解析配置
-	var config utils.AppConfig
+	config := utils.AppConfig{QoS: utils.DefaultQoSConfig()}
 	if err := json.Unmarshal([]byte(history.ConfigJSON), &config); err != nil {
 		log.Fatalf("解析配置失败: %v", err)
 	}

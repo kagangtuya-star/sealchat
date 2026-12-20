@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from 'vue'
 import { NButton, NIcon, NTooltip } from 'naive-ui'
-import { PlayerSkipForward, X } from '@vicons/tabler'
+import { PlayerPlay, PlayerSkipForward, X } from '@vicons/tabler'
 import RichTextContent from '@/components/rich-text/RichTextContent.vue'
 import TheaterMediaFxVisual from '@/components/theater-presentation/TheaterMediaFxVisual.vue'
 import { resolveAttachmentUrl } from '@/composables/useAttachmentResolver'
@@ -38,12 +38,19 @@ const props = defineProps<{
   controllerTemplate?: DialogueControllerTemplate | null
   canDragPortraits?: boolean
   savePortraitPosition?: (key: string, position: DialoguePosition) => Promise<void>
+  replayMode?: boolean
+  attachmentResolver?: (value?: string) => string
 }>()
+
+const resolvedAttachmentUrl = (value?: string) => (
+  props.attachmentResolver ? props.attachmentResolver(value) : resolveAttachmentUrl(value)
+)
 
 const rootRef = ref<HTMLElement | null>(null)
 const bodyRef = ref<HTMLElement | null>(null)
 const bodyContentRef = ref<HTMLElement | null>(null)
 const richTextRef = ref<InstanceType<typeof RichTextContent> | null>(null)
+const portraitRef = ref<HTMLElement | null>(null)
 const visibleInViewport = ref(true)
 const snapshot = ref<TheaterDialogueRuntimeSnapshot>(props.runtime.getSnapshot())
 const livePresentation = ref<ReturnType<typeof resolveTheaterDialoguePresentation> | null>(null)
@@ -160,12 +167,24 @@ let trackedPortraitMessageId = ''
 let portraitGateMessageId = ''
 let pendingPortraitKey = ''
 let settledPortraitKey = ''
+let portraitGateTimer: ReturnType<typeof setTimeout> | null = null
+const enteringPortraits = new WeakSet<Element>()
 
 const releasePortraitPlaybackGate = (settledKey?: string, settledMessageId?: string) => {
+  if (portraitGateTimer !== null) clearTimeout(portraitGateTimer)
+  portraitGateTimer = null
   portraitPlaybackGate.value = false
   portraitGateMessageId = ''
   pendingPortraitKey = ''
   props.runtime.setPlaybackPaused(false, settledKey, settledMessageId)
+}
+
+const reconcilePortraitPlaybackGate = () => {
+  const element = portraitRef.value
+  if (!portraitPlaybackGate.value || !element || enteringPortraits.has(element)) return
+  if (element.dataset.portraitKey !== pendingPortraitKey || element.dataset.messageId !== portraitGateMessageId) return
+  settledPortraitKey = pendingPortraitKey
+  releasePortraitPlaybackGate(settledPortraitKey, portraitGateMessageId)
 }
 
 watch(
@@ -177,8 +196,9 @@ watch(
   ([messageId, nextPortraitKey, canGate]) => {
     if (!messageId) {
       trackedPortraitMessageId = ''
-      settledPortraitKey = ''
       releasePortraitPlaybackGate()
+      // A reset and replacement can share one render and retain the portrait DOM.
+      void nextTick(() => { if (!current.value) settledPortraitKey = '' })
       return
     }
 
@@ -189,6 +209,13 @@ watch(
         portraitGateMessageId = messageId
         pendingPortraitKey = nextPortraitKey
         props.runtime.setPlaybackPaused(true)
+        if (portraitGateTimer !== null) clearTimeout(portraitGateTimer)
+        portraitGateTimer = setTimeout(() => {
+          if (current.value?.message.messageId !== portraitGateMessageId) return
+          settledPortraitKey = portraitKey.value
+          releasePortraitPlaybackGate(settledPortraitKey, portraitGateMessageId)
+        }, portraitFadeDurationMs.value + 100)
+        void nextTick(reconcilePortraitPlaybackGate)
         return
       }
       if (!canGate) {
@@ -229,6 +256,7 @@ const resolveEnteredPortraitState = (element: Element) => {
 }
 
 const handlePortraitAfterEnter = (element: Element) => {
+  enteringPortraits.delete(element)
   const { portraitKey: enteredPortraitKey, messageId: enteredMessageId } = resolveEnteredPortraitState(element)
   if (!enteredPortraitKey || !enteredMessageId) return
   if (portraitPlaybackGate.value) {
@@ -237,20 +265,14 @@ const handlePortraitAfterEnter = (element: Element) => {
     releasePortraitPlaybackGate(enteredPortraitKey, enteredMessageId)
     return
   }
+  if (enteredMessageId !== message.value?.messageId || enteredPortraitKey !== portraitKey.value) return
   settledPortraitKey = enteredPortraitKey
   props.runtime.setPlaybackPaused(false, enteredPortraitKey, enteredMessageId)
 }
 
-const handlePortraitEnterCancelled = () => {
-  const messageId = current.value?.message.messageId || ''
-  if (
-    canGatePlaybackForPortrait.value
-    && portraitPlaybackGate.value
-    && messageId === portraitGateMessageId
-    && portraitKey.value
-  ) return
-  settledPortraitKey = portraitKey.value
-  releasePortraitPlaybackGate(portraitKey.value, messageId)
+const handlePortraitEnterCancelled = (element: Element) => {
+  enteringPortraits.delete(element)
+  void nextTick(reconcilePortraitPlaybackGate)
 }
 const narrationStyle = computed<CSSProperties>(() => ({
   backgroundColor: resolveTheaterBackdropColor(
@@ -276,21 +298,8 @@ type TheaterRichRevealNode = {
   [key: string]: unknown
 }
 
-const hasRubyContent = computed(() => {
-  if (!richContent.value) return false
-  try {
-    const visit = (node: TheaterRichRevealNode): boolean => (
-      Boolean(node.marks?.some((mark) => mark?.type === 'ruby'))
-      || Boolean(node.content?.some(visit))
-    )
-    return visit(JSON.parse(richContent.value) as TheaterRichRevealNode)
-  } catch {
-    return false
-  }
-})
-
 const revealedRichContent = computed(() => {
-  if (!richContent.value || !typing.value || useRichPlayback.value || !hasRubyContent.value) return richContent.value
+  if (!richContent.value || !typing.value || useRichPlayback.value) return richContent.value
   try {
     let remaining = current.value?.revealedCharacters || 0
     const revealNode = (node: TheaterRichRevealNode): TheaterRichRevealNode | null => {
@@ -306,7 +315,13 @@ const revealedRichContent = computed(() => {
         remaining -= 1
         return { ...node }
       }
-      if (!node.content?.length) return null
+      if (!node.content?.length) {
+        if (remaining <= 0) return null
+        if (node.type === 'mention' || node.type === 'satoriMention') {
+          remaining -= Array.from(`@${node.attrs?.name || node.attrs?.id || '用户'}`).length
+        }
+        return { ...node }
+      }
       const content: TheaterRichRevealNode[] = []
       for (const child of node.content) {
         const revealed = revealNode(child)
@@ -314,6 +329,7 @@ const revealedRichContent = computed(() => {
         if (remaining <= 0) break
       }
       if (node.type !== 'doc' && content.length === 0) return null
+      if (node.type === 'paragraph' || node.type === 'heading' || node.type === 'listItem') remaining -= 1
       return { ...node, content }
     }
     const revealed = revealNode(JSON.parse(richContent.value) as TheaterRichRevealNode)
@@ -326,10 +342,40 @@ const useRichPlayback = computed(() => {
   if (!richContent.value) return false
   return hasTheaterDialoguePerformanceContent(message.value)
 })
-const showRichContent = computed(() => Boolean(
-  richContent.value && (!typing.value || useRichPlayback.value || hasRubyContent.value),
+const showRichContent = computed(() => Boolean(richContent.value))
+const waitingCount = computed(() => snapshot.value.queue.waiting.length)
+const skipLabel = computed(() => waitingCount.value ? `跳至最新对白（待播放 ${waitingCount.value} 条）` : '显示完整对白')
+const waitingForClick = ref(false)
+const delegatedMessageId = computed(() => (
+  typing.value && !portraitPlaybackGate.value && hasTheaterDialoguePerformanceContent(message.value)
+    ? message.value?.messageId
+    : undefined
 ))
-const mediaActive = computed(() => Boolean(current.value && typing.value && visibleInViewport.value))
+watch([delegatedMessageId, richContent], () => { waitingForClick.value = false }, { flush: 'sync' })
+
+// 只检查实时演出的指令是否推进，不对长对白、显式停顿或等待点击设总时限。
+watch([delegatedMessageId, richContent, waitingForClick], ([messageId, , waiting], _, onCleanup) => {
+  if (!messageId || waiting || props.replayMode) return
+  let lastIndex: number | undefined
+  const timer = setInterval(() => {
+    if (messageId !== delegatedMessageId.value || waitingForClick.value) return
+    const progress = richTextRef.value?.getPlaybackProgress()
+    if (document.hidden || progress?.waitingForClick || progress?.delaying) {
+      lastIndex = undefined
+      return
+    }
+    if (progress && progress.instructionIndex !== lastIndex) {
+      lastIndex = progress.instructionIndex
+      return
+    }
+    clearInterval(timer)
+    logTheaterDialogueDebug('overlay.player-stalled', { messageId, lastIndex })
+    props.runtime.completeCurrent(messageId)
+  }, 15_000)
+  onCleanup(() => clearInterval(timer))
+}, { immediate: true })
+// Media keeps playing while the dialogue is visible, independently of text reveal.
+const mediaActive = computed(() => Boolean(current.value && visibleInViewport.value))
 const speakerColor = computed(() => {
   if (props.controller?.enabled) return presentation.value.dialogue.contentColor
   if (props.textOverrides?.speakerColor) return props.textOverrides.speakerColor
@@ -434,8 +480,14 @@ const frameStyle = computed<CSSProperties | undefined>(() => frame.value
   ? { ...layerStyle(frame.value), zIndex: '1' }
   : undefined)
 
-const completeCurrent = () => {
+const completeCurrent = (event?: MouseEvent) => {
+  const target = event?.target
+  if (target instanceof Element && target.closest('a, button, .tiptap-spoiler, .tiptap-ruby[data-ruby-spoiler="true"]')) {
+    event?.stopPropagation()
+    return
+  }
   if (!typing.value) return
+  event?.stopPropagation()
   const messageId = message.value?.messageId
   if (!messageId) return
   richTextRef.value?.skip()
@@ -447,8 +499,9 @@ const skip = () => {
   props.runtime.skip()
 }
 
-const handleRichPlaybackState = (state: { completed: boolean }) => {
+const handleRichPlaybackState = (state: { waiting: boolean; completed: boolean }) => {
   const messageId = message.value?.messageId
+  waitingForClick.value = Boolean(delegatedMessageId.value && state.waiting)
   logTheaterDialogueDebug('overlay.player-state', { messageId: messageId || null, typing: typing.value, ...state })
   if (!state.completed || !typing.value || !messageId) return
   props.runtime.completeCurrent(messageId)
@@ -496,7 +549,7 @@ const refreshLivePresentation = () => {
     livePresentation.value = resolveTheaterDialoguePresentation(targetMessage, props.characterSnapshot)
     livePresentationContextKey = targetContextKey
   }
-  if (!targetActor?.identityId) return
+  if (props.replayMode || !targetActor?.identityId) return
 
   void appearanceCache.resolve(props.worldId, props.channelId, {
     identityId: targetActor.identityId,
@@ -582,14 +635,15 @@ onBeforeUnmount(() => {
   >
     <div v-if="!textOnly && current && narration.enabled" class="theater-dialogue-narration" :style="narrationStyle" />
     <div class="theater-composition">
-      <TheaterDialogueResidents v-if="controller?.enabled && controllerTemplate && savePortraitPosition" :runtime="runtime" :world-id="worldId" :channel-id="channelId" :controller="controller" :template="controllerTemplate" :can-drag="canDragPortraits === true" :save-position="savePortraitPosition" />
+      <TheaterDialogueResidents v-if="controller?.enabled && controllerTemplate && savePortraitPosition" :runtime="runtime" :world-id="worldId" :channel-id="channelId" :controller="controller" :template="controllerTemplate" :can-drag="canDragPortraits === true" :save-position="savePortraitPosition" :replay-mode="replayMode" :attachment-resolver="resolvedAttachmentUrl" />
       <Transition
         name="theater-portrait-fade"
         appear
+        @before-enter="(element: Element) => enteringPortraits.add(element)"
         @after-enter="handlePortraitAfterEnter"
         @enter-cancelled="handlePortraitEnterCancelled"
       >
-        <div v-if="current && !textOnly && portrait && !narration.enabled" :key="portraitKey" :data-portrait-key="portraitKey" :data-message-id="message?.messageId || ''" class="theater-dialogue-portrait" :style="portraitStyle">
+        <div v-if="current && !textOnly && portrait && !narration.enabled" ref="portraitRef" :key="portraitKey" :data-portrait-key="portraitKey" :data-message-id="message?.messageId || ''" class="theater-dialogue-portrait" :style="portraitStyle">
           <!-- Media FX lives on an inner wrapper: the layer element keeps its layout transform
                and the portrait fade, and motion never pauses or replays dialogue playback. -->
           <TheaterMediaFxVisual
@@ -598,6 +652,7 @@ onBeforeUnmount(() => {
             :reduced-motion="snapshot.reducedMotion"
             :playback-rate="portrait.playbackRate"
             :active="mediaActive"
+            :attachment-resolver="resolvedAttachmentUrl"
           />
           <div
             v-for="decoration in portraitDecorations"
@@ -611,6 +666,7 @@ onBeforeUnmount(() => {
               :reduced-motion="snapshot.reducedMotion"
               :playback-rate="decoration.playbackRate"
               :active="mediaActive"
+              :attachment-resolver="resolvedAttachmentUrl"
             />
           </div>
         </div>
@@ -625,6 +681,7 @@ onBeforeUnmount(() => {
             :reduced-motion="snapshot.reducedMotion"
             :playback-rate="frame.playbackRate"
             :active="mediaActive"
+            :attachment-resolver="resolvedAttachmentUrl"
           />
         </div>
         <div class="theater-dialogue-content" @click="completeCurrent">
@@ -642,7 +699,7 @@ onBeforeUnmount(() => {
                 :autoplay="useRichPlayback && typing"
                 :debug-playback="isTheaterBridgeDebugEnabled()"
                 :characters-per-second="presentation.dialogue.charactersPerSecond"
-                :attachment-resolver="resolveAttachmentUrl"
+                :attachment-resolver="resolvedAttachmentUrl"
                 @state-change="handleRichPlaybackState"
                 @completed="handleRichPlaybackCompleted"
               />
@@ -651,17 +708,20 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </section>
-      <div v-if="current && !textOnly" class="theater-dialogue-controls" :style="dialogueControlsStyle">
+      <div v-if="current && (!textOnly || waitingForClick)" class="theater-dialogue-controls" :style="dialogueControlsStyle">
         <div class="theater-dialogue-actions">
-          <n-tooltip trigger="hover">
+          <n-button v-if="waitingForClick" circle aria-label="继续播放对白" title="继续播放对白" @click.stop="richTextRef?.continuePlayback()">
+            <template #icon><n-icon><PlayerPlay /></n-icon></template>
+          </n-button>
+          <n-tooltip v-if="!textOnly" trigger="hover">
             <template #trigger>
-              <n-button quaternary circle aria-label="跳过当前对话" @click.stop="skip">
+              <n-button quaternary circle :aria-label="skipLabel" @click.stop="skip">
                 <template #icon><n-icon><PlayerSkipForward /></n-icon></template>
               </n-button>
             </template>
-            跳过
+            {{ skipLabel }}
           </n-tooltip>
-          <n-tooltip trigger="hover">
+          <n-tooltip v-if="!textOnly" trigger="hover">
             <template #trigger>
               <n-button quaternary circle aria-label="关闭对话框" @click.stop="props.runtime.close()">
                 <template #icon><n-icon><X /></n-icon></template>

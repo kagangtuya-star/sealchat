@@ -430,6 +430,8 @@ export interface S3StorageConfig {
   ttsEnabled?: boolean;
   fontsEnabled?: boolean | null;
   theaterEnabled?: boolean | null;
+  /** Channel App public trees; opt-in, unset means local + gateway. */
+  embedAssetsEnabled?: boolean | null;
   endpoint?: string;
   region?: string;
   bucket?: string;
@@ -467,6 +469,12 @@ export interface BackupConfig {
   path: string;
   s3Enabled: boolean;
   s3Prefix: string;
+}
+
+export interface TheaterS3LibraryServerConfig {
+  enabled: boolean;
+  prefix: string;
+  scope: 'world' | 'shared';
 }
 
 export interface SQLiteConfig {
@@ -772,6 +780,7 @@ export interface ServerConfig {
   pageTitle?: string;
   pageDescription?: string;
   faviconAttachmentId?: string;
+  qos?: { enabled: boolean; bandwidthMbps: number };
   chatHistoryPersistentDays: number;
   messageSortBasis?: 'typing_start' | 'send_time';
   imageSizeLimit: number;
@@ -795,6 +804,7 @@ export interface ServerConfig {
   sqlite?: SQLiteConfig;
   audio?: ServerAudioConfig;
   storage?: ServerStorageConfig;
+  theaterMedia?: { s3Library?: TheaterS3LibraryServerConfig; [key: string]: unknown };
   ffmpegAvailable?: boolean;
   audioImportEnabled?: boolean;
   loginBackground?: LoginBackgroundConfig;

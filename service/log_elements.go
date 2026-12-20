@@ -55,6 +55,13 @@ func validateLogDraftStyle(d *LogDraft, userID string) error {
 		}
 	}
 	for key, v := range d.ThemeTokens {
+		// Renderer-level channel marker tokens work with any style package.
+		if valid, known := validLogRendererToken(key, v); known {
+			if !valid {
+				return logTemplateError()
+			}
+			continue
+		}
 		base, ok := p.Tokens[key]
 		if !ok {
 			return logTemplateError()

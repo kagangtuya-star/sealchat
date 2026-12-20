@@ -3,6 +3,7 @@ export const THEATER_CHARACTER_PORTRAIT_EMBED_SETTINGS_KEY = 'theater-character-
 export interface TheaterCharacterPortraitEmbedSettings {
   version: 1
   identityId: string
+  variantId?: string
 }
 
 export const normalizeTheaterCharacterPortraitEmbedSettings = (input: unknown): TheaterCharacterPortraitEmbedSettings => {
@@ -11,5 +12,6 @@ export const normalizeTheaterCharacterPortraitEmbedSettings = (input: unknown): 
   const identityId = typeof data.identityId === 'string' && data.identityId.trim().length <= 100
     ? data.identityId.trim()
     : ''
-  return { version: 1, identityId }
+  const variantId = typeof data.variantId === 'string' ? data.variantId.trim() : ''
+  return { version: 1, identityId, ...(identityId && variantId && variantId.length <= 100 ? { variantId } : {}) }
 }

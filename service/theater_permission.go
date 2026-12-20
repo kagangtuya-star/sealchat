@@ -180,6 +180,9 @@ func listTheaterPermissions(actorID, worldID, channelID string) []string {
 			}
 		} else {
 			result = append(result, TheaterPermissionView, TheaterPermissionObjectEditDelegated, TheaterPermissionActionTrigger)
+			if worldRoleEquals(worldID, actorID, model.WorldRoleMember) {
+				result = append(result, TheaterPermissionPublishedSwitch)
+			}
 		}
 		return result
 	}

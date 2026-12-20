@@ -41,19 +41,34 @@ export const FAVORITE_BADGE_SIZE = 48
 
 const finite = (value: unknown, fallback: number) => (typeof value === 'number' && Number.isFinite(value) ? value : fallback)
 
-// embedded：分屏 pane 等同源 iframe 宿主。它们共享 localStorage，因此使用独立键，
-// 并且不自动恢复打开状态，只在显式入口打开，避免多个 pane 同时弹出窗口。
-export const useFavoriteWindowLayout = (userId: Ref<string>, options: { embedded?: boolean } = {}) => {
+export interface FloatingWindowLayoutOptions {
+  /** 分屏 pane 等同源 iframe 宿主。它们共享 localStorage，因此使用独立键，
+   *  并且不自动恢复打开状态，只在显式入口打开，避免多个 pane 同时弹出窗口。 */
+  embedded?: boolean
+  /** 其他悬浮工具复用本几何逻辑时使用自己的存储前缀与尺寸约束。 */
+  storagePrefix?: string
+  minWidth?: number
+  minHeight?: number
+  defaultWidth?: number
+  defaultHeight?: number
+  restoreModeOnScopeChange?: boolean
+  minimizedSize?: { width: number, height: number }
+}
+
+export const useFavoriteWindowLayout = (userId: Ref<string>, options: FloatingWindowLayoutOptions = {}) => {
+  const storagePrefix = options.storagePrefix || STORAGE_PREFIX
+  const minWidthLimit = options.minWidth ?? MIN_WIDTH
+  const minHeightLimit = options.minHeight ?? MIN_HEIGHT
   const viewport = reactive({
     width: typeof window === 'undefined' ? 1280 : Math.max(1, window.innerWidth),
     height: typeof window === 'undefined' ? 800 : Math.max(1, window.innerHeight),
   })
   const compact = computed(() => viewport.width < COMPACT_BREAKPOINT)
-  const storageKey = computed(() => `${STORAGE_PREFIX}:${userId.value || 'anonymous'}:${options.embedded ? 'embed:' : ''}${compact.value ? 'compact' : 'regular'}`)
+  const storageKey = computed(() => `${storagePrefix}:${userId.value || 'anonymous'}:${options.embedded ? 'embed:' : ''}${compact.value ? 'compact' : 'regular'}`)
 
   const defaults = (): PersistedLayout => {
-    const width = compact.value ? viewport.width - PADDING * 2 : 400
-    const height = compact.value ? Math.round(viewport.height * 0.72) : Math.min(640, viewport.height - 120)
+    const width = compact.value ? viewport.width - PADDING * 2 : Math.min(options.defaultWidth ?? 400, viewport.width - 48)
+    const height = compact.value ? Math.round(viewport.height * 0.72) : Math.min(options.defaultHeight ?? 640, viewport.height - 120)
     return {
       version: 1,
       mode: 'hidden',
@@ -70,7 +85,7 @@ export const useFavoriteWindowLayout = (userId: Ref<string>, options: { embedded
   const layout = reactive<PersistedLayout>(defaults())
   const gesture = ref<Gesture | null>(null)
 
-  const load = () => {
+  const load = (keepOpen: boolean) => {
     const fallback = defaults()
     let next = fallback
     try {
@@ -91,10 +106,9 @@ export const useFavoriteWindowLayout = (userId: Ref<string>, options: { embedded
     } catch {
       next = fallback
     }
-    // 切换账号或断点时保持当前打开状态，只替换几何。
     releaseGesture()
     const restoredMode = options.embedded ? 'hidden' : next.mode
-    Object.assign(layout, next, { mode: layout.mode !== 'hidden' ? layout.mode : restoredMode })
+    Object.assign(layout, next, { mode: keepOpen && layout.mode !== 'hidden' ? layout.mode : restoredMode })
   }
 
   const persist = () => {
@@ -106,18 +120,19 @@ export const useFavoriteWindowLayout = (userId: Ref<string>, options: { embedded
   }
 
   const minSize = computed(() => ({
-    width: Math.min(MIN_WIDTH, viewport.width - PADDING * 2),
-    height: Math.min(MIN_HEIGHT, viewport.height - PADDING * 2),
+    width: Math.min(minWidthLimit, viewport.width - PADDING * 2),
+    height: Math.min(minHeightLimit, viewport.height - PADDING * 2),
   }))
 
   const clampRect = (rect: Rect): Rect => {
     const width = Math.round(Math.min(Math.max(rect.width, minSize.value.width), viewport.width - PADDING * 2))
     const height = Math.round(Math.min(Math.max(rect.height, minSize.value.height), viewport.height - PADDING * 2))
+    const bar = layout.mode === 'minimized' ? options.minimizedSize : undefined
     return {
       width,
       height,
-      x: Math.round(Math.min(Math.max(rect.x, PADDING), viewport.width - width - PADDING)),
-      y: Math.round(Math.min(Math.max(rect.y, PADDING), viewport.height - height - PADDING)),
+      x: Math.round(Math.min(Math.max(rect.x, PADDING), viewport.width - Math.min(width, bar?.width ?? width) - PADDING)),
+      y: Math.round(Math.min(Math.max(rect.y, PADDING), viewport.height - Math.min(height, bar?.height ?? height) - PADDING)),
     }
   }
 
@@ -291,7 +306,9 @@ export const useFavoriteWindowLayout = (userId: Ref<string>, options: { embedded
   // 失焦时中断手势（例如 Android 切后台），防止残留拖动状态。
   useEventListener(typeof window === 'undefined' ? undefined : window, 'blur', releaseGesture)
 
-  watch(storageKey, load, { immediate: true })
+  watch([storageKey, userId], ([, scope], [, previousScope]) => {
+    load(!options.restoreModeOnScopeChange || scope === previousScope)
+  }, { immediate: true })
   onBeforeUnmount(releaseGesture)
 
   return {

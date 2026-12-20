@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -15,8 +16,10 @@ import (
 )
 
 type LogMessageWindow struct {
-	Messages      []*model.MessageModel
+	Messages []*model.MessageModel
+	// Channel is the section's first channel; Channels holds every source channel by ID.
 	Channel       *model.ChannelModel
+	Channels      map[string]*model.ChannelModel
 	World         *model.WorldModel
 	NextCursor    *string
 	SourceVersion int64
@@ -32,15 +35,13 @@ type logMessageCursor struct {
 	Order         float64   `json:"o"`
 	CreatedAt     time.Time `json:"t"`
 	ID            string    `json:"i"`
+	// Channels is the per-channel merge position of a multi-channel section.
+	// Single-channel cursors never carry it and keep the legacy shape.
+	Channels map[string]logCursorKey `json:"c,omitempty"`
 }
 
 func logSourceVersion(channelID string) (int64, error) {
-	var v model.LogChannelVersionModel
-	err := model.GetDB().Where("channel_id = ?", channelID).Take(&v).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return 0, nil
-	}
-	return v.Version, err
+	return logSourceVersionDB(model.GetDB(), channelID)
 }
 
 // LogProjectUsesSource rechecks design access before routing a source invalidation.
@@ -54,7 +55,7 @@ func LogProjectUsesSource(projectID, userID, channelID string) (bool, error) {
 		return false, err
 	}
 	for _, section := range draft.Sections {
-		if section.Source.ChannelID == channelID {
+		if logSectionHasChannel(section, channelID) {
 			return true, nil
 		}
 	}
@@ -67,13 +68,43 @@ func logSourceQuery(p *model.LogProjectModel, s LogSection, userID string) *gorm
 
 // 范围检查和来源读取共享全部可见性及下界条件，只分别应用结束时间。
 func logSourceVisibilityQuery(p *model.LogProjectModel, s LogSection, userID string) *gorm.DB {
-	return logSourceVisibilityQueryDB(model.GetDB(), p, s, userID, CanUserReadAllWhispersInChannel(userID, s.Source.ChannelID), false)
+	return logSourceVisibilityQueryDB(model.GetDB(), p, s, userID, logSectionReadAll(userID, s), false)
 }
 
 // Transaction callers resolve whisper permissions before entering the transaction.
 // includeExcluded only restores ordering metadata; all other visibility filters remain applied.
-func logSourceVisibilityQueryDB(db *gorm.DB, p *model.LogProjectModel, s LogSection, userID string, readAll, includeExcluded bool) *gorm.DB {
-	q := db.Model(&model.MessageModel{}).Where("channel_id = ? AND is_deleted = ? AND (is_revoked = ? OR is_revoked IS NULL)", s.Source.ChannelID, false, false)
+// Whisper access is decided per channel: a merged section ORs one
+// (channel_id = ? AND that channel's whisper rule) group per channel.
+func logSourceVisibilityQueryDB(db *gorm.DB, p *model.LogProjectModel, s LogSection, userID string, readAll map[string]bool, includeExcluded bool) *gorm.DB {
+	channels := logSectionChannels(s)
+	if len(channels) == 1 {
+		return logChannelSourceQueryDB(db, p, s, channels[0], userID, readAll[channels[0]], includeExcluded)
+	}
+	return logSourceCommonFilters(logSectionChannelScope(db.Model(&model.MessageModel{}), s, userID, readAll), p, s, includeExcluded)
+}
+
+// logSectionChannelScope limits q to the section's channels with each channel's whisper rule.
+func logSectionChannelScope(q *gorm.DB, s LogSection, userID string, readAll map[string]bool) *gorm.DB {
+	channels := logSectionChannels(s)
+	if len(channels) == 1 {
+		return ApplyWhisperVisibilityFilterWithReadAll(q.Where("channel_id = ?", channels[0]), userID, readAll[channels[0]])
+	}
+	groups := make([]string, 0, len(channels))
+	args := []any{}
+	for _, id := range channels {
+		if readAll[id] {
+			groups = append(groups, "(channel_id = ?)")
+			args = append(args, id)
+			continue
+		}
+		groups = append(groups, "(channel_id = ? AND "+whisperVisibilitySQL+")")
+		args = append(append(args, id), whisperVisibilityArgs(userID)...)
+	}
+	return q.Where("("+strings.Join(groups, " OR ")+")", args...)
+}
+
+func logSourceCommonFilters(q *gorm.DB, p *model.LogProjectModel, s LogSection, includeExcluded bool) *gorm.DB {
+	q = q.Where("is_deleted = ? AND (is_revoked = ? OR is_revoked IS NULL)", false, false)
 	if s.Source.FromTime != nil {
 		op := ">="
 		if s.Source.FromExclusive {
@@ -93,7 +124,7 @@ func logSourceVisibilityQueryDB(db *gorm.DB, p *model.LogProjectModel, s LogSect
 	if !includeExcluded {
 		q = q.Where("NOT EXISTS (SELECT 1 FROM log_message_exclusions e WHERE e.project_id = ? AND e.section_id = ? AND e.message_id = messages.id)", p.ID, s.ID)
 	}
-	return ApplyWhisperVisibilityFilterWithReadAll(q, userID, readAll)
+	return q
 }
 
 type LogSourceRangeCheck struct {
@@ -119,7 +150,7 @@ func CheckLogSourceRange(projectID, sectionID, userID string, expectedVersion in
 	if err != nil {
 		return nil, err
 	}
-	version, err := logSourceVersion(s.Source.ChannelID)
+	version, err := logSectionSourceVersion(s)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +168,7 @@ func CheckLogSourceRange(projectID, sectionID, userID string, expectedVersion in
 		}
 		result.LatestTime = &latest.CreatedAt
 	}
-	if err := logVerifyWindow(p, s.Source.ChannelID, version); err != nil {
+	if err := logVerifyWindow(p, s, version); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -166,8 +197,8 @@ func logSection(p *model.LogProjectModel, id string) (LogSection, string, error)
 	}
 	return LogSection{}, "", logError("NOT_FOUND", "章节不存在")
 }
-func logVerifyWindow(p *model.LogProjectModel, channelID string, version int64) error {
-	v, err := logSourceVersion(channelID)
+func logVerifyWindow(p *model.LogProjectModel, s LogSection, version int64) error {
+	v, err := logSectionSourceVersion(s)
 	if err != nil {
 		return err
 	}
@@ -212,34 +243,57 @@ func QueryLogMessages(projectID, sectionID, userID, cursor, targetID string, lim
 	if err != nil {
 		return nil, err
 	}
-	version, err := logSourceVersion(s.Source.ChannelID)
+	version, err := logSectionSourceVersion(s)
 	if err != nil {
 		return nil, err
 	}
+	channels := logSectionChannels(s)
+	multi := len(channels) > 1
 	var key logMessageCursor
 	if cursor != "" {
-		if len(cursor) > 2048 {
+		maxCursor := 2048
+		if multi {
+			maxCursor = 4096
+		}
+		if len(cursor) > maxCursor {
 			return nil, logError("INVALID_INPUT", "游标无效")
 		}
 		raw, err := base64.RawURLEncoding.DecodeString(cursor)
-		if err != nil || json.Unmarshal(raw, &key) != nil || key.ProjectID != projectID || key.SectionID != sectionID || key.Filter != filter || key.ID == "" || len(key.ID) > 100 || key.CreatedAt.IsZero() || math.IsNaN(key.Order) || math.IsInf(key.Order, 0) {
+		if err != nil || json.Unmarshal(raw, &key) != nil || key.ProjectID != projectID || key.SectionID != sectionID || key.Filter != filter || key.ID == "" || len(key.ID) > 100 || key.CreatedAt.IsZero() || math.IsNaN(key.Order) || math.IsInf(key.Order, 0) || !logValidCursorChannels(key.Channels, channels, multi) {
 			return nil, logError("INVALID_INPUT", "游标无效")
 		}
 		if key.SourceVersion != version || key.DraftVersion != p.DraftVersion {
 			return nil, logError("SOURCE_CHANGED", "来源或排版范围已变化，请重新加载")
 		}
 	}
-	window := &LogMessageWindow{Messages: []*model.MessageModel{}, SourceVersion: version}
-	window.Channel, err = model.ChannelGet(s.Source.ChannelID)
-	if err != nil {
-		return nil, err
+	window := &LogMessageWindow{Messages: []*model.MessageModel{}, SourceVersion: version, Channels: map[string]*model.ChannelModel{}}
+	for _, id := range channels {
+		channel, err := model.ChannelGet(id)
+		if err != nil {
+			return nil, err
+		}
+		window.Channels[id] = channel
 	}
+	window.Channel = window.Channels[channels[0]]
 	window.World, err = GetWorldByID(p.WorldID)
 	if err != nil {
 		return nil, err
 	}
-	base := func() *gorm.DB { return logWindowPreloads(logSourceQuery(p, s, userID)) }
-	if targetID != "" {
+	readAll := logSectionReadAll(userID, s)
+	base := func() *gorm.DB {
+		return logWindowPreloads(logSourceVisibilityQueryDB(model.GetDB(), p, s, userID, readAll, false).Where("created_at <= ?", s.Source.ToTime))
+	}
+	merged := func(positions map[string]logCursorKey, batch int, prepare func(*gorm.DB) *gorm.DB) *logMergeStream {
+		return newLogMergeStream(s, func(channel string) *gorm.DB {
+			return prepare(logChannelSourceQueryDB(model.GetDB(), p, s, channel, userID, readAll[channel], false).Where("created_at <= ?", s.Source.ToTime))
+		}, batch, positions)
+	}
+	switch {
+	case targetID != "" && multi:
+		if window.Messages, err = logMergedTargetWindow(base, merged, targetID, 20); err != nil {
+			return nil, err
+		}
+	case targetID != "":
 		var target model.MessageModel
 		if err := base().Where("id = ?", targetID).Take(&target).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -259,7 +313,31 @@ func QueryLogMessages(projectID, sectionID, userID, cursor, targetID string, lim
 		}
 		window.Messages = append(window.Messages, &target)
 		window.Messages = append(window.Messages, after...)
-	} else {
+	case multi:
+		// Each channel reads limit+1 rows once; at most limit are merged out, so
+		// every channel head stays known and More() never needs another query.
+		stream := merged(key.Channels, limit+1, logWindowPreloads)
+		for len(window.Messages) < limit {
+			m, err := stream.Next()
+			if err != nil {
+				return nil, err
+			}
+			if m == nil {
+				break
+			}
+			window.Messages = append(window.Messages, m)
+		}
+		more, err := stream.More()
+		if err != nil {
+			return nil, err
+		}
+		if more && len(window.Messages) > 0 {
+			last := window.Messages[len(window.Messages)-1]
+			raw, _ := json.Marshal(logMessageCursor{ProjectID: projectID, SectionID: sectionID, DraftVersion: p.DraftVersion, SourceVersion: version, Filter: filter, Order: last.DisplayOrder, CreatedAt: last.CreatedAt, ID: last.ID, Channels: stream.Positions()})
+			next := base64.RawURLEncoding.EncodeToString(raw)
+			window.NextCursor = &next
+		}
+	default:
 		q := base()
 		if cursor != "" {
 			q = logOrderAfter(q, key.Order, key.CreatedAt, key.ID, true)
@@ -300,8 +378,100 @@ func QueryLogMessages(projectID, sectionID, userID, cursor, targetID string, lim
 	if window.Presentations, err = logDesignPresentations(userID, sectionID, window.Messages); err != nil {
 		return nil, err
 	}
-	if err := logVerifyWindow(p, s.Source.ChannelID, version); err != nil {
+	if err := logVerifyWindow(p, s, version); err != nil {
 		return nil, err
 	}
 	return window, nil
+}
+
+func logValidCursorChannels(positions map[string]logCursorKey, channels []string, multi bool) bool {
+	if !multi {
+		return positions == nil
+	}
+	if len(positions) == 0 || len(positions) > len(channels) {
+		return false
+	}
+	allowed := map[string]bool{}
+	for _, id := range channels {
+		allowed[id] = true
+	}
+	for id, k := range positions {
+		if !allowed[id] || !k.valid() {
+			return false
+		}
+	}
+	return true
+}
+
+// logMergedTargetWindow walks merged keys from the section start up to the target,
+// keeping only `around` keys on each side, then loads those messages in full.
+func logMergedTargetWindow(base func() *gorm.DB, merged func(map[string]logCursorKey, int, func(*gorm.DB) *gorm.DB) *logMergeStream, targetID string, around int) ([]*model.MessageModel, error) {
+	var target model.MessageModel
+	if err := base().Select("id").Where("id = ?", targetID).Take(&target).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, logError("NOT_FOUND", "消息不存在")
+		}
+		return nil, err
+	}
+	stream := merged(nil, 500, func(q *gorm.DB) *gorm.DB { return q.Select("id, channel_id, display_order, created_at") })
+	ids := []string{}
+	found := false
+	after := 0
+	for !found || after < around {
+		m, err := stream.Next()
+		if err != nil {
+			return nil, err
+		}
+		if m == nil {
+			break
+		}
+		ids = append(ids, m.ID)
+		if found {
+			after++
+			continue
+		}
+		if m.ID == targetID {
+			found = true
+			continue
+		}
+		if len(ids) > around {
+			ids = ids[1:]
+		}
+	}
+	if !found {
+		return nil, logError("NOT_FOUND", "消息不存在")
+	}
+	var rows []*model.MessageModel
+	if err := base().Where("id IN ?", ids).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	byID := map[string]*model.MessageModel{}
+	for _, m := range rows {
+		byID[m.ID] = m
+	}
+	out := make([]*model.MessageModel, 0, len(ids))
+	for _, id := range ids {
+		if m := byID[id]; m != nil {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+// logSectionMergedRows reads a merged section's ordering keys plus extra columns
+// through the shared merge stream (used by PDF planning).
+func logSectionMergedRows(p *model.LogProjectModel, s LogSection, userID, columns string) ([]*model.MessageModel, error) {
+	cols := "id, channel_id, display_order, created_at"
+	if columns != "" {
+		cols += ", " + columns
+	}
+	stream := logSectionMergeStream(model.GetDB(), p, s, userID, logSectionReadAll(userID, s), false, 1000, func(q *gorm.DB) *gorm.DB { return q.Select(cols) })
+	out := []*model.MessageModel{}
+	for {
+		m, err := stream.Next()
+		if err != nil || m == nil {
+			return out, err
+		}
+		out = append(out, m)
+	}
 }

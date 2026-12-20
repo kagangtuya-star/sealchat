@@ -2,12 +2,15 @@ import { computed, onBeforeUnmount, onMounted, reactive, readonly, watch } from 
 import { clampBackgroundNumber, normalizeBackgroundPresentationSettings } from '@/utils/backgroundPresentation';
 import { normalizeAttachmentId } from '@/composables/useAttachmentResolver';
 import { worldGlassState } from '@/composables/useWorldGlassBackground';
+import { liveScene } from '@/features/presentation/scene';
 
 export interface GlassBackgroundSettings {
   version: 1;
   enabled: boolean;
   attachmentId: string;
-  mode: 'cover' | 'contain' | 'center' | 'tile';
+  mode: 'cover' | 'contain' | 'center' | 'tile' | 'stretch';
+  mimeType?: string;
+  fallbackAttachmentId?: string;
   backgroundOpacity: number;
   backgroundBlur: number;
   backgroundBrightness: number;
@@ -26,20 +29,25 @@ const defaults: GlassBackgroundSettings = {
   overlayColor: undefined, overlayOpacity: 0,
 };
 
-export function normalizeGlassBackgroundSettings(input: unknown): GlassBackgroundSettings {
+export function normalizeGlassBackgroundSettings(input: unknown, foreground = false): GlassBackgroundSettings {
   if (typeof input === 'string') {
     try { input = JSON.parse(input); } catch { input = null; }
   }
   const v = input && typeof input === 'object' ? input as Record<string, unknown> : {};
-  if (v.version !== undefined && v.version !== 1) return { ...defaults };
+  const base = foreground ? { ...defaults, saturation: 100, backgroundBrightness: 100 } : defaults;
+  if (v.version !== undefined && v.version !== 1) return { ...base };
   const presentation = normalizeBackgroundPresentationSettings(v);
   const number = (key: keyof GlassBackgroundSettings, min: number, max: number) =>
-    clampBackgroundNumber(v[key], defaults[key] as number, min, max);
+    clampBackgroundNumber(v[key], base[key] as number, min, max);
   const id = typeof v.attachmentId === 'string' ? normalizeAttachmentId(v.attachmentId) : '';
   return {
     version: 1, enabled: v.enabled === true,
     attachmentId: /^[\w-]+$/.test(id) ? id : '',
-    mode: presentation.mode,
+    mode: foreground && v.mode === 'stretch' ? 'stretch' : presentation.mode,
+    ...(foreground ? {
+      mimeType: typeof v.mimeType === 'string' ? v.mimeType : '',
+      fallbackAttachmentId: typeof v.fallbackAttachmentId === 'string' && /^[\w-]+$/.test(v.fallbackAttachmentId) ? v.fallbackAttachmentId : '',
+    } : {}),
     backgroundOpacity: number('backgroundOpacity', 0, 100),
     backgroundBlur: number('backgroundBlur', 0, 40),
     backgroundBrightness: number('backgroundBrightness', 20, 150),
@@ -58,7 +66,11 @@ function readSettings() {
 
 const settings = reactive(readSettings());
 const effectiveSettings = computed(() => {
+  const live = liveScene.value?.layers.background;
+  if (live?.mode === 'off') return defaults;
+  if (live?.preset) return normalizeGlassBackgroundSettings({ ...live.preset.settings, attachmentId: live.preset.attachmentId, enabled: true });
   const remote = worldGlassState.value;
+  if (remote?.source === 'off') return defaults;
   return remote?.enabled && remote.preset
     ? normalizeGlassBackgroundSettings({ ...remote.preset.settings, attachmentId: remote.preset.attachmentId, enabled: true })
     : settings;

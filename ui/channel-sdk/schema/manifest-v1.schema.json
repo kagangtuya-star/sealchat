@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sealchat.dev/schema/channel-app/manifest-v1.json",
+  "title": "SealChat Channel App manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "kind", "id", "name", "frontend"],
+  "not": {
+    "required": ["backend"],
+    "properties": {
+      "backend": { "required": ["capabilities"], "properties": { "capabilities": { "contains": { "const": "state" } } } },
+      "frontend": { "required": ["capabilities"], "properties": { "capabilities": { "contains": { "enum": ["storage.read", "storage.write"] } } } }
+    }
+  },
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "kind": { "const": "sealchat-channel-app" },
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,100}$" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+    "version": { "type": "string", "minLength": 1, "maxLength": 100 },
+    "frontend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entry"],
+      "properties": {
+        "entry": { "type": "string", "pattern": "^frontend/.+\\.html?$" },
+        "capabilities": { "$ref": "#/$defs/frontendCapabilities" }
+      }
+    },
+    "backend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entry"],
+      "properties": {
+        "entry": { "const": "backend/worker.js" },
+        "defaultScope": { "enum": ["world", "channel"] },
+        "activation": { "enum": ["on-demand", "startup"] },
+        "subscriptions": { "type": "array", "maxItems": 64, "items": { "type": "string" } },
+        "capabilities": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": { "enum": ["realtime", "state", "permissions.read", "members.read", "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send", "secrets.read", "net.fetch", "net.websocket", "external.rest", "external.ws", "platform.reverse"] }
+        }
+      }
+    },
+    "configSchema": {
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": { "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type"],
+        "properties": {
+          "type": { "enum": ["string", "number", "boolean"] },
+          "default": { "type": ["string", "number", "boolean"] },
+          "required": { "type": "boolean" },
+          "secret": { "type": "boolean" }
+        }
+      }
+    },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "origins": { "type": "array", "maxItems": 32, "items": { "type": "string", "pattern": "^https?://[^/?#@ \\\\]+$" } }
+      }
+    },
+    "builtins": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "three": { "const": "0.185.1" }
+      }
+    },
+    "interop": {
+      "type": "object",
+      "additionalProperties": false,
+      "dependentRequired": { "exports": ["apiVersion"] },
+      "properties": {
+        "apiVersion": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})$" },
+        "exports": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "rpc": {
+              "type": "object",
+              "maxProperties": 64,
+              "propertyNames": { "$ref": "#/$defs/interopMethod" },
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["access"],
+                "properties": {
+                  "access": { "enum": ["read", "write"] },
+                  "description": { "type": "string", "maxLength": 200 },
+                  "inputSchema": { "type": "object" },
+                  "outputSchema": { "type": "object" }
+                }
+              }
+            },
+            "storage": { "$ref": "#/$defs/interopStorage" },
+            "events": { "$ref": "#/$defs/interopEvents" }
+          }
+        },
+        "imports": {
+          "type": "object",
+          "maxProperties": 16,
+          "propertyNames": { "pattern": "^[A-Za-z0-9._-]{1,100}$" },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "anyOf": [{ "required": ["rpc"] }, { "required": ["storage"] }, { "required": ["events"] }],
+            "properties": {
+              "required": { "type": "boolean" },
+              "apiVersion": { "type": "string", "pattern": "^[\\^~]?(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})$" },
+              "rpc": { "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "$ref": "#/$defs/interopMethod" } },
+              "storage": { "$ref": "#/$defs/interopStorage" },
+              "events": { "$ref": "#/$defs/interopEvents" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "interopMethod": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.:-]{0,63}$" },
+    "interopStorage": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["prefix", "access"],
+        "properties": {
+          "prefix": { "type": "string", "maxLength": 100, "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,63}/){1,4}$" },
+          "access": { "enum": ["read", "readwrite"] },
+          "description": { "type": "string", "maxLength": 200 }
+        }
+      }
+    },
+    "interopEvents": { "type": "array", "maxItems": 32, "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$" } },
+    "frontendCapabilities": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {
+        "enum": ["context.read", "user.read", "members.read", "world.admins.read", "characters.read", "characterCard.read", "characterCard.write", "permissions.read", "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send", "attachments.upload", "attachments.read", "attachments.replace", "attachments.delete", "attachments.manage", "theater.dialogue.subscribe", "theater.character.read", "backend.call", "notes.read", "notes.write", "notes.push", "clues.read", "clues.write", "clues.publish", "notifications.show", "notifications.push", "notifications.read"]
+      }
+    }
+  }
+}

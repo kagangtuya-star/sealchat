@@ -20,7 +20,11 @@ import (
 )
 
 type LogSourceSpec struct {
-	ChannelID        string     `json:"channelId"`
+	ChannelID string `json:"channelId"`
+	// ChannelIDs merges 2–8 channels into one timeline; channelIds[0] == channelId.
+	// Omitted for single-channel sources, which keep the legacy shape.
+	ChannelIDs       []string   `json:"channelIds,omitempty"`
+	MergeMode        string     `json:"mergeMode,omitempty"` // empty/time: interleave; channel: concatenate
 	FromTime         *time.Time `json:"fromTime"`
 	FromExclusive    bool       `json:"fromExclusive,omitempty"`
 	ToTime           time.Time  `json:"toTime"`
@@ -30,7 +34,8 @@ type LogSourceSpec struct {
 	IdentityIDs      []string   `json:"identityIds"`
 }
 
-// LogSection is the smallest source unit: one channel and one linear message range.
+// LogSection is the smallest source unit: one linear message range of one channel, or
+// of several channels merged by time or concatenated (see logSectionChannels).
 // Queries, cursors, exclusions, anchors and release nodes stay keyed by section ID.
 // In chapter mode Title is only an arrangement label; the visual title is the chapter's.
 type LogSection struct {
@@ -78,6 +83,7 @@ type LogDisplayMatch struct {
 	IdentityID  string `json:"identityId,omitempty"`
 	UserID      string `json:"userId,omitempty"`
 	VariantID   string `json:"variantId,omitempty"`
+	ChannelID   string `json:"channelId,omitempty"`
 }
 type LogDisplayRule struct {
 	ID         string          `json:"id"`
@@ -104,6 +110,8 @@ type LogDraft struct {
 	// MessageContentOverrides is the LOG's own copy of a message body (e.g. batch proofreading);
 	// it never writes back to the chat message and is applied only where it keeps the source's assets.
 	MessageContentOverrides map[string]string `json:"messageContentOverrides,omitempty"`
+	// ChannelMarks overrides the label/color of source channels used by this draft.
+	ChannelMarks map[string]LogChannelMark `json:"channelMarks,omitempty"`
 	// Replay is legacy/extension draft data. Preserve it losslessly across edits;
 	// it is never interpreted by LOG services and remains under the draft size cap.
 	Replay json.RawMessage `json:"replay,omitempty"`
@@ -195,7 +203,7 @@ func parseLogDraft(raw []byte) (LogDraft, error) {
 		default:
 			return draft, logError("INVALID_INPUT", "显示规则消息类型无效")
 		}
-		for _, id := range []string{m.IdentityID, m.UserID, m.VariantID} {
+		for _, id := range []string{m.IdentityID, m.UserID, m.VariantID, m.ChannelID} {
 			if len(id) > 100 || (id != "" && strings.TrimSpace(id) != id) {
 				return draft, logError("INVALID_INPUT", "显示规则匹配标识无效")
 			}
@@ -215,6 +223,11 @@ func parseLogDraft(raw []byte) (LogDraft, error) {
 		}
 	}
 	seen := map[string]bool{}
+	for i := range draft.Sections {
+		if err := normalizeLogSourceChannels(&draft.Sections[i].Source); err != nil {
+			return draft, err
+		}
+	}
 	for _, section := range draft.Sections {
 		if !logUUIDPattern.MatchString(section.ID) || seen[section.ID] || len([]rune(section.Title)) > 200 || section.Order < 0 || int64(section.Order) > LogMaxVersion {
 			return draft, logError("INVALID_INPUT", "章节标识或顺序无效")
@@ -233,6 +246,9 @@ func parseLogDraft(raw []byte) (LogDraft, error) {
 		}
 	}
 	if err := validateLogChapters(&draft); err != nil {
+		return draft, err
+	}
+	if err := validateLogChannelMarks(&draft); err != nil {
 		return draft, err
 	}
 	if err := validateLogProjectAssetRegistry(&draft); err != nil {

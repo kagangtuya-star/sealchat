@@ -110,7 +110,8 @@ const channelId = computed(() => normalizeRouteValue(route.query.channel));
 const surfaceComponent = computed(() => getInternalSurfaceComponent(type.value));
 const isClueSurface = computed(() => type.value === 'clue');
 const isClueBoardSurface = computed(() => type.value === 'clue-board');
-const isTransparentSurface = computed(() => type.value === 'theater' && route.query.transparent === '1');
+const isDialogueOnly = computed(() => type.value === 'theater' && route.query.dialogueOnly === '1');
+const isTransparentSurface = computed(() => isDialogueOnly.value || (type.value === 'theater' && route.query.transparent === '1'));
 const surfaceKey = computed(() => `${type.value}:${id.value}:${worldId.value}:${channelId.value}`);
 
 watch(isTransparentSurface, transparent => {
@@ -251,7 +252,7 @@ onErrorCaptured((error) => {
         :clue="clueResource"
         mode="surface"
       />
-      <div v-if="!contextReady || !resourceReady" class="internal-surface__loading">
+      <div v-if="!isDialogueOnly && (!contextReady || !resourceReady)" class="internal-surface__loading">
         <n-spin size="large" />
       </div>
     </template>

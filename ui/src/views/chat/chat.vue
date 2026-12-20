@@ -4,6 +4,7 @@ import { useSpeechStore } from '@/features/tts/store'
 import RoleVoiceDialog from '@/features/tts/RoleVoiceDialog.vue'
 import TTSQuickControl from '@/features/tts/TTSQuickControl.vue'
 import { speechAPI } from '@/features/tts/api'
+import { useScreenDrawingStore } from '@/features/screen-drawing/store'
 import type { RoleSpeechConfig } from '@/features/tts/types'
 import ChatItem from './components/chat-item.vue';
 import TypingPreviewRow from './components/TypingPreviewRow.vue';
@@ -30,6 +31,7 @@ import GalleryPanel from '@/components/gallery/GalleryPanel.vue'
 import ChatIcOocToggle from './components/ChatIcOocToggle.vue'
 import ChatActionRibbon from './components/ChatActionRibbon.vue'
 import GlassBackgroundPanel from './components/GlassBackgroundPanel.vue'
+import { scenePanelOpen } from '@/features/scene-overlay/foreground'
 import ShortcutCommandModal from '@/features/shortcut-command/ShortcutCommandModal.vue'
 import {
   resolveQuickSuggestRulesFor,
@@ -51,6 +53,7 @@ import {
   type RichTextBeforeCursor,
 } from '@/features/shortcut-command/quickSuggest'
 import { useComposerSuggest, type ComposerSuggestOption } from './composables/useComposerSuggest'
+import { useMinimalInputMeasurement } from './composables/useMinimalInputMeasurement';
 import { executeChatMessageAction } from '@/utils/chatMessageActionExecutor'
 import { buildBackgroundImageStyle, buildBackgroundOverlayStyle } from '@/utils/backgroundPresentation'
 import InlineChatSplitWindow from './components/InlineChatSplitWindow.vue'
@@ -58,6 +61,7 @@ import ChatAiPolishDock from './components/ChatAiPolishDock.vue'
 import ChannelFavoriteBar from './components/ChannelFavoriteBar.vue'
 import ChannelFavoriteManager from './components/ChannelFavoriteManager.vue'
 import WorldMessageToastStack, { type WorldMessageToastPayload } from './components/WorldMessageToastStack.vue'
+import { ChannelMemberWheel, type ChannelMemberWheelItem, type ChannelMemberIdentityType as WhisperIdentityType } from '@/components/channel-member-wheel';
 import ChannelRemarkManager from './components/ChannelRemarkManager.vue'
 import DisplaySettingsModal from './components/DisplaySettingsModal.vue'
 import IcOocRoleConfigPanel from './components/IcOocRoleConfigPanel.vue'
@@ -264,6 +268,7 @@ import type { MessageImageEditorResult } from '@/composables/useMessageImageEdit
 import { ensurePinyinLoaded, matchKeywords, matchText, type KeywordMatchResult } from '@/utils/pinyinMatch';
 import { generateIFormEmbedLink } from '@/utils/iformEmbedLink';
 import { resolvePublicLinkBase } from '@/utils/publicLinkBase';
+import { generateMessageLink } from '@/utils/messageLink';
 import { buildMessageCursor } from '@/utils/messageCursor';
 import {
   buildInternalSurfaceResourceKey,
@@ -291,6 +296,7 @@ import { resolveInterjectTargetMode, shouldAllowInterject } from './interjectFlo
 import { useMentionSuggestions } from './composables/useMentionSuggestions';
 import { useChatAIPolish } from './composables/useChatAIPolish';
 import { useMessageSelection } from './composables/useMessageSelection';
+import { useWhisperWheel } from './composables/useWhisperWheel';
 import { useTypingPreview, type EditingPreviewInfo, type TypingPreviewItem } from './composables/useTypingPreview';
 import { useTypingTimelineScroll } from './composables/useTypingTimelineScroll';
 import {
@@ -320,13 +326,16 @@ const EmojiPickerModal = defineAsyncComponent(() => import('./components/EmojiPi
 
 interface ChatProps {
   hideComposer?: boolean;
-  /** 关闭宿主 UI（包括 Teleport 浮层），保留 Chat 的 Store / WS 生命周期。 */
+  /** 关闭消息流及其专属 UI；频道工具可由 channelToolsVisible 独立启用。 */
   uiVisible?: boolean;
+  /** 消息流隐藏时，仍承载顶部工具栏打开的搜索与频道应用。 */
+  channelToolsVisible?: boolean;
 }
 
 const props = withDefaults(defineProps<ChatProps>(), {
   hideComposer: false,
   uiVisible: true,
+  channelToolsVisible: false,
 });
 
 // const uploadImages = useObservable<Thumb[]>(
@@ -384,6 +393,9 @@ const isEditingCurrentChannel = computed(() => {
 });
 
 const isEmbedMode = computed(() => route.path === '/embed');
+const screenDrawingStore = useScreenDrawingStore();
+// 屏幕画板入口只在主聊天页出现（嵌入页、旁观或世界外不显示）。
+const screenDrawRibbonVisible = computed(() => !isEmbedMode.value && !chat.observerMode && !!chat.currentWorldId && screenDrawingStore.available);
 const isTheaterEmbedMode = computed(() => isEmbedMode.value && route.query.mode === 'theater');
 const theaterPipActiveFromHost = ref(false);
 if (typeof window !== 'undefined') {
@@ -658,9 +670,12 @@ const canManageWorldClues = computed(() => {
 });
 
 const worldPresentationHost = ref<InstanceType<typeof WorldPresentationHost> | null>(null);
+const presentationManager = computed(() => canManageWorldClues.value && (!isEmbedMode.value ||
+  (window.parent !== window && (route.query.paneId === 'A' || route.query.paneId === 'B') &&
+   window.frameElement?.id === `sc-split-iframe-${route.query.paneId}`)));
 const worldPresentationChannel = computed(() => {
   const channel = chat.curChannel;
-  return !isEmbedMode.value && !chat.observerMode && user.info.id &&
+  return !isTheaterEmbedMode.value && (chat.observerMode || user.info.id) &&
     channel?.worldId && channel.worldId === chat.currentWorldId ? { worldId: channel.worldId, channelId: channel.id } : null;
 });
 
@@ -727,7 +742,7 @@ const defaultIFormEmbedLink = computed(() => {
   return generateIFormEmbedLink(
     {
       worldId,
-      channelId: firstForm.sourceChannelId || firstForm.channelId,
+      channelId: firstForm.sourceChannelId || firstForm.channelId || channelId,
       formId: firstForm.id,
       width: firstForm.defaultWidth,
       height: firstForm.defaultHeight,
@@ -737,6 +752,7 @@ const defaultIFormEmbedLink = computed(() => {
 });
 
 type ExternalPanelKey =
+  | 'world-presentation'
   | 'search'
   | 'archive'
   | 'export'
@@ -760,6 +776,9 @@ type ExternalPanelKey =
 
 const openPanelForShell = (panel: ExternalPanelKey) => {
   switch (panel) {
+    case 'world-presentation':
+      if (presentationManager.value) worldPresentationHost.value?.open();
+      return;
     case 'search':
       channelSearch.togglePanel();
       return;
@@ -1196,6 +1215,7 @@ const openCharacterCardForTheater = async (payload: { identityId: string }) => {
 };
 
 defineExpose({
+  presentationOpen: computed(() => !!worldPresentationHost.value?.isOpen),
   openPanelForShell,
   refreshPresenceForShell,
   setSearchPanelVisibleForShell,
@@ -1906,6 +1926,16 @@ watch(
 
 // 新增状态
 const showActionRibbon = ref(isTheaterEmbedMode.value);
+// 收起功能栏后，保留从布局中打开的工具窗口。
+const workbenchToolsMounted = ref(false);
+watch(
+  () => [chat.curChannel?.id, props.channelToolsVisible, showActionRibbon.value] as const,
+  ([channelId, enabled, visible], previous) => {
+    if (!enabled || channelId !== previous?.[0]) workbenchToolsMounted.value = false;
+    if (enabled && visible) workbenchToolsMounted.value = true;
+  },
+  { immediate: true },
+);
 const archiveDrawerVisible = ref(false);
 const exportManagerVisible = ref(false);
 const exportDialogVisible = ref(false);
@@ -2604,9 +2634,9 @@ const bottomSentinelRef = ref<HTMLElement | null>(null);
 const textInputRef = ref<any>(null);
 const minimalInputActionsHostRef = ref<HTMLElement | null>(null);
 const minimalInputMeasureRef = ref<HTMLElement | null>(null);
+const minimalInputMeasureHostRef = ref<HTMLElement | null>(null);
 const minimalInputToolbarVisible = ref(false);
-const minimalInputMeasuredHeight = ref(0);
-let minimalInputMeasureObserver: ResizeObserver | null = null;
+const minimalInputMeasuredHeight = useMinimalInputMeasurement(minimalInputMeasureRef, minimalInputMeasureHostRef);
 const inputMode = ref<'plain' | 'rich'>('plain');
 const richContentCache = ref<string | null>(null);
 const plainTextFromRichCache = ref<string>('');
@@ -2696,11 +2726,6 @@ const updateWideInputViewportHeight = () => {
   document.documentElement.style.setProperty('--wide-input-height', `${Math.round(height)}px`);
 };
 
-const measureMinimalInputHeight = () => {
-  const el = minimalInputMeasureRef.value;
-  minimalInputMeasuredHeight.value = el ? Math.round(el.getBoundingClientRect().height) : 0;
-};
-
 if (typeof window !== 'undefined') {
   useEventListener(window, 'resize', updateWideInputViewportHeight);
   useEventListener(window, 'orientationchange', updateWideInputViewportHeight);
@@ -2713,34 +2738,9 @@ watch(isMobileWideInput, () => {
   updateWideInputViewportHeight();
 }, { immediate: true });
 
-watch(minimalInputMeasureRef, (el, prevEl) => {
-  if (minimalInputMeasureObserver && prevEl) {
-    minimalInputMeasureObserver.unobserve(prevEl);
-  }
-  if (!el || typeof ResizeObserver === 'undefined') {
-    if (!el) {
-      minimalInputMeasuredHeight.value = 0;
-    }
-    return;
-  }
-  if (!minimalInputMeasureObserver) {
-    minimalInputMeasureObserver = new ResizeObserver(() => {
-      measureMinimalInputHeight();
-    });
-  }
-  minimalInputMeasureObserver.observe(el);
-  nextTick(() => {
-    measureMinimalInputHeight();
-  });
-}, { flush: 'post' });
-
 onBeforeUnmount(() => {
   if (typeof document !== 'undefined') {
     document.documentElement.style.removeProperty('--wide-input-height');
-  }
-  if (minimalInputMeasureObserver) {
-    minimalInputMeasureObserver.disconnect();
-    minimalInputMeasureObserver = null;
   }
 });
 
@@ -9203,6 +9203,13 @@ const handleSearchJump = async (payload: { messageId: string; displayOrder?: num
     }
   }
 
+  // 布局频道先恢复消息流 DOM，再复用现有上下文加载、滚动和高亮。
+  if (!props.uiVisible && props.channelToolsVisible) {
+    emit('show-channel-messages');
+    await nextTick();
+    if (!isSearchJumpTokenActive(requestToken) || !props.uiVisible) return false;
+  }
+
   // 如果没有 createdAt，尝试通过 API 获取消息详情，失败时继续走上下文定位
   let enrichedPayload = { ...payload };
   if (enrichedPayload.createdAt === undefined && chat.curChannel?.id) {
@@ -9279,6 +9286,21 @@ const handleSearchJump = async (payload: { messageId: string; displayOrder?: num
     searchJumping.value = false;
   }
   return true;
+};
+
+// 仅布局频道的搜索结果在新标签页定位；消息链接等其他跳转仍复用原逻辑。
+const handleSearchResultJump = (payload: Parameters<typeof handleSearchJump>[0]) => {
+  if (!props.channelToolsVisible) return handleSearchJump(payload);
+  const worldId = chat.currentWorldId;
+  const channelId = payload.channelId || chat.curChannel?.id;
+  if (!worldId || !channelId || !payload.messageId) {
+    message.warning('未找到要跳转的消息');
+    return;
+  }
+  const url = generateMessageLink({ worldId, channelId, messageId: payload.messageId }, {
+    base: window.location.origin + window.location.pathname,
+  });
+  window.open(url, '_blank', 'noopener,noreferrer');
 };
 
 const initialMessageJumpReady = ref(false);
@@ -9397,7 +9419,7 @@ const pendingDragHoldState = reactive({
 
 const messageSwipeReplyDisabled = computed(() => (
   spectatorInputDisabled.value || !!dragState.activeId || !!pendingDragHoldState.item
-  || !!imageLayoutEditingMessageId.value
+  || !!imageLayoutEditingMessageId.value || !!whisperWheelSession.value
 ));
 const AUTO_SCROLL_EDGE_THRESHOLD = 60;
 const AUTO_SCROLL_MIN_SPEED = 2;
@@ -12057,37 +12079,16 @@ const whisperPickerSource = ref<'slash' | 'manual' | null>(null);
 const whisperQuery = ref('');
 const whisperSelectionIndex = ref(0);
 const whisperSearchInputRef = ref<any>(null);
-const whisperCandidateUsers = ref<Array<{
-  userId: string;
-  userDisplayName: string;
-  userColor?: string;
-  avatar: string;
-  icIdentityId?: string;
-  icDisplayName?: string;
-  icColor?: string;
-  icAvatar?: string;
-  oocIdentityId?: string;
-  oocDisplayName?: string;
-  oocColor?: string;
-  oocAvatar?: string;
-}>>([]);
+type WhisperCandidateSource = Awaited<ReturnType<typeof chat.fetchWhisperCandidates>>['items'][number]
+  & Pick<User, 'name' | 'nick' | 'discriminator' | 'username'>
+  & { is_bot?: boolean };
+const whisperCandidateUsers = ref<WhisperCandidateSource[]>([]);
+const whisperCandidatesChannelId = ref('');
+const whisperCandidatesStatus = ref<'idle' | 'loading' | 'ready' | 'error'>('idle');
 
-type WhisperIdentityType = 'ic' | 'ooc' | 'user';
-
-interface WhisperCandidate {
-  raw: any;
-  id: string;
-  avatar: string;
-  displayName: string;
+interface WhisperCandidate extends ChannelMemberWheelItem {
+  raw: WhisperCandidateSource;
   secondaryName: string;
-  color: string;
-  identityTypes: WhisperIdentityType[];
-  userDisplayName: string;
-  icDisplayName: string;
-  oocDisplayName: string;
-  userColor: string;
-  icColor: string;
-  oocColor: string;
 }
 
 const whisperIdentityTypeLabel = (type: WhisperIdentityType): string => {
@@ -12123,20 +12124,7 @@ const resolveWhisperMetaNameStyle = (color?: string) => {
   return normalized ? { color: normalized } : undefined;
 };
 
-const buildWhisperCandidates = (items: Array<{
-  userId?: string;
-  userDisplayName?: string;
-  userColor?: string;
-  avatar?: string;
-  icIdentityId?: string;
-  icDisplayName?: string;
-  icColor?: string;
-  icAvatar?: string;
-  oocIdentityId?: string;
-  oocDisplayName?: string;
-  oocColor?: string;
-  oocAvatar?: string;
-}>, mode: 'ic' | 'ooc') => {
+const buildWhisperCandidates = (items: WhisperCandidateSource[], mode: 'ic' | 'ooc') => {
   const candidates: WhisperCandidate[] = [];
   for (const item of items) {
     const userId = String(item?.userId || '').trim();
@@ -13263,26 +13251,42 @@ function closeWhisperPanel() {
   whisperPickerSource.value = null;
 }
 
+// 只接受当前频道最新一次请求的结果，避免旧频道或较早请求覆盖当前候选。
+let whisperCandidatesRequestSeq = 0;
 const loadWhisperCandidates = async () => {
   const channelId = chat.curChannel?.id || '';
+  const seq = ++whisperCandidatesRequestSeq;
   if (!channelId || channelId.length >= 30) {
     whisperCandidateUsers.value = [];
+    whisperCandidatesChannelId.value = '';
+    whisperCandidatesStatus.value = 'idle';
     return;
   }
+  if (whisperCandidatesChannelId.value !== channelId || whisperCandidatesStatus.value === 'error') {
+    whisperCandidatesStatus.value = 'loading';
+  }
+  const isCurrent = () => seq === whisperCandidatesRequestSeq && (chat.curChannel?.id || '') === channelId;
   try {
     const resp = await chat.fetchWhisperCandidates(channelId);
+    if (!isCurrent()) {
+      return;
+    }
     whisperCandidateUsers.value = resp?.items || [];
+    whisperCandidatesChannelId.value = channelId;
+    whisperCandidatesStatus.value = 'ready';
   } catch (error) {
+    if (!isCurrent()) {
+      return;
+    }
     console.warn('获取悄悄话候选成员失败', error);
     whisperCandidateUsers.value = [];
+    whisperCandidatesChannelId.value = channelId;
+    whisperCandidatesStatus.value = 'error';
   }
 };
 
-const onWhisperTargetToggle = (candidate: WhisperCandidate) => {
-  if (!candidate?.id) {
-    return;
-  }
-  const raw = candidate.raw || {};
+const buildWhisperTargetFromCandidate = (candidate: WhisperCandidate): User => {
+  const raw = candidate.raw;
   const targetUser: User = {
     id: candidate.id,
     name: raw.userDisplayName || raw.name || raw.username || raw.nick || candidate.displayName,
@@ -13298,7 +13302,14 @@ const onWhisperTargetToggle = (candidate: WhisperCandidate) => {
   (targetUser as any).whisperUserColor = candidate.userColor || '';
   (targetUser as any).whisperIcColor = candidate.icColor || '';
   (targetUser as any).whisperOocColor = candidate.oocColor || '';
-  chat.toggleWhisperTarget(targetUser);
+  return targetUser;
+};
+
+const onWhisperTargetToggle = (candidate: WhisperCandidate) => {
+  if (!candidate?.id) {
+    return;
+  }
+  chat.toggleWhisperTarget(buildWhisperTargetFromCandidate(candidate));
 };
 
 const handleWhisperCandidateChecked = (candidate: WhisperCandidate, checked: boolean) => {
@@ -14696,7 +14707,7 @@ const getVisibleIdentitySwitcher = () => (
 
 const canUseIdentityWheelMode = () => {
   const channelId = String(chat.curChannel?.id || '').trim();
-  if (!channelId || isInObserverMode() || spectatorInputDisabled.value) {
+  if (!channelId || isInObserverMode() || spectatorInputDisabled.value || whisperWheelSession.value) {
     return false;
   }
   const identities = chat.channelIdentities[channelId] || [];
@@ -14779,7 +14790,7 @@ const cycleCurrentIdentity = (step: 1 | -1) => {
 };
 
 const handleIdentityWheel = (event: WheelEvent) => {
-  if (!identityWheelHoldActive.value) {
+  if (!identityWheelHoldActive.value || whisperWheelSession.value) {
     return;
   }
   if (hasEditableIdentityWheelFocus()) {
@@ -14874,7 +14885,10 @@ watch(
     }
     clearInterjectSession();
     resetDraftOrderContext();
+    whisperCandidatesRequestSeq += 1;
     whisperCandidateUsers.value = [];
+    whisperCandidatesChannelId.value = '';
+    whisperCandidatesStatus.value = 'idle';
     if (whisperPanelVisible.value) {
       void loadWhisperCandidates();
     }
@@ -15055,7 +15069,7 @@ const scrollToBottom = () => {
   });
 }
 
-const emit = defineEmits(['drawer-show'])
+const emit = defineEmits(['drawer-show', 'show-channel-messages'])
 
 let firstLoad = false;
 let disposeChatMessageHandlers: (() => void) | null = null;
@@ -15269,6 +15283,17 @@ const enqueueWorldMessageToast = (incoming: Message, event?: any) => {
     createdAt,
   });
 };
+
+const handleHostNotification = (event: any) => {
+  if (!display.settings.worldMessageToastEnabled || !event?.id || event.worldId !== chat.currentWorldId) return;
+  worldMessageToastStackRef.value?.enqueue({
+    notificationId: event.id, worldId: event.worldId, channelId: event.channelId,
+    messageId: '', channelName: `应用 · ${event.source}`, speakerName: event.title,
+    preview: event.content, createdAt: event.timestamp,
+  });
+};
+chatEvent.on('host-notification' as any, handleHostNotification);
+onBeforeUnmount(() => chatEvent.off('host-notification' as any, handleHostNotification));
 
 const handleMessageCreatedNotice = (event?: any) => {
   const channelId = String(
@@ -16994,6 +17019,78 @@ const {
   handleMultiSelectFavorite,
 } = useMessageSelection({ chat, rows, pinnedRows, message, dialog });
 
+// ---- 悄悄话对象轮盘：选择弹窗打开或已有接收人时，长按聊天面板切换到轮盘 ----
+const whisperWheelEmptyStateRef = ref<HTMLElement | null>(null);
+const whisperWheelPinnedZoneRef = ref<HTMLElement | null>(null);
+const whisperWheelLabels = {
+  title: '切换悄悄话对象',
+  list: '悄悄话对象',
+  selected: '当前接收人',
+  apply: '松手应用接收人',
+  emptySelection: '请先选择接收人',
+};
+
+const whisperWheelAvailable = computed(() => (
+  (whisperPanelVisible.value || whisperMode.value)
+  && canOpenWhisperPanel.value
+  && !spectatorInputDisabled.value
+  && !isInObserverMode()
+  && !props.hideComposer
+  && !isEditing.value
+));
+
+// 冲突操作进行中不唤起；打开期间出现冲突则取消。
+const whisperWheelConflict = computed(() => Boolean(
+  chat.multiSelect
+  || chat.messageMenu?.show
+  || chat.avatarMenu?.show
+  || identityWheelHoldActive.value
+  || dragState.activeId
+  || pendingDragHoldState.item
+  || imageLayoutEditingMessageId.value
+  || composerSuggest.visible.value
+  || emojiPopoverShow.value
+  || historyPopoverVisible.value
+));
+
+const whisperWheelCandidatesStatus = computed<'loading' | 'ready' | 'error'>(() => {
+  if (whisperCandidatesChannelId.value !== (chat.curChannel?.id || '')) {
+    return 'loading';
+  }
+  if (whisperCandidatesStatus.value === 'ready' || whisperCandidatesStatus.value === 'error') {
+    return whisperCandidatesStatus.value;
+  }
+  return 'loading';
+});
+
+const resolveWhisperWheelAnchor = (): HTMLElement | null => {
+  const list = messagesListRef.value;
+  if (list?.isConnected && list.clientHeight > 0) {
+    return list;
+  }
+  const empty = whisperWheelEmptyStateRef.value;
+  if (empty?.isConnected && empty.clientHeight > 0) {
+    return empty;
+  }
+  const pinned = whisperWheelPinnedZoneRef.value;
+  if (pinned?.isConnected && pinned.clientHeight > 0) {
+    return pinned;
+  }
+  return null;
+};
+
+const {
+  whisperWheelSession, handleWhisperWheelConfirm, handleWhisperWheelCancel,
+  handleWhisperWheelRetry, handleWhisperWheelFallback,
+} = useWhisperWheel({
+  chatRootContainerRef, whisperWheelAvailable, whisperWheelConflict, whisperCandidates,
+  whisperWheelCandidatesStatus, isMobileInteractionMode, loadWhisperCandidates,
+  buildWhisperTargetFromCandidate, resolveWhisperWheelAnchor, ensureInputFocus, closeWhisperPanel,
+  showFallback: () => {
+    if (canOpenWhisperPanel.value && !whisperPanelVisible.value) openWhisperPanel('manual');
+  },
+});
+
 const insertGalleryInline = (attachmentId: string, selection?: SelectionRange) => {
   const normalized = attachmentId.startsWith('id:') ? attachmentId.slice(3) : attachmentId;
   if (inputMode.value === 'rich') {
@@ -17257,7 +17354,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <template v-if="uiVisible">
+  <template v-if="uiVisible || workbenchToolsMounted">
   <div
     ref="chatRootContainerRef"
     class="flex flex-col h-full justify-between chat-root-container"
@@ -17265,15 +17362,18 @@ onBeforeUnmount(() => {
     :data-rich-message-world-id="chat.currentWorldId || undefined"
     :data-rich-message-channel-id="chat.curChannel?.id || undefined"
   >
-    <TTSQuickControl :channel-id="chat.curChannel?.id || ''" :compact="isTheaterEmbedMode || isMobileInteractionMode" />
+    <TTSQuickControl v-if="uiVisible" :channel-id="chat.curChannel?.id || ''" :compact="isTheaterEmbedMode || isMobileInteractionMode" />
     <WorldPresentationHost
       v-if="worldPresentationChannel"
-      :key="`${user.info.id}:${worldPresentationChannel.worldId}:${worldPresentationChannel.channelId}`"
+      :key="`${chat.observerMode ? `viewer:${chat.observerSlug}` : user.info.id}:${worldPresentationChannel.worldId}:${worldPresentationChannel.channelId}:${isEmbedMode}`"
       :world-id="worldPresentationChannel.worldId"
       :channel-id="worldPresentationChannel.channelId"
-      :can-manage="canManageWorldClues"
+      :can-manage="presentationManager"
+      :observer="chat.observerMode"
+      :embed="isEmbedMode"
       ref="worldPresentationHost"
     />
+    <template v-if="uiVisible">
     <!-- 频道背景层 -->
     <div v-if="channelBackgroundStyle" class="channel-background-layer" :style="channelBackgroundStyle"></div>
     <div v-if="channelBackgroundOverlayStyle" class="channel-background-overlay" :style="channelBackgroundOverlayStyle"></div>
@@ -17281,8 +17381,9 @@ onBeforeUnmount(() => {
       ref="worldMessageToastStackRef"
       @select="handleWorldMessageToastSelect"
     />
+    </template>
     <!-- 功能面板 -->
-    <transition name="slide-down">
+    <transition name="slide-down" :duration="{ enter: 340, leave: 260 }">
       <div v-if="showActionRibbon && (!isEmbedMode || isTheaterEmbedMode || isToolbarEmbedMode || isInlineSplitEmbedMode)" class="chat-top-toolbar-stack">
         <ChatActionRibbon
           :filters="chat.filterState"
@@ -17293,6 +17394,9 @@ onBeforeUnmount(() => {
           :gallery-active="galleryPanelVisible"
           :display-active="displaySettingsVisible"
           :glass-background-active="glassBackgroundPanelVisible"
+          :scene-overlay-enabled="!isEmbedMode && !chat.observerMode"
+          :scene-overlay-active="scenePanelOpen"
+          @open-scene-overlay="scenePanelOpen = true"
           @open-glass-background="glassBackgroundPanelVisible = true"
           :shortcut-command-active="shortcutCommandVisible"
           @open-shortcut-command="shortcutCommandVisible = true"
@@ -17310,7 +17414,7 @@ onBeforeUnmount(() => {
           :split-active="false"
           :theater-enabled="theaterEntryEnabled"
           :theater-active="false"
-          :world-presentation-enabled="!!worldPresentationChannel && canManageWorldClues"
+          :world-presentation-enabled="!!worldPresentationChannel && presentationManager"
           :world-presentation-active="!!worldPresentationHost?.isOpen"
           @open-world-presentation="worldPresentationHost?.open()"
           :ic-ooc-split-enabled="splitEntryEnabled"
@@ -17321,6 +17425,11 @@ onBeforeUnmount(() => {
           :clue-box-active="worldClueStore.uiVisible"
           :clue-box-attention="worldClueStore.unreadCount > 0"
 		  :clue-board-enabled="!chat.observerMode && !!chat.currentWorldId && !!chat.curChannel?.id"
+          :screen-draw-visible="screenDrawRibbonVisible"
+          :screen-draw-enabled="screenDrawingStore.active || screenDrawingStore.canContribute"
+          :screen-draw-active="screenDrawingStore.overlayOpen"
+          :screen-draw-label="screenDrawingStore.ribbonLabel"
+          :screen-draw-disabled-reason="screenDrawingStore.ribbonDisabledReason"
 		  :dice3d-enabled="!chat.observerMode"
 		  :dice3d-active="dice3dSettingsVisible"
           :webhook-enabled="webhookManageAllowed"
@@ -17352,6 +17461,7 @@ onBeforeUnmount(() => {
           @toggle-sticky-note="toggleStickyNotes"
           @toggle-clue-box="toggleWorldClueBox"
 		  @open-clue-board="openWorldClueBoard"
+          @toggle-screen-draw="screenDrawingStore.toggleFromRibbon()"
 		  @open-dice3d="openDice3DSettings"
           @open-webhook="webhookDrawerVisible = true"
           @open-bridge-status="bridgeStatusDrawerVisible = true"
@@ -17367,6 +17477,7 @@ onBeforeUnmount(() => {
       </div>
     </transition>
 
+    <template v-if="uiVisible">
     <Teleport v-if="inputExtraActionsTeleportTarget" :to="inputExtraActionsTeleportTarget">
       <div
         class="chat-input-actions__teleport-content"
@@ -17940,11 +18051,11 @@ onBeforeUnmount(() => {
       </div>
     </Transition>
 
-    <IFormEmbedInstances />
     <IFormPanelHost />
 
     <div
       v-if="display.settings.showPinnedMessages && pinnedRows.length > 0"
+      ref="whisperWheelPinnedZoneRef"
       class="chat-pinned-zone px-4"
       :class="[`chat--layout-${display.layout}`, `chat--palette-${display.palette}`, { 'chat--no-avatar': !display.showAvatar, 'chat--has-background': !!channelBackgroundStyle, 'chat--background-tone-enabled': display.settings.backgroundMessageToneEnabled }]"
     >
@@ -18395,8 +18506,30 @@ onBeforeUnmount(() => {
     </div>
     <div
       v-if="rows.length === 0 && (!display.settings.showPinnedMessages || pinnedRows.length === 0) && !messageWindow.loadingLatest && !typingTimelineHasPreview"
+      ref="whisperWheelEmptyStateRef"
       class="flex h-full items-center text-2xl justify-center text-gray-400"
     >说点什么吧</div>
+
+    <Transition name="member-wheel">
+      <ChannelMemberWheel
+        selection-mode="switchable"
+        style="--member-wheel-accent: var(--chat-whisper-accent, #6366f1)"
+        :labels="whisperWheelLabels"
+        v-if="whisperWheelSession"
+        :key="whisperWheelSession.key"
+        :candidates="whisperCandidates"
+        :status="whisperWheelCandidatesStatus"
+        :selected-ids="whisperWheelSession.appliedIds"
+        :initial-press="whisperWheelSession.initialPress"
+        :ic-mode="chat.icMode === 'ooc' ? 'ooc' : 'ic'"
+        :anchor-el="whisperWheelSession.anchorEl"
+        :boundary-el="chatRootContainerRef"
+        @confirm="handleWhisperWheelConfirm"
+        @cancel="handleWhisperWheelCancel"
+        @retry="handleWhisperWheelRetry"
+        @fallback="handleWhisperWheelFallback"
+      />
+    </Transition>
 
     <!-- flex-grow -->
     <div class="edit-area flex justify-between relative" data-sc-ui="composer" :class="{ 'edit-area--wide-input': isMobileWideInput }">
@@ -18461,9 +18594,10 @@ onBeforeUnmount(() => {
 
       <div v-show="!props.hideComposer" class="chat-input-wrapper flex flex-col w-full relative">
         <transition name="fade">
-          <div v-if="whisperPanelVisible" class="whisper-panel" @mousedown.stop @pointerdown.stop>
+          <div v-if="whisperPanelVisible" v-show="!whisperWheelSession" class="whisper-panel" @mousedown.stop @pointerdown.stop>
             <div class="whisper-panel__title">
               <span>{{ t('inputBox.whisperPanelTitle') }}</span>
+              <span class="whisper-panel__gesture-hint">长按滚轮选择</span>
               <div class="whisper-panel__toolbar">
                 <n-button size="tiny" quaternary :disabled="!filteredWhisperCandidates.length" @click="selectAllFilteredWhisperCandidates">全选</n-button>
                 <n-button size="tiny" quaternary :disabled="!filteredWhisperCandidates.length" @click="invertFilteredWhisperCandidates">反选</n-button>
@@ -19102,6 +19236,13 @@ onBeforeUnmount(() => {
             </div>
             <div
               v-if="isMinimalInputActive"
+              ref="minimalInputMeasureHostRef"
+              class="chat-input-measure-host"
+              aria-hidden="true"
+              inert
+            />
+            <div
+              v-if="isMinimalInputActive"
               class="chat-input-editor-row chat-input-editor-row--minimal"
               :class="{ 'chat-input-editor-row--side-stacked': showMinimalStackedSideControls }"
               :style="chatInputStyle"
@@ -19422,6 +19563,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
   </div>
+    </template>
   </div>
 
   <RightClickMenu />
@@ -19595,6 +19737,7 @@ onBeforeUnmount(() => {
     :base="identityForm.theaterPresentation"
     :patch="identityVariantForm.theaterPresentation"
     :controller-template="theaterPresentationControllerTemplate"
+    :world-id="chat.curChannel?.worldId || chat.currentWorldId"
     :channel-id="chat.curChannel?.id || ''"
     :identity-id="editingIdentity?.id || ''"
     :variant-id="theaterPresentationEditorMode === 'variant' ? (editingIdentityVariant?.id || '') : ''"
@@ -20082,8 +20225,6 @@ onBeforeUnmount(() => {
     @refresh="fetchArchivedMessages"
   />
 
-  <ChatSearchPanel @jump-to-message="handleSearchJump" />
-
   <ExportManagerModal
     v-model:visible="exportManagerVisible"
     :channel-id="chat.curChannel?.id"
@@ -20173,7 +20314,6 @@ onBeforeUnmount(() => {
       />
     </template>
   </DiceTrayFloatingWindow>
-  <IFormFloatingWindows />
   <InlineChatSplitWindow
     v-for="split in inlineChatSplits"
     :key="split.paneId"
@@ -20188,7 +20328,6 @@ onBeforeUnmount(() => {
     @close="closeInlineChatSplit(split.paneId)"
     @focus="focusInlineChatSplit(split.paneId)"
   />
-  <IFormDrawer />
 
   <GlassBackgroundPanel v-if="glassBackgroundPanelVisible" @close="glassBackgroundPanelVisible = false" />
   <ShortcutCommandModal
@@ -20267,6 +20406,12 @@ onBeforeUnmount(() => {
     :world-id="chat.currentWorldId"
     :channel-id="chat.curChannel.id"
   />
+  </template>
+  <template v-if="uiVisible || channelToolsVisible">
+    <ChatSearchPanel @jump-to-message="handleSearchResultJump" />
+    <IFormEmbedInstances />
+    <IFormFloatingWindows />
+    <IFormDrawer />
   </template>
 </template>
 

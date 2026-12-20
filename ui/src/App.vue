@@ -16,6 +16,7 @@ import QuickLoginApprovalHost from '@/components/auth/QuickLoginApprovalHost.vue
 import WorldCluePresentationHost from '@/components/world-clue/WorldCluePresentationHost.vue'
 import SpeechHost from '@/features/tts/SpeechHost.vue'
 import UICustomizationTrustHost from '@/components/ui-customization/UICustomizationTrustHost.vue'
+import ScreenOverlayHost from '@/features/screen-overlay/ScreenOverlayHost.vue'
 import { useCursorThemeRuntime } from '@/services/cursor/cursorRuntime'
 import { installMessageSoundNotifier } from '@/services/messageSoundNotifier'
 
@@ -26,9 +27,11 @@ useCursorThemeRuntime()
 let disposeMessageSoundNotifier: (() => void) | null = null
 let stopRuntimeModeWatch: WatchStopHandle | null = null
 const isInternalSurface = computed(() => route.meta.internalSurface === true)
-// 匿名 LOG 展示页与内部表面一样不挂载依赖登录/聊天连接的全局宿主。
-const hideGlobalHosts = computed(() => isInternalSurface.value || route.meta.logPublic === true)
+// 匿名 LOG / 小剧场公开回访页与内部表面一样不挂载依赖登录/聊天连接的全局宿主。
+const hideGlobalHosts = computed(() => isInternalSurface.value || route.meta.logPublic === true || route.meta.replayPublic === true)
 const worldClueHostWorldId = computed(() => route.name === 'embed' ? chat.currentWorldId : '')
+// 屏幕叠加层只挂在顶层窗口：嵌入/分屏 iframe 内的同源页面不再叠第二层。
+const isTopLevelWindow = typeof window !== 'undefined' && window.parent === window
 const globalFontFamily = computed(() => buildGlobalFontFamilyStack(display.settings.globalFontFamily))
 
 const naiveTheme = computed<GlobalTheme | null>(() => (display.palette === 'night' ? darkTheme : null))
@@ -106,11 +109,12 @@ onUnmounted(() => {
       <n-dialog-provider>
         <GlobalGlassBackground />
         <RouterView />
-        <SpeechHost />
+        <SpeechHost v-if="!hideGlobalHosts" />
         <GlobalLobbyAnnouncementHost v-if="!hideGlobalHosts" />
         <QuickLoginApprovalHost v-if="!hideGlobalHosts" />
         <WorldCluePresentationHost v-if="!hideGlobalHosts" :world-id="worldClueHostWorldId" />
         <UICustomizationTrustHost v-if="!hideGlobalHosts" />
+        <ScreenOverlayHost v-if="!hideGlobalHosts && isTopLevelWindow" />
       </n-dialog-provider>
     </n-message-provider>
   </n-config-provider>
@@ -2531,7 +2535,7 @@ nav a:first-of-type {
   }
   .sc-app-shell { background: var(--sc-glass-page) !important; }
 
-  @include ordinary-glass-surface('.sc-header, .sc-sidebar, .chat-root-container > .chat:not(.chat--has-background), .chat-root-container > .edit-area, .action-ribbon, .world-lobby-root, .world-console-panel, .clue-box, .chat-search-panel, .dice-tray-floating-window, .sc-workbench-panel:not(.is-minimal), .sc-glass-settings-panel, .sc-overlay, .n-modal, .n-dialog, .n-drawer, .n-popover, .n-dropdown-menu, .n-base-select-menu') {
+  @include ordinary-glass-surface('.sc-header, .sc-sidebar, .chat-root-container > .chat:not(.chat--has-background), .chat-root-container > .edit-area, .action-ribbon, .world-lobby-root, .world-console-panel, .clue-box, .chat-search-panel, .dice-tray-floating-window, .sc-workbench-panel:not(.is-minimal), .wb-toolbar, .wb-tabs, .wb-inspector, .wb-immersive-dock, .sc-glass-settings-panel, .sc-overlay, .n-modal, .n-dialog, .n-drawer, .n-popover, .n-dropdown-menu, .n-base-select-menu') {
     background: var(--sc-glass-surface) !important;
     border-color: var(--sc-glass-border) !important;
     box-shadow: var(--sc-glass-shadow);
@@ -2552,8 +2556,32 @@ nav a:first-of-type {
     backdrop-filter: blur(var(--sc-glass-effective-blur)) saturate(var(--sc-glass-saturation));
     -webkit-backdrop-filter: blur(var(--sc-glass-effective-blur)) saturate(var(--sc-glass-saturation));
   }
-  .sc-header { background: var(--sc-glass-header) !important; }
-  .sc-sidebar { background: var(--sc-glass-sidebar) !important; }
+  .sc-header, .wb-toolbar, .wb-tabs { background: var(--sc-glass-header) !important; }
+  .sc-layout-sider:has(.sc-sidebar),
+  .sc-layout-sider.n-layout-sider--collapsed {
+    border-right: none !important;
+  }
+  .sc-sidebar {
+    --sc-sidebar-hover: color-mix(in srgb, var(--sc-text-primary) 5.5%, transparent);
+    --sc-sidebar-active: color-mix(in srgb, var(--sc-text-primary) 10%, transparent);
+    background: var(--sc-glass-sidebar) !important;
+  }
+  .sc-layout-sider .sc-sidebar {
+    border-right: 1px solid var(--sc-glass-border) !important;
+  }
+  .sc-sidebar .n-tabs-capsule {
+    background-color: color-mix(in srgb, var(--sc-bg-elevated) 46%, transparent) !important;
+    box-shadow:
+      0 1px 2px color-mix(in srgb, #000 6%, transparent),
+      inset 0 0 0 1px color-mix(in srgb, var(--sc-glass-border) 85%, transparent) !important;
+  }
+  .sc-sidebar .n-tabs-tab-wrapper .n-tabs-tab.n-tabs-tab--active {
+    background-color: transparent !important;
+    box-shadow: none !important;
+  }
+  .sc-sidebar .n-tabs-tab-wrapper .n-tabs-tab:not(.n-tabs-tab--active):hover {
+    background-color: var(--sc-sidebar-hover) !important;
+  }
   .chat-root-container > .edit-area { background: var(--sc-glass-input) !important; }
 
   /* Chat input controls inherit the edit area's material without nested blur layers. */
@@ -2624,5 +2652,9 @@ nav a:first-of-type {
     background-color: var(--sc-sidebar-hover) !important;
   }
   .chat-root-container .chat.chat--has-background { background: transparent !important; }
+}
+
+:root[data-display-palette='night'][data-sc-glass-background='true'] .sc-sidebar .n-tabs-capsule {
+  background-color: color-mix(in srgb, var(--sc-text-primary) 14%, transparent) !important;
 }
 </style>

@@ -447,23 +447,7 @@ func oneBotActionSendIntoChannel(session *oneBotSession, channel *model.ChannelM
 	if err != nil {
 		return nil, oneBotBadRequest(err.Error())
 	}
-	resp, err := apiMessageCreate(oneBotChatContext(session), &struct {
-		TTSAuto           bool                      `json:"tts_auto"`
-		TTSOverride       *service.TTSQuickOverride `json:"tts_override,omitempty"`
-		ChannelID         string                    `json:"channel_id"`
-		QuoteID           string                    `json:"quote_id"`
-		Content           string                    `json:"content"`
-		WhisperTo         string                    `json:"whisper_to"`
-		WhisperToIds      []string                  `json:"whisper_to_ids"`
-		ClientID          string                    `json:"client_id"`
-		IdentityID        string                    `json:"identity_id"`
-		IdentityVariantID string                    `json:"identity_variant_id"`
-		ICMode            string                    `json:"ic_mode"`
-		BeforeID          string                    `json:"before_id"`
-		AfterID           string                    `json:"after_id"`
-		DisplayOrder      *float64                  `json:"display_order"`
-		TypingDurationMs  *int64                    `json:"typing_duration_ms"`
-	}{
+	resp, err := apiMessageCreate(oneBotChatContext(session), &apiMessageCreateRequest{
 		ChannelID: channel.ID,
 		QuoteID:   decoded.QuoteID,
 		Content:   decoded.Content,

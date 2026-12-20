@@ -2,7 +2,7 @@
 import { chatEvent, useChatStore } from '@/stores/chat';
 import { useUserStore } from '@/stores/user';
 import { api } from '@/stores/_config';
-import { LayoutSidebarLeftCollapse, LayoutSidebarLeftExpand, Plus, Users, Palette, Photo, Send } from '@vicons/tabler';
+import { ArrowLeft, LayoutSidebarLeftCollapse, LayoutSidebarLeftExpand, Plus, Users, Palette, Photo, Send } from '@vicons/tabler';
 import { AppsOutline, MusicalNotesOutline, SearchOutline, BrowsersOutline, NotificationsOutline, DocumentTextOutline, ChatbubblesOutline } from '@vicons/ionicons5';
 import { NIcon, useDialog, useMessage } from 'naive-ui';
 import { computed, ref, shallowRef, type Component, h, defineAsyncComponent, onBeforeUnmount, onMounted, watch, withDefaults } from 'vue';
@@ -18,6 +18,7 @@ import UserPresencePopover from '../chat/components/UserPresencePopover.vue';
 import { useChannelSearchStore } from '@/stores/channelSearch';
 import { useChannelImagesStore } from '@/stores/channelImages';
 import AudioDrawer from '@/components/audio/AudioDrawer.vue';
+import SoundboardWindow from '@/features/soundboard/SoundboardWindow.vue';
 import { useAudioStudioStore } from '@/stores/audioStudio';
 import { useIFormStore } from '@/stores/iform';
 import { sortObserverRoleOptions } from '@/utils/observerRoleOptions';
@@ -31,8 +32,9 @@ const AdminSettings = defineAsyncComponent(() => import('../admin/admin-settings
 
 const { t } = useI18n()
 
-const props = withDefaults(defineProps<{ sidebarCollapsed?: boolean }>(), {
+const props = withDefaults(defineProps<{ sidebarCollapsed?: boolean; workbenchActive?: boolean }>(), {
   sidebarCollapsed: false,
+  workbenchActive: false,
 })
 
 const sidebarCollapsed = computed(() => props.sidebarCollapsed)
@@ -101,6 +103,14 @@ const channelTitle = computed(() => {
   const name = typeof raw === 'string' ? raw.trim() : '';
   return name ? `# ${name}` : t('headText');
 });
+const isMobileUa = typeof navigator !== 'undefined'
+  && /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+const channelTitleExpanded = ref(false);
+const channelTitleButton = ref<HTMLElement | null>(null);
+const dismissChannelTitle = (event: PointerEvent) => {
+  if (!channelTitleButton.value?.contains(event.target as Node)) channelTitleExpanded.value = false;
+};
+watch(() => chat.curChannel?.id, () => { channelTitleExpanded.value = false; });
 
 const channelAggregateBadge = computed(() => {
   if (!display.settings.channelAggregateBadgeEnabled) {
@@ -885,11 +895,19 @@ const handleIFormButtonClick = () => {
 };
 
 watch(
+  [() => chat.currentWorldId, () => chat.curChannel?.id, () => chat.curChannel?.worldId],
+  ([worldId, channelId, channelWorldId]) => {
+    if (route.path === '/embed') return;
+    // 刷新时世界和频道可能同时恢复，切换世界会清空旧频道。
+    if (audioStudio.currentWorldId !== (worldId || null)) audioStudio.setCurrentWorld(worldId || null);
+    void audioStudio.setActiveChannel(channelWorldId && channelWorldId !== worldId ? null : channelId || null);
+  },
+  { immediate: true },
+);
+
+watch(
   () => chat.curChannel?.id,
   (channelId) => {
-    if (route.path !== '/embed') {
-      void audioStudio.setActiveChannel(channelId || null);
-    }
     if (isObserver.value) {
       void loadObserverRoleOptions(channelId || '');
     }
@@ -905,16 +923,6 @@ watch(
       return;
     }
     void loadObserverRoleOptions(chat.curChannel?.id || '');
-  },
-  { immediate: true },
-);
-
-watch(
-  () => chat.currentWorldId,
-  (worldId) => {
-    if (route.path !== '/embed') {
-      audioStudio.setCurrentWorld(worldId || null);
-    }
   },
   { immediate: true },
 );
@@ -992,6 +1000,7 @@ const handleOpenAppNotificationSettings = () => {
 };
 
 onMounted(() => {
+  if (isMobileUa) document.addEventListener('pointerdown', dismissChannelTitle);
   window.addEventListener('focus', refreshConnectSites);
   chatEvent.on('action-ribbon-state', handleRibbonStateUpdate);
   chatEvent.on('open-user-profile', handleOpenUserProfile);
@@ -1001,6 +1010,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  if (isMobileUa) document.removeEventListener('pointerdown', dismissChannelTitle);
   ++connectSitesRequest;
   window.removeEventListener('focus', refreshConnectSites);
   stopPresencePopoverRefreshLoop();
@@ -1034,7 +1044,7 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
   <div
     class="sc-header flex justify-between items-center w-full px-2"
     data-sc-ui="header"
-    :class="{ 'sc-header--observer': isObserver }"
+    :class="{ 'sc-header--observer': isObserver && !channelTitleExpanded, 'sc-header--title-expanded': channelTitleExpanded, 'sc-header--workbench': props.workbenchActive }"
     style="height: 3.5rem;"
   >
     <div class="sc-channel-heading">
@@ -1046,10 +1056,13 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
           aria-label="切换频道栏"
           @click="emit('toggle-sidebar')"
         >
-          <n-icon :component="sidebarToggleIcon" size="20" />
+          <n-icon class="sc-sidebar-icon" :component="sidebarToggleIcon" size="20" />
+          <n-icon v-if="props.workbenchActive" class="sc-back-icon" :component="ArrowLeft" size="20" />
         </button>
         <div class="sc-channel-title-group">
-          <span class="sc-channel-title text-sm font-bold sm:text-xl">{{ channelTitle }}</span>
+          <button v-if="isMobileUa" ref="channelTitleButton" type="button" class="sc-channel-title sc-channel-title--button text-sm font-bold sm:text-xl"
+            :aria-expanded="channelTitleExpanded" @click="channelTitleExpanded = !channelTitleExpanded">{{ channelTitle }}</button>
+          <span v-else class="sc-channel-title text-sm font-bold sm:text-xl">{{ channelTitle }}</span>
           <span
             v-if="channelAggregateBadge.visible"
             class="sc-channel-aggregate-badge"
@@ -1059,6 +1072,11 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
             {{ channelAggregateBadge.label }}
           </span>
         </div>
+        <span
+          v-if="props.workbenchActive && !isObserver"
+          id="sc-workbench-header-status"
+          class="sc-workbench-header-status"
+        />
       </div>
 
       <!-- <n-button>登录</n-button>
@@ -1077,6 +1095,13 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
     </div>
 
     <div v-if="!isObserver" class="sc-actions flex items-center">
+      <div class="sc-action-strip">
+      <div
+        v-if="props.workbenchActive"
+        id="sc-workbench-header-actions"
+        class="sc-workbench-header-actions"
+        data-sc-ui="workbench-toolbar"
+      />
       <n-popover trigger="click" placement="bottom-end" :show="presencePopoverVisible"
         @update:show="presencePopoverVisible = $event">
         <template #trigger>
@@ -1187,7 +1212,7 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
             type="button"
             class="sc-icon-button sc-search-button"
             :class="{ 'is-active': iFormButtonActive }"
-            aria-label="频道嵌入窗"
+            aria-label="频道应用"
             :disabled="!chat.curChannel?.id"
             @click="handleIFormButtonClick"
           >
@@ -1195,7 +1220,7 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
             <n-icon :component="BrowsersOutline" size="16" />
           </button>
         </template>
-        <span>频道嵌入窗</span>
+        <span>频道应用</span>
       </n-tooltip>
 
       <n-tooltip placement="bottom" trigger="hover">
@@ -1224,6 +1249,7 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
         <span>更新通知</span>
       </n-tooltip>
 
+      </div>
       <n-dropdown :overlap="usernameOverlap" placement="bottom-end" trigger="click" :options="options"
         @select="handleSelect" @update:show="onUserMenuShow">
         <n-tooltip trigger="hover">
@@ -1556,6 +1582,7 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
     @open-update-settings="openAdminUpdateSettings"
   />
   <AudioDrawer />
+  <SoundboardWindow />
 </template>
 
 <style scoped lang="scss">
@@ -1652,6 +1679,39 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
   gap: 0.45rem;
 }
 
+.sc-action-strip {
+  display: contents;
+}
+
+.sc-sidebar-toggle-button .sc-back-icon {
+  display: none;
+}
+
+.sc-workbench-header-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-left: 0.5rem;
+  flex: 0 0 auto;
+}
+
+.sc-workbench-header-status:empty {
+  display: none;
+}
+
+.sc-workbench-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  padding-right: 0.45rem;
+  margin-right: 0.1rem;
+  border-right: 1px solid var(--sc-border-mute);
+}
+
+.sc-workbench-header-actions:empty {
+  display: none;
+}
+
 .sc-channel-heading {
   min-width: 0;
   flex: 0 1 auto;
@@ -1675,6 +1735,33 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.sc-channel-title--button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sc-header--title-expanded .sc-channel-heading {
+  flex: 1 1 auto;
+}
+
+.sc-header--title-expanded .sc-channel-title {
+  overflow-x: auto;
+  text-overflow: clip;
+  scrollbar-width: none;
+}
+
+.sc-header--title-expanded .sc-channel-title::-webkit-scrollbar {
+  display: none;
+}
+
+.sc-header--title-expanded .sc-actions {
+  display: none;
 }
 
 .sc-channel-aggregate-badge {
@@ -1968,6 +2055,16 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
     gap: 0.32rem;
   }
 
+  .sc-workbench-header-status {
+    margin-left: 0.3rem;
+  }
+
+  .sc-workbench-header-actions {
+    gap: 0.12rem;
+    padding-right: 0.3rem;
+    margin-right: 0.05rem;
+  }
+
   .sc-header--observer {
     height: auto !important;
     min-height: 3.5rem;
@@ -2030,6 +2127,63 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
     height: 16px !important;
     min-width: 16px !important;
     min-height: 16px !important;
+  }
+}
+@media (max-width: 699px) {
+  .sc-header--workbench:not(.sc-header--observer) {
+    .sc-channel-heading {
+      flex: 0 0 auto;
+      max-width: 40%;
+    }
+
+    .sc-sidebar-toggle-button {
+      flex: none;
+      margin-right: 0;
+    }
+
+    .sc-sidebar-icon { display: none; }
+    .sc-sidebar-toggle-button .sc-back-icon { display: inline-flex; }
+
+    &:not(.sc-header--title-expanded) {
+      .sc-channel-title-group { max-width: 4rem; }
+      .sc-channel-heading { overflow: visible; }
+      .sc-channel-heading__row { max-width: 100%; }
+    }
+
+    &.sc-header--title-expanded .sc-channel-heading { max-width: 100%; }
+
+    .sc-actions {
+      min-width: 0;
+      flex: 1 1 0;
+      gap: 0;
+    }
+
+    .sc-action-strip {
+      display: flex;
+      align-items: center;
+      justify-content: safe flex-end;
+      flex: 1 1 0;
+      min-width: 0;
+      height: 3.25rem;
+      padding-inline: 8px;
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      scrollbar-width: none;
+      mask-image: linear-gradient(to right, transparent, black 8px, black calc(100% - 8px), transparent);
+    }
+
+    .sc-action-strip::-webkit-scrollbar { display: none; }
+    .sc-action-strip > * { flex: none; }
+    .sc-icon-button {
+      min-width: 40px;
+      min-height: 40px;
+      flex: none;
+    }
+
+    .sc-user-button :deep(.avatar-shell) {
+      width: 24px !important;
+      height: 24px !important;
+    }
   }
 }
 </style>

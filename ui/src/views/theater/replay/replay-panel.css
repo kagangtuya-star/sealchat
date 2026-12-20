@@ -1,0 +1,110 @@
+.replay-panel {
+  --accent: #f3d99d;
+  --muted: #c5bfb4;
+  --line: rgb(224 197 140 / 25%);
+  --title: "Songti SC", "SimSun", serif;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  color: #fffaf0;
+  background: rgb(21 18 22 / 92%);
+  backdrop-filter: blur(8px);
+  box-shadow: inset 0 0 0 1px #b39b69, inset 0 0 0 4px #181419, inset 0 0 0 5px var(--line);
+  padding: 6px;
+  box-sizing: border-box;
+  cursor: default;
+}
+
+.replay-panel header {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: max(5px, env(safe-area-inset-top)) 14px 5px;
+  border-bottom: 3px double var(--line);
+}
+
+.replay-panel header > div {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.replay-panel h2 {
+  margin: 0;
+  color: var(--accent);
+  font: 600 18px/1.5 var(--title);
+  white-space: nowrap;
+}
+
+.replay-panel header small {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.replay-panel button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.replay-panel button:hover {
+  background-color: rgb(243 217 157 / 8%);
+}
+
+.replay-panel button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.replay-panel .icon-button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  color: var(--accent);
+  font-size: 19px;
+}
+
+.replay-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #b39b6980 transparent;
+  padding-bottom: max(24px, env(safe-area-inset-bottom));
+}
+
+.replay-panel button[aria-current="true"] {
+  position: relative;
+  background: linear-gradient(90deg, #e7c88226, #e7c8820a 80%, transparent);
+  box-shadow: inset 0 1px var(--line), inset 0 -1px var(--line);
+}
+
+.replay-panel [aria-current="true"]::before {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  transform: translateY(-50%) rotate(45deg);
+  background: var(--accent);
+  outline: 1px solid #d5b572;
+  outline-offset: 2px;
+}
+
+@media (max-width: 540px), (max-height: 480px) {
+  .replay-panel header { padding: max(3px, env(safe-area-inset-top)) 8px 3px; gap: 8px; }
+  .replay-panel h2 { font-size: 17px; }
+}

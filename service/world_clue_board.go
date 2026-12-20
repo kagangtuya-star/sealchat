@@ -390,6 +390,10 @@ func validateQuickdrawSnapshot(value *protocol.WorldClueBoardQuickdraw) error {
 	if err := json.Unmarshal(storeRaw, &store); err != nil || store == nil {
 		return fmt.Errorf("%w: quickdraw snapshot store is invalid", ErrWorldClueBoardUnsupported)
 	}
+	return validateQuickdrawRecords(store, false)
+}
+
+func validateQuickdrawRecords(store map[string]json.RawMessage, annotationsOnly bool) error {
 	for id, raw := range store {
 		if err := validateBoardText(id, "quickdraw record id", 200, true); err != nil {
 			return err
@@ -410,6 +414,9 @@ func validateQuickdrawSnapshot(value *protocol.WorldClueBoardQuickdraw) error {
 		if err := json.Unmarshal(typeRaw, &typeName); err != nil || (typeName != "shape" && typeName != "asset") {
 			return fmt.Errorf("%w: quickdraw record type is unsupported", ErrWorldClueBoardUnsupported)
 		}
+		if annotationsOnly && typeName != "shape" {
+			return fmt.Errorf("%w: screen board accepts annotation shapes only", ErrWorldClueBoardInvalid)
+		}
 		readNumber := func(field string, required bool) (float64, error) {
 			rawValue, present := record[field]
 			if !present {
@@ -428,6 +435,9 @@ func validateQuickdrawSnapshot(value *protocol.WorldClueBoardQuickdraw) error {
 			var shapeType string
 			if typeValue, ok := record["type"]; !ok || json.Unmarshal(typeValue, &shapeType) != nil {
 				return fmt.Errorf("%w: quickdraw shape type is invalid", ErrWorldClueBoardUnsupported)
+			}
+			if annotationsOnly && shapeType == "image" {
+				return fmt.Errorf("%w: screen board does not support images", ErrWorldClueBoardInvalid)
 			}
 			switch shapeType {
 			case "draw", "highlight", "geo", "arrow", "line", "text", "note", "image":

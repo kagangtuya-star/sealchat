@@ -36,6 +36,8 @@ const props = withDefaults(defineProps<{
   collabMarks?: FrameCollabMark[];
   /** 多选模式（仅设计态生效）。 */
   multi?: boolean;
+  /** 图例聚焦的频道键（data-log-channel）；其他频道淡化。 */
+  channelFocus?: string | null;
   zoom?: number;
   title?: string;
   /** 工作区底色（纸张之外）；不传时使用 iframe 默认底色。 */
@@ -52,6 +54,7 @@ const props = withDefaults(defineProps<{
   relocation: null,
   collabMarks: () => [],
   multi: false,
+  channelFocus: null,
   zoom: 1,
   title: 'LOG 预览',
   canvas: null,
@@ -141,6 +144,7 @@ onMounted(() => {
     engine.value?.proofView(toRaw(props.proofView) ?? null);
     engine.value?.proofMarks(toRaw(props.proofMarks) ?? null);
     engine.value?.collab(props.collabMarks.map((m) => ({ ...m })));
+    engine.value?.channelFocus(props.design ? props.channelFocus : null);
     if (props.canvas) engine.value?.canvas(props.canvas.color, props.canvas.dark, props.canvas.accent);
     void run();
   });
@@ -155,6 +159,7 @@ watch(() => props.proofMarks, (nodes) => engine.value?.proofMarks(toRaw(nodes) ?
 watch(() => props.proofView, (view) => engine.value?.proofView(toRaw(view) ?? null));
 watch(() => props.relocation, (state) => engine.value?.relocate(props.design ? state : null));
 watch(() => props.multi, (active) => engine.value?.multi(props.design && active));
+watch(() => props.channelFocus, (channel) => engine.value?.channelFocus(props.design ? channel : null));
 watch(() => props.collabMarks, (marks) => engine.value?.collab(marks.map((m) => ({ ...m }))));
 watch(() => props.zoom, (z) => engine.value?.zoom(z));
 watch(() => props.canvas, (c) => engine.value?.canvas(c?.color ?? null, c?.dark ?? false, c?.accent));

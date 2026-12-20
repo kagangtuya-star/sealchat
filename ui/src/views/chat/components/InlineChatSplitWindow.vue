@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { useChatStore } from '@/stores/chat'
+import { temporarilyHidden } from '@/features/scene-overlay/foreground'
+import { hiddenParticles } from '@/features/scene-overlay/particles'
 import { AppsOutline, CloseOutline, ContractOutline, ExpandOutline, ResizeOutline } from '@vicons/ionicons5'
 
 interface Props {
@@ -38,6 +41,8 @@ const DESKTOP_RIGHT = 22
 const HEADER_HEIGHT = 36
 
 const iframeRef = ref<HTMLIFrameElement | null>(null)
+const chat = useChatStore()
+const notifyLayout = () => window.dispatchEvent(new Event('presentation-frames'))
 
 const viewportSize = () => ({
   width: Math.max(0, window.innerWidth),
@@ -254,6 +259,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  queueMicrotask(notifyLayout)
   window.removeEventListener('message', handleEmbedMessage)
   window.removeEventListener('pointermove', handlePointerMove)
   window.removeEventListener('pointerup', finishPointerOperation)
@@ -290,6 +296,10 @@ onBeforeUnmount(() => {
           ref="iframeRef"
           :key="paneId"
           class="inline-chat-split__iframe"
+          :data-presentation-world="chat.currentWorldId || ''"
+          :data-hide-foreground="temporarilyHidden ? '' : undefined"
+          :data-hide-particles="hiddenParticles ? '' : undefined"
+          @load="notifyLayout"
           :src="iframeSrc"
           title="页内聊天浮窗"
           frameborder="0"

@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"gorm.io/gorm"
 	"sealchat/model"
 )
 
@@ -20,6 +21,9 @@ type LogExportInput struct {
 	MergeMessages          *bool  `json:"mergeMessages"`
 	AutoCorrectPunctuation *bool  `json:"autoCorrectPunctuation"`
 	TextBBCodeColorize     bool   `json:"textBbcodeColorize"`
+	// ChannelLabels marks each message's channel (txt prefix, docx/html bar);
+	// nil means on. It only applies when the draft has a merged section.
+	ChannelLabels *bool `json:"channelLabels,omitempty"`
 }
 
 func logExportConflict(version int64) error {
@@ -64,7 +68,7 @@ func CreateLogMessageExportJob(projectID, userID string, input LogExportInput) (
 		name = draft.Title
 	}
 	return CreateMessageExportJob(&ExportJobOptions{
-		UserID: userID, SourceKind: "log", LogProjectID: projectID, LogDraftVersion: p.DraftVersion,
+		UserID: userID, SourceKind: "log", LogProjectID: projectID, LogDraftVersion: p.DraftVersion, LogChannelLabels: input.ChannelLabels,
 		Format: format, DisplayName: name,
 		IncludeOOC: true, IncludeArchived: true,
 		IncludeImages:      input.IncludeImages != nil && *input.IncludeImages,
@@ -100,16 +104,32 @@ func loadLogMessagesForExport(job *model.MessageExportJobModel, extra *exportExt
 	if len(draft.MessageContentOverrides) > 0 {
 		display = newMessageDisplayResolver("", job.UserID, messageDisplayLogArchive)
 	}
+	// Merged drafts always carry channel fields in json; the other formats follow the option.
+	if logDraftHasMultiChannelSection(&draft) {
+		marks, err := logChannelLabels(&draft)
+		if err != nil {
+			return nil, err
+		}
+		extra.logChannelMarks = marks
+		extra.logChannelLabels = extra.LogChannelLabels == nil || *extra.LogChannelLabels
+	}
 	for _, section := range draft.Sections {
 		if remaining == 0 {
 			break
 		}
-		var messages []*model.MessageModel
-		if err := logSourceQuery(p, section, job.UserID).
-			Where("is_revoked = ?", false).
-			Preload("User").Preload("Member").
-			Order("display_order ASC, created_at ASC, id ASC").Limit(remaining).Find(&messages).Error; err != nil {
-			return nil, err
+		messages := []*model.MessageModel{}
+		stream := logSectionMergeStream(model.GetDB(), p, section, job.UserID, logSectionReadAll(job.UserID, section), false, min(remaining, 1000), func(q *gorm.DB) *gorm.DB {
+			return q.Where("is_revoked = ?", false).Preload("User").Preload("Member")
+		})
+		for len(messages) < remaining {
+			m, err := stream.Next()
+			if err != nil {
+				return nil, err
+			}
+			if m == nil {
+				break
+			}
+			messages = append(messages, m)
 		}
 		remaining -= len(messages)
 		if err := hydrateWhisperTargetsForExport(messages); err != nil {
@@ -122,8 +142,11 @@ func loadLogMessagesForExport(job *model.MessageExportJobModel, extra *exportExt
 				}
 			}
 		}
-		// Each call resets the merge accumulator at the narrative boundary.
-		result = append(result, prepareMessagesForExport(messages, &outputJob, extra)...)
+		// Each call resets the merge accumulator at the narrative boundary and at
+		// every channel switch inside a merged section.
+		for _, run := range logChannelRuns(messages) {
+			result = append(result, prepareMessagesForExport(run, &outputJob, extra)...)
+		}
 	}
 	// Reject edits saved while the section queries were running as well.
 	var current model.LogProjectModel

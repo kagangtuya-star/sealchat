@@ -22,6 +22,7 @@ const props = defineProps<{
   worldId?: string
   channelId?: string
   scopeType?: 'world' | 'channel'
+  replayMode?: boolean
 }>()
 const emit = defineEmits<{ embedEventPublished: [event: StageEmbedEventPublished] }>()
 
@@ -33,12 +34,18 @@ let fitFrame = 0
 const isPlainText = computed(() => props.object.type === 'text'
   && props.object.metadata?.textEditorMode !== 'rich')
 
-const children = computed(() => Object.values(props.objects)
-  .filter((object) => (
-    object.parentId === props.object.id
-    && (object.visible || props.entrancePlaybacks[object.id]?.direction === 'exit')
-  ))
-  .sort(compareStageLayersBottomToTop))
+const siblings = computed(() => Object.values(props.objects).filter(object => object.parentId === props.object.id))
+// Moving a keyed DOM subtree can reload an iframe. Keep sibling hosts stable
+// while changing their paint order, including nested group hosts.
+const childRanks = computed(() => {
+  if (!siblings.value.some(child => child.type === 'group' || child.type === 'text' || child.type === 'iframe')
+    || !siblings.value.some(child => child.type !== 'text' && child.type !== 'iframe')) return null
+  return new Map([...siblings.value].sort(compareStageLayersBottomToTop).map((child, index) => [child.id, index + 1]))
+})
+const children = computed(() => {
+  const visible = siblings.value.filter(object => object.visible || props.entrancePlaybacks[object.id]?.direction === 'exit')
+  return childRanks.value ? visible : visible.sort(compareStageLayersBottomToTop)
+})
 
 const entrancePlayback = computed(() => props.entrancePlaybacks[props.object.id])
 const entranceClass = computed(() => {
@@ -147,11 +154,13 @@ onBeforeUnmount(() => {
       :channel-id="props.channelId"
       :scope-type="props.scopeType"
       :character-snapshot="props.characterSnapshot"
+      :replay-mode="props.replayMode"
       @embed-event-published="emit('embedEventPublished', $event)"
     />
     <StageTextVisualObject
       v-for="child in children"
       :key="`${child.id}:${props.entrancePlaybacks[child.id]?.token || 0}`"
+      :style="childRanks ? { zIndex: childRanks.get(child.id) } : undefined"
       :object="child"
       :world-id="props.worldId"
       :channel-id="props.channelId"
@@ -162,6 +171,7 @@ onBeforeUnmount(() => {
       :visual-transforms="props.visualTransforms"
       :viewport="props.viewport"
       :character-snapshot="props.characterSnapshot"
+      :replay-mode="props.replayMode"
       @embed-event-published="emit('embedEventPublished', $event)"
     />
   </div>

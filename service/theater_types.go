@@ -35,6 +35,7 @@ const (
 const (
 	TheaterPermissionView                = "stage.view"
 	TheaterPermissionSceneSwitch         = "stage.scene.switch"
+	TheaterPermissionPublishedSwitch     = "stage.scene.switch.published"
 	TheaterPermissionObjectEdit          = "stage.object.edit"
 	TheaterPermissionObjectEditDelegated = "stage.object.edit.delegated"
 	TheaterPermissionCharacterEdit       = "stage.character.edit"
@@ -54,6 +55,7 @@ type TheaterRequestMeta struct {
 }
 
 type TheaterMutationCommand struct {
+	InputChannelID   string          `json:"inputChannelId,omitempty"`
 	MutationID       string          `json:"mutationId"`
 	WorldID          string          `json:"worldId"`
 	ChannelID        string          `json:"channelId"`
@@ -63,13 +65,15 @@ type TheaterMutationCommand struct {
 }
 
 type TheaterMutationResult struct {
-	MutationID     string          `json:"mutationId"`
-	RevisionBefore int64           `json:"revisionBefore"`
-	Revision       int64           `json:"revision"`
-	Type           string          `json:"type"`
-	Payload        json.RawMessage `json:"payload"`
-	Checksum       string          `json:"checksum"`
-	Idempotent     bool            `json:"idempotent,omitempty"`
+	SceneMusic      *AudioPlaybackStateSnapshot `json:"-"`
+	SceneMusicError string                      `json:"sceneMusicError,omitempty"`
+	MutationID      string                      `json:"mutationId"`
+	RevisionBefore  int64                       `json:"revisionBefore"`
+	Revision        int64                       `json:"revision"`
+	Type            string                      `json:"type"`
+	Payload         json.RawMessage             `json:"payload"`
+	Checksum        string                      `json:"checksum"`
+	Idempotent      bool                        `json:"idempotent,omitempty"`
 }
 
 type TheaterSnapshotOptions struct {
@@ -204,18 +208,29 @@ type TheaterResourceProcessing struct {
 }
 
 type TheaterActionCommand struct {
-	ActionRequestID  string                    `json:"actionRequestId"`
-	WorldID          string                    `json:"worldId"`
-	ChannelID        string                    `json:"channelId"`
-	InputChannelID   string                    `json:"inputChannelId"`
-	ObjectID         string                    `json:"objectId"`
-	ActionID         string                    `json:"actionId"`
-	StepID           string                    `json:"stepId"`
-	ExpectedRevision int64                     `json:"expectedRevision"`
-	EntryID          string                    `json:"entryId"`
-	EmbedEvent       *TheaterEmbedEventContext `json:"embedEvent,omitempty"`
+	SceneSequence *TheaterSceneSequenceTrigger `json:"sceneSequence,omitempty"`
+
+	IdentityID        string                    `json:"identityId,omitempty"`
+	IdentityVariantID string                    `json:"identityVariantId,omitempty"`
+	ActionRequestID   string                    `json:"actionRequestId"`
+	WorldID           string                    `json:"worldId"`
+	ChannelID         string                    `json:"channelId"`
+	InputChannelID    string                    `json:"inputChannelId"`
+	ObjectID          string                    `json:"objectId"`
+	ActionID          string                    `json:"actionId"`
+	StepID            string                    `json:"stepId"`
+	ExpectedRevision  int64                     `json:"expectedRevision"`
+	EntryID           string                    `json:"entryId"`
+	EmbedEvent        *TheaterEmbedEventContext `json:"embedEvent,omitempty"`
 	// Set only by the authenticated MCP execution entry, never decoded from JSON.
 	actionSource theaterActionSource
+}
+
+type TheaterSceneSequenceTrigger struct {
+	SceneID    string `json:"sceneId"`
+	SequenceID string `json:"sequenceId"`
+	TriggerID  string `json:"triggerId"`
+	Loop       int    `json:"loop"`
 }
 
 type TheaterActionBatchCommand struct {

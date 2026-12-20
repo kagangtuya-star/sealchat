@@ -304,6 +304,30 @@ type ChannelIForm struct {
 	TemplateMissing   bool                      `json:"templateMissing,omitempty"`
 	TemplateArchived  bool                      `json:"templateArchived,omitempty"`
 	BridgePolicy      *ChannelIFormBridgePolicy `json:"bridgePolicy,omitempty"`
+	// App marks a Channel App instance; old clients ignore it and see a form
+	// without legacy bridge capabilities.
+	App *ChannelIFormApp `json:"app,omitempty"`
+}
+
+type ChannelIFormApp struct {
+	WorldAppID          string   `json:"worldAppId"`
+	InstanceID          string   `json:"instanceId"`
+	AppID               string   `json:"appId"`
+	Name                string   `json:"name"`
+	Version             string   `json:"version,omitempty"`
+	Scope               string   `json:"scope"`
+	WorldID             string   `json:"worldId"`
+	OwnerChannelID      string   `json:"ownerChannelId,omitempty"`
+	PublicHash          string   `json:"publicHash,omitempty"`
+	EntryURL            string   `json:"entryUrl,omitempty"`
+	Enabled             bool     `json:"enabled"`
+	Available           bool     `json:"available"`
+	Readiness           string   `json:"readiness,omitempty"`
+	Capabilities        []string `json:"capabilities"`
+	MissingCapabilities []string `json:"missingCapabilities,omitempty"`
+	BackendStatus       string   `json:"backendStatus"`
+	Generation          string   `json:"generation,omitempty"`
+	Interop             bool     `json:"interop,omitempty"`
 }
 
 type ChannelIFormBridgePolicy struct {
@@ -315,17 +339,21 @@ type ChannelIFormBridgePolicy struct {
 type ChannelIFormEmbedEventPayload struct {
 	ScopeType string `json:"scopeType,omitempty"`
 	ScopeID   string `json:"scopeId,omitempty"`
-	EventID   string `json:"eventId"`
-	ChannelID string `json:"channelId"`
-	FormID    string `json:"formId"`
-	Seq       uint64 `json:"seq,omitempty"`
-	Key       string `json:"key,omitempty"`
-	Op        string `json:"op"`
-	Revision  uint64 `json:"revision,omitempty"`
-	Topic     string `json:"topic,omitempty"`
-	Payload   any    `json:"payload,omitempty"`
-	Value     any    `json:"value,omitempty"`
-	At        int64  `json:"at"`
+	// WorldID/OwnerScope are set for world-owned app namespaces; ChannelID is
+	// always the receiving channel.
+	WorldID    string `json:"worldId,omitempty"`
+	OwnerScope string `json:"ownerScope,omitempty"`
+	EventID    string `json:"eventId"`
+	ChannelID  string `json:"channelId"`
+	FormID     string `json:"formId"`
+	Seq        uint64 `json:"seq,omitempty"`
+	Key        string `json:"key,omitempty"`
+	Op         string `json:"op"`
+	Revision   uint64 `json:"revision,omitempty"`
+	Topic      string `json:"topic,omitempty"`
+	Payload    any    `json:"payload,omitempty"`
+	Value      any    `json:"value,omitempty"`
+	At         int64  `json:"at"`
 }
 
 type ChannelIFormMediaOptions struct {
@@ -376,6 +404,8 @@ type ChannelImageLayoutEventPayload struct {
 // ChannelWorkbenchEventPayload 只通知布局频道的修订号变化；客户端按自身权限重新拉取，
 // 因此隐藏面板的定义不会随广播泄露给观看者。
 type ChannelWorkbenchEventPayload struct {
+	ActiveDesignID       string `json:"activeDesignId,omitempty"`
+	SwitchRevision       uint64 `json:"switchRevision,omitempty"`
 	ChannelID            string `json:"channelId"`
 	LayoutRevision       uint64 `json:"layoutRevision"`
 	PresentationRevision uint64 `json:"presentationRevision"`
@@ -437,6 +467,8 @@ type Argv struct {
 type EventName string
 
 const EventWorldGlassBackgroundUpdated EventName = "world-glass-background-updated"
+const EventWorldGlassForegroundUpdated EventName = "world-glass-foreground-updated"
+const EventWorldParticleEffectsUpdated EventName = "world-particle-effects-updated"
 
 type WorldGlassEventPayload struct {
 	WorldID  string `json:"worldId"`
@@ -485,11 +517,13 @@ const (
 	EventChannelPresenceUpdated         EventName = "channel-presence-updated"
 	EventChannelUpdated                 EventName = "channel-updated"
 	EventAudioStateUpdated              EventName = "audio-state-updated"
+	EventNetworkMusicUpdated            EventName = "network-music-updated"
 	EventChannelIFormUpdated            EventName = "channel-iform-updated"
 	EventChannelIFormPushed             EventName = "channel-iform-pushed"
 	EventChannelIFormEmbed              EventName = "channel-iform-embed"
 	EventChannelImageLayoutUpdated      EventName = "channel-image-layout-updated"
 	EventChannelWorkbenchUpdated        EventName = "channel-workbench-updated"
+	EventChannelWorkbenchSwitched       EventName = "channel-workbench-switched"
 	EventChannelIdentitiesUpdated       EventName = "channel-identities-updated"
 	EventWorldKeywordsUpdated           EventName = "world-keywords-updated"
 	EventExternalGlossariesUpdated      EventName = "external-glossaries-updated"
@@ -500,6 +534,7 @@ const (
 	EventWorldCluePublished             EventName = "world-clue-published"
 	EventWorldClueChanged               EventName = "world-clue-changed"
 	EventWorldClueBoardChanged          EventName = "world-clue-board-changed"
+	EventWorldScreenBoardChanged        EventName = "world-screen-board-changed"
 	EventLobbyAnnouncementUpdated       EventName = "lobby-announcement-updated"
 	// Sticky Note Events
 	EventStickyNoteCreated EventName = "sticky-note-created"
@@ -587,9 +622,10 @@ type MessageReactionEvent struct {
 }
 
 type Event struct {
-	WorldPresentationController string                             `json:"worldPresentationController,omitempty"`
-	WorldPresentationPlayback   *WorldPresentationPlayback         `json:"worldPresentationPlayback,omitempty"`
+	WorldPresentationController string                              `json:"worldPresentationController,omitempty"`
+	WorldPresentationPlayback   *WorldPresentationPlayback          `json:"worldPresentationPlayback,omitempty"`
 	WorldGlass                  *WorldGlassEventPayload             `json:"worldGlass,omitempty"`
+	WorldParticleEffects        *WorldGlassEventPayload             `json:"worldParticleEffects,omitempty"`
 	ID                          int64                               `json:"id"`
 	Type                        EventName                           `json:"type"`
 	SelfID                      string                              `json:"selfID"`
@@ -615,6 +651,7 @@ type Event struct {
 	StickyNote                  *StickyNoteEventPayload             `json:"stickyNote,omitempty"`
 	WorldClue                   *WorldClueEventPayload              `json:"worldClue,omitempty"`
 	WorldClueBoard              *WorldClueBoardEventPayload         `json:"worldClueBoard,omitempty"`
+	WorldScreenBoard            *WorldScreenBoardEventPayload       `json:"worldScreenBoard,omitempty"`
 	CharacterCard               *CharacterCardEventPayload          `json:"characterCard,omitempty"`
 	CharacterCardBadge          *CharacterCardBadgeEventPayload     `json:"characterCardBadge,omitempty"`
 	CharacterCardBadgeSnapshot  *CharacterCardBadgeSnapshotPayload  `json:"characterCardBadgeSnapshot,omitempty"`

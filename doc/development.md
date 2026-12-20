@@ -13,7 +13,7 @@
 
 ## 环境要求
 
-- `go.mod` 当前声明 `go 1.24.0`，本地构建应使用 Go 1.24 工具链或更高的兼容版本。
+- Go 最低版本以 `go.mod` 的 `go` 指令为准，当前为 `1.26.11`。为复现发行构建，本地推荐使用相同版本；CI 和 Docker 使用 `GOTOOLCHAIN=local`，禁止构建时自动切换工具链，并检查实际版本与 `go.mod` 一致。
 - 前端没有在 `package.json` 中声明 `engines` 最低版本。仓库 Docker 构建固定使用 Node.js 20，因此本地开发推荐 Node.js 20；不要从 `@types/node` 的版本推断运行时最低版本。
 - 仓库提交了 `ui/package-lock.json`，以下命令以 npm 为准。
 - SQLite 本地驱动为纯 Go 实现，常规构建不依赖 CGO。音频转码开发需要 FFmpeg，建议同时提供 FFprobe。
@@ -86,7 +86,7 @@ go build -o sealchat-server .
 
 发行和容器构建还需要相应平台的 `bin/<platform>/cwebp`、`gif2webp` 及其他随包运行时资源。正式发行应使用仓库现有构建或发布流程，不能只分发裸主程序。
 
-仓库 `Dockerfile` 使用 Node.js 20 构建前端、Go 1.24 构建无 CGO 服务端，并在最终 Alpine 镜像中加入 WebP 工具和 FFmpeg。
+仓库 `Dockerfile` 使用 Node.js 20 构建前端，使用与 `go.mod` 一致的精确 Go 补丁版本构建无 CGO 服务端，并在最终 Alpine 镜像中加入 WebP 工具和 FFmpeg。升级 Go 时须同步 Docker builder 标签；Docker 构建和 CI 会检查版本一致性。二进制发行仍沿用现有 Zig/CGO 构建矩阵，需分别验证 Linux amd64/arm64、Windows amd64 和 Android arm64。
 
 ## 开发模式
 

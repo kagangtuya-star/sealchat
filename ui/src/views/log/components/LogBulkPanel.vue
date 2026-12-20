@@ -19,6 +19,7 @@ import { uploadImageAttachment } from '@/views/chat/composables/useAttachmentUpl
 import type { LogAppearancePatch, LogAppearancePreview, LogDesignMessage, LogDisplayRule, LogDraft, LogMutationJob, LogMutationJobItem, LogSection } from '@/types/log';
 import { LOG_MESSAGE_TYPES } from '@/services/log/logTemplateCompiler';
 import { cloneJson, uuid } from '../logDraftOps';
+import { draftChannels, resolveChannelMark, sectionChannels } from '../logChannels';
 
 const props = defineProps<{
   projectId: string;
@@ -43,17 +44,26 @@ const HEX = /^#[0-9a-fA-F]{6}$/;
 const JOB_KEY = computed(() => `sealchat.log.bulkJob.${props.projectId}`);
 
 // ---- 选择范围 ----
-interface SpeakerOption { key: string; kind: 'identity' | 'shared'; id: string; label: string; userId: string }
+interface SpeakerOption { key: string; kind: 'identity' | 'shared'; id: string; label: string; userId: string; channelId: string }
+const channels = computed(() => sectionChannels(props.section?.source));
+const multi = computed(() => channels.value.length > 1);
 const speakers = computed<SpeakerOption[]>(() => {
   const map = new Map<string, SpeakerOption>();
   for (const it of props.messages) {
     const idn = it.message.identity;
     if (!idn?.id) continue;
-    const name = idn.displayName || idn.id;
-    if (!map.has(`i:${idn.id}`)) map.set(`i:${idn.id}`, { key: `i:${idn.id}`, kind: 'identity', id: idn.id, label: name, userId: it.message.user?.id || '' });
-    if (idn.sharedIdentityId && !map.has(`s:${idn.sharedIdentityId}`)) {
-      map.set(`s:${idn.sharedIdentityId}`, { key: `s:${idn.sharedIdentityId}`, kind: 'shared', id: idn.sharedIdentityId, label: `${name}（共享角色）`, userId: it.message.user?.id || '' });
-    }
+    const channelId = it.message.channel?.id || (!multi.value && channels.value[0]);
+    if (!channelId || !channels.value.includes(channelId)) continue;
+    const add = (kind: SpeakerOption['kind'], id: string) => {
+      const key = JSON.stringify([channelId, kind, id]);
+      if (map.has(key)) return;
+      const name = idn.displayName || idn.id;
+      const prefix = multi.value ? `[${props.draft.channelMarks?.[channelId]?.label || it.message.channel?.name || channelId}] ` : '';
+      const label = prefix + name + (kind === 'shared' ? '（共享角色）' : '');
+      map.set(key, { key, kind, id, label, channelId, userId: it.message.user?.id || '' });
+    };
+    add('identity', idn.id);
+    if (idn.sharedIdentityId) add('shared', idn.sharedIdentityId);
   }
   return Array.from(map.values());
 });
@@ -64,17 +74,28 @@ const fromMs = ref<number | null>(null);
 const toMs = ref<number | null>(null);
 
 const variants = ref<LogIdentityVariantOption[]>([]);
-watch(speaker, async (sp) => {
+watch(() => speaker.value?.key, async (_, previous, onCleanup) => {
+  const sp = speaker.value;
+  let stale = false;
+  onCleanup(() => { stale = true; });
+  if (previous) {
+    patchAvatar.value = '';
+    edit.value.avatar = false;
+  }
   variants.value = [];
   variantFilter.value = null;
   patchVariant.value = '';
   resetPreview();
   if (!sp || !props.section) return;
   try {
-    const res = await fetchChannelIdentitiesForLog(props.section.source.channelId, sp.userId || undefined);
-    variants.value = res.variants.filter((v) => sp.kind === 'shared' || v.identityId === sp.id);
+    const res = await fetchChannelIdentitiesForLog(sp.channelId, sp.userId || undefined);
+    if (stale) return;
+    const ids = sp.kind === 'shared'
+      ? res.identities.filter(i => i.sharedIdentityId === sp.id).map(i => i.id)
+      : [sp.id];
+    variants.value = res.variants.filter(v => ids.includes(v.identityId));
   } catch {
-    variants.value = [];
+    if (!stale) variants.value = [];
   }
 });
 const variantFilterOptions = computed(() => [
@@ -96,15 +117,21 @@ const ruleUsers = computed(() => {
   }
   return Array.from(users, ([value, label]) => ({ value, label }));
 });
+// 频道条件：只在 LOG 使用了多个频道时提供；名称取自已加载消息或频道标识。
+const ruleChannels = computed(() => {
+  const names = new Map<string, string>();
+  for (const { message: m } of props.messages) if (m.channel?.id && m.channel.name) names.set(m.channel.id, m.channel.name);
+  return draftChannels(props.draft).map((value) => ({ value, label: resolveChannelMark(props.draft, value, (id) => names.get(id) || '').label }));
+});
 const ruleVariants = ref<LogIdentityVariantOption[]>([]);
 let ruleVariantSeq = 0;
-watch([() => ruleEdit.value?.match.identityId, () => props.section?.source.channelId], async ([identityId, channelId]) => {
+const ruleOwner = computed(() => speakers.value.find(s => s.kind === 'identity' && s.id === ruleEdit.value?.match.identityId));
+watch([() => ruleEdit.value?.match.identityId, () => ruleOwner.value?.channelId, () => ruleOwner.value?.userId], async ([identityId, channelId, userId]) => {
   const seq = ++ruleVariantSeq;
   ruleVariants.value = [];
   if (!identityId || !channelId) return;
-  const owner = speakers.value.find((s) => s.kind === 'identity' && s.id === identityId);
   try {
-    const result = await fetchChannelIdentitiesForLog(channelId, owner?.userId || undefined);
+    const result = await fetchChannelIdentitiesForLog(channelId, userId || undefined);
     if (seq === ruleVariantSeq) ruleVariants.value = result.variants.filter((v) => v.identityId === identityId);
   } catch {
     // 历史消息里的差分仍可选；无权限读取资料时不影响规则编辑。
@@ -126,7 +153,8 @@ const ruleLabel = (rule: LogDisplayRule) => {
   const m = rule.match;
   const name = (options: Array<{ value: string; label: string }>, id: string) => options.find((o) => o.value === id)?.label;
   return [m.messageType && `类型：${m.messageType}`, m.identityId && `角色：${name(ruleIdentities.value, m.identityId) || '未加载角色'}`,
-    m.userId && `用户：${name(ruleUsers.value, m.userId) || '未加载用户'}`, m.variantId && `差分：${name(ruleVariantOptions.value, m.variantId) || '指定历史差分'}`].filter(Boolean).join(' · ');
+    m.userId && `用户：${name(ruleUsers.value, m.userId) || '未加载用户'}`, m.variantId && `差分：${name(ruleVariantOptions.value, m.variantId) || '指定历史差分'}`,
+    m.channelId && `频道：${name(ruleChannels.value, m.channelId) || '未使用的频道'}`].filter(Boolean).join(' · ');
 };
 const ruleCanSave = computed(() => !!ruleEdit.value && Object.values(ruleEdit.value.match).some(Boolean) && props.templateIds.includes(ruleEdit.value.templateId));
 const editRule = (rule?: LogDisplayRule) => {
@@ -191,10 +219,12 @@ const onAvatarFile = async (event: Event) => {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = '';
-  if (!file || !props.section) return;
+  const sp = speaker.value;
+  if (!file || !sp) return;
   avatarUploading.value = true;
   try {
-    const { attachmentId } = await uploadImageAttachment(file, { channelId: props.section.source.channelId });
+    const { attachmentId } = await uploadImageAttachment(file, { channelId: sp.channelId });
+    if (speaker.value?.key !== sp.key || disposed) return;
     patchAvatar.value = attachmentId.replace(/^id:/, '');
     edit.value.avatar = true;
   } catch (error) {
@@ -213,7 +243,9 @@ const ticker = setInterval(() => {
   now.value = Date.now();
 }, 5000);
 const previewExpired = computed(() => !!preview.value && Date.parse(preview.value.expires_at) <= now.value);
+let previewSeq = 0;
 function resetPreview() {
+  previewSeq++;
   preview.value = null;
   previewError.value = '';
 }
@@ -231,11 +263,12 @@ const runPreview = async () => {
   const sec = props.section;
   const patch = buildPatch();
   if (!sp || !sec || !patch || fromMs.value === null || toMs.value === null) return;
+  const seq = ++previewSeq;
   previewBusy.value = true;
   previewError.value = '';
   try {
-    preview.value = await previewAppearanceBatch({
-      channelId: sec.source.channelId,
+    const result = await previewAppearanceBatch({
+      channelId: sp.channelId,
       selection: {
         identity_id: sp.kind === 'identity' ? sp.id : null,
         shared_identity_id: sp.kind === 'shared' ? sp.id : null,
@@ -245,8 +278,9 @@ const runPreview = async () => {
       },
       patch,
     });
+    if (seq === previewSeq && !disposed) preview.value = result;
   } catch (error) {
-    previewError.value = describeLogError(error, '预览失败');
+    if (seq === previewSeq && !disposed) previewError.value = describeLogError(error, '预览失败');
   } finally {
     previewBusy.value = false;
   }
@@ -375,8 +409,10 @@ onBeforeUnmount(() => {
   clearInterval(ticker);
 });
 
+const profileChannel = computed(() => speaker.value?.channelId || (!multi.value && channels.value[0]));
 const openChannel = () => {
-  if (props.section) void router.push({ name: 'world-channel', params: { worldId: props.worldId, channelId: props.section.source.channelId } });
+  const channelId = profileChannel.value;
+  if (channelId) void router.push({ name: 'world-channel', params: { worldId: props.worldId, channelId } });
 };
 </script>
 
@@ -423,7 +459,7 @@ const openChannel = () => {
         <n-form-item>
           <template #label><n-checkbox v-model:checked="edit.avatar">头像</n-checkbox></template>
           <n-space size="small">
-            <n-button size="tiny" :loading="avatarUploading" :disabled="!section" @click="avatarInput?.click()">上传</n-button>
+            <n-button size="tiny" :loading="avatarUploading" :disabled="!speaker" @click="avatarInput?.click()">上传</n-button>
             <n-button size="tiny" quaternary @click="patchAvatar = ''; edit.avatar = true">清除</n-button>
             <span class="log-bulk__hint">{{ edit.avatar ? (patchAvatar ? '新头像已上传' : '将清除') : '' }}</span>
           </n-space>
@@ -473,7 +509,8 @@ const openChannel = () => {
 
     <template v-else-if="mode === 'profile'">
       <p class="log-bulk__hint">角色资料（名称、颜色、头像、差分）在聊天频道的角色管理中修改，遵循共享角色与代管权限。修改资料会影响之后的新消息，不会改写已发送消息的历史快照；要改历史显示请使用“历史消息外观”。</p>
-      <n-button size="small" :disabled="!section" @click="openChannel">打开来源频道管理角色</n-button>
+      <n-select v-if="multi" v-model:value="speakerKey" :options="speakers.map(s => ({ label: s.label, value: s.key }))" placeholder="选择要管理的角色" filterable />
+      <n-button size="small" :disabled="!profileChannel" @click="openChannel">打开来源频道管理角色</n-button>
     </template>
 
     <template v-else>
@@ -503,6 +540,9 @@ const openChannel = () => {
         </n-form-item>
         <n-form-item label="角色差分（留空不限）">
           <n-select :value="ruleEdit.match.variantId || null" :options="withCurrent(ruleVariantOptions, ruleEdit.match.variantId, '指定历史差分')" filterable clearable placeholder="选择角色后可补全差分" @update:value="(v: string | null) => setRuleMatch('variantId', v)" />
+        </n-form-item>
+        <n-form-item v-if="ruleChannels.length > 1 || ruleEdit.match.channelId" label="来源频道（留空不限）">
+          <n-select :value="ruleEdit.match.channelId || null" :options="withCurrent(ruleChannels, ruleEdit.match.channelId, '未使用的频道')" filterable clearable placeholder="不限频道" @update:value="(v: string | null) => setRuleMatch('channelId', v)" />
         </n-form-item>
         <n-form-item label="对话框模板">
           <n-select v-model:value="ruleEdit.templateId" :options="templateOptions" filterable placeholder="当前样式包的消息模板" />

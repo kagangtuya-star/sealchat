@@ -21,6 +21,11 @@ class LogDomainError extends Error {
 const evaluate = (source, context) => vm.runInNewContext(ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText, context);
+const logChannels = (() => {
+  const channels = { exports: {} };
+  evaluate(read('views/log/logChannels.ts'), { module: channels, exports: channels.exports });
+  return channels.exports;
+})();
 const page = (start, nextCursor, sourceVersion = 1) => ({
   items: Array.from({ length: 100 }, (_, i) => ({ message: { id: `m${start + i}` }, version: 1 })),
   nextCursor, sourceVersion,
@@ -55,6 +60,7 @@ function setup(t, withRange = false) {
           const pending = deferred(); requests.push({ args, ...pending }); return pending.promise;
         },
       };
+      if (name === '../logChannels') return logChannels;
       throw new Error(name);
     },
   });
@@ -91,6 +97,24 @@ test('LOG 专用通知合并刷新当前窗口，其他工程或频道不触发�
   assert.equal(win.items.value[0].message.id, 'm1000');
   assert.equal(win.sourceVersion.value, 2);
   assert.equal(win.staleHint.value, false);
+});
+
+test('合并多频道片段：任一来源频道的变化都刷新窗口，频道列表变化即视为来源变化', async t => {
+  const { requests, win, events, section } = setup(t);
+  requests[0].resolve(page(0, null)); await flush();
+  section.value = { id: 's1', source: { channelId: 'c1', channelIds: ['c1', 'c2'] } };
+  await flush();
+  assert.equal(requests.length, 2, '加入频道后按新来源重新加载');
+  requests[1].resolve(page(200, null, 77)); await flush();
+  const notify = events.get('log-project-source-changed');
+  notify({ projectId: 'p1', channelId: 'c3' });
+  await pause(180);
+  assert.equal(requests.length, 2);
+  notify({ projectId: 'p1', channelId: 'c2' });
+  await pause(180);
+  assert.equal(requests.length, 3);
+  requests[2].resolve(page(200, null, 78)); await flush();
+  assert.equal(win.sourceVersion.value, 78);
 });
 
 test('加载期间收到失效通知，在加载完成后补刷，不能被迟到快照吞掉', async t => {
@@ -328,6 +352,7 @@ test('预览转发 near-end，并在追加后的 layout 继续传递 lastAnchor�
       if (name === '@/services/log/pagination/logFrameHost') return {
         LogFrameEngine: class {
           ready = Promise.resolve();
+          history() {} channelFocus() {}
           zoom() {} proofView() {} proofMarks() {} collab() {} hasAsset() { return true; } async provideAssets() {}
           async layout(input, revision) { layouts.push(input); return { revision }; }
         },

@@ -28,6 +28,8 @@ type ChatContext struct {
 	Echo            string
 	ConnInfo        *ConnInfo
 	OneBotSessionID string
+	// channelAppAction is set only by the channel app foreground adapter.
+	channelAppAction *channelAppActionMarker
 
 	ChannelUsersMap *utils.SyncMap[string, *utils.SyncSet[string]]
 	UserId2ConnInfo *utils.SyncMap[string, *utils.SyncMap[*WsSyncConn, *ConnInfo]]

@@ -21,6 +21,7 @@ import {
   Check,
   Clipboard,
   ChevronDown,
+  Cloud,
   ChevronRight,
   Components,
   CloudDownload,
@@ -75,6 +76,7 @@ import { generateInternalSurfaceLink, parseInternalSurfaceLink, resolveInternalS
 import { getUploadTimeoutMs } from '@/utils/uploadTimeout'
 import { uuid } from '@/utils/uuid'
 import { useAudioStudioStore } from '@/stores/audioStudio'
+import { fetchPublicAudioSource } from '../replay/public-audio-source'
 import type { AudioAsset, AudioQuotaSummary } from '@/types/audio'
 import {
   WORLD_UNIT_PX,
@@ -132,7 +134,8 @@ import {
 } from '../shared/stage-types'
 import { stageActionSchema, type ChatCharactersSnapshotPayload, type ChatClueAccessReadResult, type ChatClueOptionsReadResult, type StageSequenceTriggeredPayload } from '../bridge/theater-bridge-protocol'
 import { syncStageObjectHierarchy } from './stage-layering'
-import { compareStageLayersBottomToTop, compareStageLayersTopToBottom, planStageObjectRenderBands, stageObjectHasDomVisualDescendant } from './stage-layer-order'
+import { compareStageLayersBottomToTop, compareStageLayersTopToBottom, planStageGroupVisualBands, planStageObjectRenderBands, stageObjectHasDomVisualDescendant } from './stage-layer-order'
+import { createStageGroupVisualBands } from './stage-group-visual-bands'
 import { createStageDomVisualPreview } from './stage-dom-visual-preview'
 import {
   commitStageNodePosition,
@@ -287,6 +290,20 @@ import {
   THEATER_IMAGE_ASSET_SCOPE_DRAG_TYPE,
   type TheaterImageAsset,
 } from '../effects/theater-image-assets'
+import {
+  THEATER_S3_OBJECT_DRAG_TYPE,
+  decodeTheaterS3DragPayload,
+  isTheaterS3StageCompatible,
+  theaterS3DisplayName,
+  theaterS3EntryKey,
+  theaterS3ErrorMessage,
+  theaterS3LibraryPath,
+  theaterS3ScopeKey,
+  type TheaterS3ImportRequest,
+  type TheaterS3LibraryEntry,
+  type TheaterS3LibrarySettings,
+} from './theater-s3-library'
+import { runTheaterS3StageImport } from './theater-s3-stage-import'
 
 const sceneOverlayImageFolderName = '场景叠加'
 
@@ -295,6 +312,12 @@ const props = defineProps<{
   transparentBackdrop?: boolean
   hideBackground?: boolean
   presentationOnly?: boolean
+  replayMode?: boolean
+  replayAudioMuted?: boolean
+  replayAudioVolume?: number
+  publicReplaySlug?: string
+  replayAttachmentResolver?: (value?: string) => string
+  replayAudioFormats?: Record<string, string>
   fitToViewport?: boolean
   pipCompact?: boolean
   pipMinimal?: boolean
@@ -424,6 +447,7 @@ const sequencePanelOpen = ref(false)
 const overlayPanelOpen = ref(false)
 const floatingPanelOpen = ref(false)
 const assetPanelOpen = ref(false)
+const libraryPanelOpen = ref(false)
 const effectEditingTarget = ref<'frame' | 'media'>('frame')
 const toolbarColorsVisible = ref(false)
 const panelSwitchesColorsVisible = ref(false)
@@ -513,8 +537,9 @@ const SceneOverlayManagerPanel = defineAsyncComponent(() => import('../overlays/
 const TheaterSequencePanel = defineAsyncComponent(() => import('../sequences/TheaterSequencePanel.vue'))
 const TheaterAssetManager = defineAsyncComponent(() => import('../effects/TheaterAssetManager.vue'))
 const TheaterFloatingManagerPanel = defineAsyncComponent(() => import('./TheaterFloatingManagerPanel.vue'))
+const TheaterS3LibraryPanel = defineAsyncComponent(() => import('./TheaterS3LibraryPanel.vue'))
+const TheaterReplayRecorderToggle = defineAsyncComponent(() => import('../replay/TheaterReplayRecorderToggle.vue'))
 const effectPlaybacks = ref<TheaterEffectPlayback[]>([])
-const audioStudio = useAudioStudioStore()
 const theaterAudioAssets = ref<AudioAsset[]>([])
 const theaterAudioQuota = ref<AudioQuotaSummary | null>(null)
 const theaterAudioLoading = ref(false)
@@ -526,16 +551,23 @@ const theaterImageUploading = ref(false)
 const theaterImageError = ref('')
 let theaterImageFetchGeneration = 0
 let theaterImageUploadGeneration = 0
+const theaterS3Settings = ref<TheaterS3LibrarySettings | null>(null)
+const theaterS3ImportingKeys = ref<string[]>([])
+let theaterS3SettingsGeneration = 0
+const theaterS3PendingImports = new Map<string, Promise<TheaterImageResourceUpload>>()
 const theaterPanelOrganizer = ref<TheaterPanelOrganizerSnapshot>(emptyTheaterPanelOrganizer())
 const duplicatingScene = ref(false)
 const theaterAudioPlayers = new Map<string, Howl>()
+const publicAudioRequests = new Map<string, AbortController>()
 const theaterAudioBaseVolumes = new Map<string, number>()
 const theaterAudioRetryIds = new Map<string, number>()
-const theaterAudioSequences = new Map<string, number>()
+const theaterAudioSequences = new Map<string, symbol>()
 const theaterAudioMasterVolumeKey = 'sealchat:theater-audio-volume:v1'
 const previousHowlerVolumeValue = Howler.volume()
 const previousHowlerVolume = typeof previousHowlerVolumeValue === 'number' ? previousHowlerVolumeValue : 1
-Howler.volume(1)
+if (!props.replayMode) {
+  Howler.volume(1)
+}
 const readTheaterAudioMasterVolume = () => {
   try {
     const stored = window.localStorage.getItem(theaterAudioMasterVolumeKey)
@@ -931,7 +963,7 @@ const deleteTheaterImageAssetsBatch = async (assets: TheaterImageAsset[]) => {
 }
 
 const fetchTheaterPanelOrganizer = async () => {
-  if (!props.worldId || (props.scopeType !== 'world' && !props.channelId) || !props.syncReady) {
+  if (props.replayMode || !props.worldId || (props.scopeType !== 'world' && !props.channelId) || !props.syncReady) {
     theaterPanelOrganizer.value = emptyTheaterPanelOrganizer()
     return
   }
@@ -1101,6 +1133,8 @@ const uploadTheaterAudio = async (file: File, targetEffectId = ''): Promise<Audi
 }
 
 const stopTheaterAudioPlayer = (key: string) => {
+  publicAudioRequests.get(key)?.abort()
+  publicAudioRequests.delete(key)
   const player = theaterAudioPlayers.get(key)
   if (!player) return
   player.stop()
@@ -1122,21 +1156,44 @@ const theaterAudioFormat = async (assetId: string) => {
   const currentChannelAsset = theaterAudioAssets.value.find((item) => item.id === assetId)
   if (currentChannelAsset) return theaterAudioFormatFromAsset(currentChannelAsset)
   try {
-    return theaterAudioFormatFromAsset(await audioStudio.fetchSingleAsset(assetId))
+    return theaterAudioFormatFromAsset(await useAudioStudioStore().fetchSingleAsset(assetId))
   } catch {
     return undefined
   }
 }
 
+const effectiveTheaterAudioVolume = () => {
+  if (props.replayMode) {
+    if (props.replayAudioMuted) return 0
+    const raw = props.replayAudioVolume
+    return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 1
+  }
+  return theaterAudioMasterVolume.value
+}
+
 const playTheaterAudioAsset = async (assetId: string, volume: number, key: string) => {
   const unlock = unlockTheaterAudio()
-  const sequence = (theaterAudioSequences.get(key) || 0) + 1
+  const sequence = Symbol()
   theaterAudioSequences.set(key, sequence)
   stopTheaterAudioPlayer(key)
   theaterAudioError.value = ''
   try {
-    const src = await audioStudio.fetchPlayableStreamUrl(assetId)
-    const format = await theaterAudioFormat(assetId)
+    const publicSlug = props.publicReplaySlug?.trim() || ''
+    let src = ''
+    let format: string[] | undefined
+    if (publicSlug) {
+      const base = urlBase.startsWith('//') ? `${window.location.protocol}${urlBase}` : urlBase
+      const controller = new AbortController()
+      publicAudioRequests.set(key, controller)
+      const url = `${base.replace(/\/$/, '')}/api/v1/public/theater-replay/${encodeURIComponent(publicSlug)}/assets/audio_asset/${encodeURIComponent(assetId)}`
+      src = await fetchPublicAudioSource(url, controller.signal)
+      const fmt = props.replayAudioFormats?.[assetId]?.trim().toLowerCase()
+      format = fmt ? [fmt] : undefined
+    } else {
+      src = await useAudioStudioStore().fetchPlayableStreamUrl(assetId)
+      const fmt = await theaterAudioFormat(assetId)
+      format = fmt ? [fmt] : undefined
+    }
     await unlock
     if (theaterAudioSequences.get(key) !== sequence) return
     const baseVolume = Math.max(0, Math.min(1, volume))
@@ -1144,7 +1201,7 @@ const playTheaterAudioAsset = async (assetId: string, volume: number, key: strin
       src: [src],
       format,
       preload: true,
-      volume: baseVolume * theaterAudioMasterVolume.value,
+      volume: baseVolume * effectiveTheaterAudioVolume(),
       onplay: () => {
         theaterAudioRetryIds.delete(key)
         if (theaterAudioError.value.startsWith('音频播放失败')) theaterAudioError.value = ''
@@ -1154,12 +1211,12 @@ const playTheaterAudioAsset = async (assetId: string, volume: number, key: strin
       },
       onloaderror: (_soundId, error) => {
         if (theaterAudioPlayers.get(key) !== player) return
-        theaterAudioError.value = `音频加载失败（${String(error)}）`
+        if (!props.replayMode) theaterAudioError.value = `音频加载失败（${String(error)}）`
         stopTheaterAudioPlayer(key)
       },
       onplayerror: (soundId, error) => {
         if (theaterAudioPlayers.get(key) !== player) return
-        theaterAudioError.value = `音频播放失败（${String(error)}），点击页面后将重试`
+        if (!props.replayMode) theaterAudioError.value = `音频播放失败（${String(error)}），点击页面后将重试`
         theaterAudioRetryIds.set(key, soundId)
       },
     })
@@ -1167,7 +1224,9 @@ const playTheaterAudioAsset = async (assetId: string, volume: number, key: strin
     theaterAudioBaseVolumes.set(key, baseVolume)
     player.play()
   } catch (error) {
-    theaterAudioError.value = theaterAudioErrorMessage(error, '音频播放失败')
+    if (theaterAudioSequences.get(key) !== sequence) return
+    stopTheaterAudioPlayer(key)
+    if (!props.replayMode) theaterAudioError.value = theaterAudioErrorMessage(error, '音频播放失败')
   }
 }
 
@@ -1208,7 +1267,8 @@ const deleteTheaterAudioBatch = async (assets: AudioAsset[]) => {
 const effectMessageSource = theaterDialogueMessageSource(props.dialogueRuntime, { includeCurrent: true })
 const sequenceMessageSource = theaterDialogueMessageSource(props.dialogueRuntime)
 const effectRuntime = new TheaterEffectRuntime({
-  messageSource: effectMessageSource,
+  // ReplayApp owns both recorded FX and keyword-derived FX so jumps and fast-forward skip effects cleanly.
+  messageSource: props.replayMode ? undefined : effectMessageSource,
   getObjects: () => Object.values(props.store.activeObjects.value),
   onStart: (playback) => {
     if (playback.config.audio?.assetId) {
@@ -1255,7 +1315,7 @@ const emitSequenceTriggered = (sequenceId: string, triggerId: string) => {
   emit('sequenceTriggered', { sequenceId, triggerId, executionId: actionId() })
 }
 const sequenceRuntime = new TheaterSequenceRuntime({
-  messageSource: sequenceMessageSource,
+  messageSource: props.replayMode ? undefined : sequenceMessageSource,
   getSequences: () => activeTheaterSequences.value,
   onTrigger: emitSequenceTriggered,
 })
@@ -1386,8 +1446,20 @@ interface TheaterResource {
   playbackVariant?: string
   playbackMimeType?: string
   loopCount?: number | null
+  width?: number | null
+  height?: number | null
   processing?: { errorCode?: string }
 }
+
+interface TheaterImageResourceUpload {
+  resource?: TheaterResource
+  resourceId: string
+  url: string
+  mimeType: string
+}
+
+// 本地文件与 S3 素材源都只是图片上传的来源；S3 由服务端直接读取对象流入库。
+type TheaterImageSource = File | TheaterS3LibraryEntry
 
 const theaterResourceProcessingError = (code?: string) => {
   switch (code) {
@@ -1472,6 +1544,12 @@ const canTriggerActions = computed(() => hasPermission('stage.action.trigger'))
 const canUploadResources = computed(() => hasPermission('stage.resource.upload'))
 const canDeleteResources = computed(() => hasPermission('stage.resource.delete'))
 const canManageResources = computed(() => canUploadResources.value || canDeleteResources.value)
+const canBrowseTheaterS3Library = computed(() => Boolean(
+  !props.presentationOnly
+  && canUploadResources.value
+  && theaterS3Settings.value?.enabled
+  && theaterS3Settings.value.canBrowse,
+))
 const sceneOverlayImageFolder = computed(() => theaterPanelOrganizer.value.folders.find(
   (folder) => folder.domain === 'image' && folder.name.trim() === sceneOverlayImageFolderName,
 ))
@@ -1683,13 +1761,14 @@ const saveImageAnnotation = (annotation: StageImageAnnotation) => {
   closeImageAnnotationEditor()
 }
 
-type PanelId = 'scene' | 'inspector' | 'layer' | 'effect' | 'sequence' | 'overlay' | 'asset' | 'floating'
+type PanelId = 'scene' | 'inspector' | 'layer' | 'effect' | 'sequence' | 'overlay' | 'asset' | 'library' | 'floating'
 
 const canOpenPanel = (id: PanelId) => {
   if (id === 'floating') return true
   if (id === 'scene') return canBrowseScenes.value
   if (id === 'inspector') return canEditAllObjects.value || canEditDelegatedObjects.value
   if (id === 'asset') return canManageResources.value
+  if (id === 'library') return canBrowseTheaterS3Library.value
   return canEditAllObjects.value
 }
 
@@ -2689,6 +2768,7 @@ const panelMinimums: Record<PanelId, { width: number, height: number }> = {
   overlay: { width: 520, height: 360 },
   floating: { width: 280, height: 220 },
   asset: { width: 320, height: 280 },
+  library: { width: 300, height: 280 },
 }
 const readPanelLayouts = (): Partial<Record<PanelId, PanelLayout>> => {
   try {
@@ -2707,7 +2787,7 @@ const panelDefaultLayout = (id: PanelId): PanelLayout => {
   const workspace = workspaceRef.value
   const workspaceWidth = workspace?.clientWidth || 960
   const workspaceHeight = workspace?.clientHeight || 640
-  const width = id === 'scene' ? 168 : id === 'inspector' ? 280 : id === 'overlay' ? 680 : id === 'floating' ? 340 : id === 'effect' || id === 'sequence' || id === 'asset' ? 340 : 300
+  const width = id === 'scene' ? 168 : id === 'inspector' ? 280 : id === 'overlay' ? 680 : id === 'floating' ? 340 : id === 'effect' || id === 'sequence' || id === 'asset' ? 340 : id === 'library' ? 380 : 300
   const availableFloatingHeight = Math.max(1, workspaceHeight - panelTopInset - 12)
   const height = id === 'floating'
     ? Math.min(340, Math.max(240, Math.round(availableFloatingHeight * 0.5)))
@@ -2814,6 +2894,7 @@ const togglePanel = (id: PanelId) => {
   else if (id === 'sequence') sequencePanelOpen.value = !sequencePanelOpen.value
   else if (id === 'overlay') overlayPanelOpen.value = !overlayPanelOpen.value
   else if (id === 'floating') floatingPanelOpen.value = !floatingPanelOpen.value
+  else if (id === 'library') libraryPanelOpen.value = !libraryPanelOpen.value
   else assetPanelOpen.value = !assetPanelOpen.value
 
   const isOpen = id === 'scene'
@@ -2828,7 +2909,7 @@ const togglePanel = (id: PanelId) => {
             ? sequencePanelOpen.value
             : id === 'overlay'
               ? overlayPanelOpen.value
-              : id === 'floating' ? floatingPanelOpen.value : assetPanelOpen.value
+              : id === 'floating' ? floatingPanelOpen.value : id === 'library' ? libraryPanelOpen.value : assetPanelOpen.value
   if (isOpen) bringPanelToFront(id)
 }
 
@@ -2845,6 +2926,7 @@ const resetWorkspaceLayout = async () => {
     ['sequence', sequencePanelOpen.value],
     ['overlay', overlayPanelOpen.value],
     ['asset', assetPanelOpen.value],
+    ['library', libraryPanelOpen.value],
     ['floating', floatingPanelOpen.value],
   ]
   openPanels.forEach(([id, open]) => {
@@ -2885,7 +2967,7 @@ const observeOpenPanels = () => {
 }
 
 const clampOpenPanels = () => {
-  const ids: PanelId[] = ['scene', 'inspector', 'layer', 'effect', 'sequence', 'overlay', 'asset', 'floating']
+  const ids: PanelId[] = ['scene', 'inspector', 'layer', 'effect', 'sequence', 'overlay', 'asset', 'library', 'floating']
   let changed = false
   const next = { ...panelLayouts.value }
   ids.forEach((id) => {
@@ -3339,8 +3421,10 @@ const finishPointerTrace = () => {
 }
 
 const objectNodes = new Map<string, Konva.Group>()
+const groupVisualBands = createStageGroupVisualBands(objectNodes)
 const imageLoadVersions = new Map<string, number>()
 const objectEntranceTweens = new Map<string, Konva.Tween>()
+const groupExitRevision = ref(0)
 // Media FX motion/filter controllers for image objects, keyed by object id.
 const objectMediaFxControllers = new Map<string, KonvaMediaFxController>()
 // Live advanced / temporal output of image objects playing a video source.
@@ -3770,7 +3854,7 @@ const quickAddCharacterIForm = async (kind: 'dialogue' | 'portrait', identityId:
         : THEATER_CHARACTER_PORTRAIT_EMBED_SETTINGS_KEY,
       value: dialogue
         ? normalizeTheaterDialogueEmbedSettings({ version: 1, identityId })
-        : normalizeTheaterCharacterPortraitEmbedSettings({ version: 1, identityId }),
+        : normalizeTheaterCharacterPortraitEmbedSettings({ version: 1, identityId, variantId: character.activeVariantId }),
     } as any)
     if (!isCurrent()) {
       await cleanupForm()
@@ -3944,7 +4028,7 @@ const playTextTransition = (object: StageObject, direction: 'enter' | 'exit', fo
 
 const finishObjectTransition = (object: StageObject, node: Konva.Group) => {
   objectEntranceTweens.get(object.id)?.destroy()
-  objectEntranceTweens.delete(object.id)
+  if (objectEntranceTweens.delete(object.id) && object.parentId && !object.visible) groupExitRevision.value++
   node.setAttrs({
     ...objectNodeRenderTransform(object),
     opacity: 1,
@@ -4019,6 +4103,7 @@ const playObjectTransition = (object: StageObject, node: Konva.Group, direction:
     onUpdate: () => drawWorldLayers(),
   })
   objectEntranceTweens.set(object.id, tween)
+  if (object.parentId && direction === 'exit') groupExitRevision.value++
   node.visible(true)
   drawWorldLayers()
   tween.play()
@@ -4541,7 +4626,7 @@ watch(() => [...selectedLayerExpansionIds.value].sort().join('\u0000'), () => {
 
 const loadTheaterGroupEditorState = async () => {
   const version = ++editorStateLoadVersion
-  if (!props.worldId || (props.scopeType !== 'world' && !props.channelId) || !canEditAllObjects.value) {
+  if (props.replayMode || !props.worldId || (props.scopeType !== 'world' && !props.channelId) || !canEditAllObjects.value) {
     persistedCollapsedGroupIds.value = new Set()
     return
   }
@@ -5202,6 +5287,7 @@ const theaterMediaScope = (scope = captureTheaterRequestScope()) => ({
   worldId: scope.worldId,
   channelId: scope.channelId,
   scopeType: scope.scopeType,
+  publicReplaySlug: props.publicReplaySlug?.trim() || undefined,
 })
 
 const resolveTheaterResourceUrl = (resourceId: string, variant = 'original') => {
@@ -5262,6 +5348,13 @@ const fetchStageMediaBlob = (url: string, force = false) => {
   }
   const requestUrl = force ? `${url}${url.includes('?') ? '&' : '?'}theaterRetry=${Date.now()}` : url
   const request = (async () => {
+    if (props.publicReplaySlug?.trim()) {
+      const response = await fetch(requestUrl, { credentials: 'omit' })
+      if (!response.ok) throw new Error(`资源请求失败（HTTP ${response.status}）`)
+      const blob = await response.blob()
+      if (blob.size === 0) throw new Error('资源响应为空')
+      return cacheStageMediaBlob(url, blob)
+    }
     const contentURL = new URL(requestUrl, window.location.href)
     contentURL.pathname = contentURL.pathname.replace(/\/content\/?$/, '/content-url')
     contentURL.search = ''
@@ -5637,11 +5730,13 @@ const captureSceneTransitionOverlay = () => {
   if (gridInInteraction) visibleControls.forEach(node => node.hide())
   else interactionLayer?.hide()
   interactionLayer?.draw()
-  const snapshot = stage.toCanvas({
-    width: stage.width(),
-    height: stage.height(),
+  const textOverlay = viewportRef.value.querySelector<HTMLElement>('.theater-scene-visual .theater-text-overlay')
+  const currentStage = stage
+  const snapshot = groupVisualBands.capture(textOverlay, () => currentStage.toCanvas({
+    width: currentStage.width(),
+    height: currentStage.height(),
     pixelRatio: Math.min(2, window.devicePixelRatio || 1),
-  })
+  }))
   if (gridInInteraction) visibleControls.forEach(node => node.show())
   else if (interactionWasVisible) interactionLayer?.show()
   interactionLayer?.draw()
@@ -5650,8 +5745,7 @@ const captureSceneTransitionOverlay = () => {
   const overlay = document.createElement('div')
   overlay.className = 'theater-scene-transition-overlay'
   overlay.append(snapshot)
-  const textOverlay = viewportRef.value.querySelector<HTMLElement>('.theater-scene-visual .theater-text-overlay')
-  if (textOverlay) overlay.append(textOverlay.cloneNode(true))
+  if (textOverlay) overlay.append(groupVisualBands.cloneVisual(textOverlay))
   // Keep previous scene beneath incoming scene. Its exit animation becomes a true
   // backdrop instead of flattening local objects above target scene layers.
   viewportRef.value.insertBefore(overlay, sceneVisualRef.value)
@@ -5925,7 +6019,7 @@ const prepareSceneMorph = (captureCurrent: boolean, sceneId: string, previousSce
       if (object.coordinateSpace === 'viewport') return
       const ghost = root ? node.clone({ listening: false }) as Konva.Group : null
       const textElement = root ? stageTextVisualElement(object.id) : null
-      const textGhost = textElement ? textElement.cloneNode(true) as HTMLElement : null
+      const textGhost = textElement ? groupVisualBands.cloneVisual(textElement, ghost) : null
       previous.set(object.id, {
         object: { ...object, transform: { ...object.transform }, metadata: { ...object.metadata } },
         visualSignature: stageSceneObjectVisualSignature(object, previousSceneObjects),
@@ -6047,7 +6141,7 @@ const primeSceneMorphTargets = () => {
     const targetTextElement = previous.textGhost ? stageTextVisualElement(object.id) : null
     const textCamera = targetTextElement ? sceneMorphTextCameraFor(object.id) : null
     if (targetTextElement && textCamera) {
-      const targetTextGhost = targetTextElement.cloneNode(true) as HTMLElement
+      const targetTextGhost = groupVisualBands.cloneVisual(targetTextElement, targetGhost)
       textCamera.append(targetTextGhost)
       targetTextElement.style.visibility = 'hidden'
       snapshot.targetTextGhosts.set(object.id, targetTextGhost)
@@ -6371,6 +6465,15 @@ const settleSceneMedia = (key: string, url: string, reveal?: () => void, activat
 }
 
 const playEffect = (effectId: string, triggerId = '') => effectRuntime.play(effectId, triggerId)
+const stopEffects = (clearHistory = true) => {
+  effectRuntime.stopAll({ clearHistory })
+  Array.from(new Set([...theaterAudioPlayers.keys(), ...publicAudioRequests.keys()]))
+    .filter((key) => key.startsWith('effect:'))
+    .forEach(key => {
+      theaterAudioSequences.delete(key)
+      stopTheaterAudioPlayer(key)
+    })
+}
 
 // Development-only inspection of the main Stage; excludes the temporary morph Stage.
 const getMainStageLayerCount = () => stage?.getLayers().length ?? 0
@@ -6486,7 +6589,8 @@ const captureRenderer = async (command: TheaterRendererCommand, signal: AbortSig
   }
 }
 defineExpose({
-  preloadScenes, appendPointerTrace, playEffect, playSceneAudio, playVisibilityTransitions,
+  zoomView, fitSceneView,
+  preloadScenes, appendPointerTrace, playEffect, stopEffects, playSceneAudio, playVisibilityTransitions,
   getRendererView, applyRendererView, captureRenderer, setRendererDisplayStream,
   ...(import.meta.env.DEV ? { getMainStageLayerCount } : {}),
 })
@@ -8223,6 +8327,14 @@ const updateObjectNode = (wrapper: Konva.Group, object: StageObject) => {
 const canvasStageObjects = () => Object.fromEntries(Object.entries(stageObjects.value)
   .filter(([, object]) => !isTheaterEffectObject(object)))
 
+// The root plan is published after hierarchy/layer moves. Wait until Vue has
+// also mounted the matching group hosts before redirecting any scene draws.
+watch([rootStackingOrder, groupExitRevision, () => Object.keys(textEntrancePlaybacks)], () => {
+  const plans = planStageGroupVisualBands(stageObjects.value, id =>
+    objectEntranceTweens.has(id) || textEntrancePlaybacks[id]?.direction === 'exit')
+  groupVisualBands.sync(plans, sceneVisualRef.value)
+}, { flush: 'post' })
+
 const syncObjectRenderBands = (objects: Record<string, StageObject>) => {
   if (!stage || !worldLayer || !worldCameraGroup || !objectRoot) return
   const firstBand = { layer: worldLayer, camera: worldCameraGroup, root: objectRoot }
@@ -8665,13 +8777,12 @@ const waitForResource = async (resourceId: string, scope = captureTheaterRequest
   throw new Error('图片处理超时')
 }
 
-const theaterMediaDimensions = (file: File): Promise<{ width: number, height: number } | undefined> => new Promise((resolve) => {
-  const url = URL.createObjectURL(file)
+const theaterMediaUrlDimensions = (url: string, video: boolean, release?: () => void): Promise<{ width: number, height: number } | undefined> => new Promise((resolve) => {
   const finish = (width?: number, height?: number) => {
-    URL.revokeObjectURL(url)
+    release?.()
     resolve(width && height ? { width, height } : undefined)
   }
-  if (normalizedFileType(file) === 'video/webm') {
+  if (video) {
     const video = document.createElement('video')
     video.preload = 'metadata'
     video.onloadedmetadata = () => finish(video.videoWidth, video.videoHeight)
@@ -8684,6 +8795,29 @@ const theaterMediaDimensions = (file: File): Promise<{ width: number, height: nu
   image.onerror = () => finish()
   image.src = url
 })
+
+const theaterMediaDimensions = (file: File) => {
+  const url = URL.createObjectURL(file)
+  return theaterMediaUrlDimensions(url, normalizedFileType(file) === 'video/webm', () => URL.revokeObjectURL(url))
+}
+
+// 服务端探测到尺寸时直接使用；否则读取已入库的托管资源（不是 S3 原文件）测量。
+const theaterResourceDimensions = (uploaded: TheaterImageResourceUpload) => {
+  const width = Number(uploaded.resource?.width)
+  const height = Number(uploaded.resource?.height)
+  if (width > 0 && height > 0) return Promise.resolve({ width, height })
+  return theaterMediaUrlDimensions(uploaded.url, uploaded.mimeType.startsWith('video/'))
+}
+
+const theaterImageResourcePlayback = (resource: TheaterResource | undefined, resourceId: string, scope: TheaterRequestScope, fallbackMimeType: string) => {
+  const originalMimeType = resource?.mimeType?.trim().toLowerCase() || fallbackMimeType
+  const variant = resource?.playbackVariant || 'original'
+  const resourceBase = urlBase.startsWith('//') ? `${window.location.protocol}${urlBase}` : urlBase
+  return {
+    url: `${resourceBase.replace(/\/$/, '')}${theaterResourceContentPath(theaterMediaScope(scope), resourceId, variant)}`,
+    mimeType: resource?.playbackMimeType || originalMimeType,
+  }
+}
 
 const uploadTheaterImageResource = async (file: File, targetObjectId = '', scope = captureTheaterRequestScope()) => {
   if (!scope.worldId || !scope.channelId) throw new Error('缺少小剧场频道信息')
@@ -8700,22 +8834,56 @@ const uploadTheaterImageResource = async (file: File, targetObjectId = '', scope
   const resourceId = resource?.id
   if (!resourceId) throw new Error('上传响应缺少资源 ID')
   if (resource?.status !== 'ready') resource = await waitForResource(resourceId, scope)
-  const originalMimeType = resource?.mimeType?.trim().toLowerCase() || prepared.type || normalizedFileType(prepared)
-  const variant = resource?.playbackVariant || 'original'
-  const mimeType = resource?.playbackMimeType || originalMimeType
-  const resourceBase = urlBase.startsWith('//') ? `${window.location.protocol}${urlBase}` : urlBase
   return {
     resource,
     resourceId,
     prepared,
-    url: `${resourceBase.replace(/\/$/, '')}${theaterResourceContentPath(theaterMediaScope(scope), resourceId, variant)}`,
-    mimeType,
+    ...theaterImageResourcePlayback(resource, resourceId, scope, prepared.type || normalizedFileType(prepared)),
   }
+}
+
+const syncTheaterS3ImportingKeys = () => {
+  const prefix = `${theaterS3ScopeKey(captureTheaterRequestScope())}\u0000`
+  theaterS3ImportingKeys.value = [...theaterS3PendingImports.keys()]
+    .filter((key) => key.startsWith(prefix))
+    .map((key) => key.slice(prefix.length))
+}
+
+// 服务端读取 S3 对象流并走现有资源管线（类型探测、大小、配额、SHA-256 去重、处理任务）；
+// 浏览器只提交相对路径，同一对象的并发导入复用同一个请求。
+const importTheaterS3ImageResource = (entry: TheaterS3LibraryEntry, scope = captureTheaterRequestScope()): Promise<TheaterImageResourceUpload> => {
+  if (!isTheaterS3StageCompatible(entry)) return Promise.reject(new Error('舞台只接受图片和 WebM 视频'))
+  const key = `${theaterS3ScopeKey(scope)}\u0000${theaterS3EntryKey(entry)}`
+  const pending = theaterS3PendingImports.get(key)
+  if (pending) return pending
+  const task = (async () => {
+    try {
+      const response = await api.post<TheaterResourceResponse>(theaterS3LibraryPath(scope, 'import'), {
+        path: entry.path,
+        mediaKind: 'image',
+        clientResourceId: crypto.randomUUID?.() || `s3-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      }, { timeout: Math.max(getUploadTimeoutMs(), 5 * 60_000) })
+      let resource = response.data?.resource
+      const resourceId = resource?.id
+      if (!resourceId) throw new Error('导入响应缺少资源 ID')
+      if (resource?.status !== 'ready') resource = await waitForResource(resourceId, scope)
+      return { resource, resourceId, ...theaterImageResourcePlayback(resource, resourceId, scope, '') }
+    } catch (error) {
+      throw new Error(theaterS3ErrorMessage(error, 'S3 素材导入失败') || 'S3 素材导入失败')
+    }
+  })()
+  theaterS3PendingImports.set(key, task)
+  syncTheaterS3ImportingKeys()
+  void task.catch(() => undefined).finally(() => {
+    theaterS3PendingImports.delete(key)
+    syncTheaterS3ImportingKeys()
+  })
+  return task
 }
 
 let imageUploadGeneration = 0
 const activeImageUploads = new Map<string, number>()
-const uploadImage = async (file: File, target: ImageTarget) => {
+const uploadImage = async (source: TheaterImageSource, target: ImageTarget) => {
   target = bindImageTarget(target)
   const scope = captureTheaterRequestScope()
   const generation = ++imageUploadGeneration
@@ -8728,14 +8896,16 @@ const uploadImage = async (file: File, target: ImageTarget) => {
   try {
     const targetObject = target.kind === 'object' ? props.store.activeObjects.value[target.objectId] : null
     const targetEffectConfig = isTheaterEffectObject(targetObject) ? theaterEffectConfigFromObject(targetObject) : null
-    const uploaded = await uploadTheaterImageResource(file, target.kind === 'object' ? target.objectId : '', scope)
+    const uploaded = source instanceof File
+      ? await uploadTheaterImageResource(source, target.kind === 'object' ? target.objectId : '', scope)
+      : { ...(await importTheaterS3ImageResource(source, scope)), prepared: null }
     if (!isCurrentTheaterRequestScope(scope) || activeImageUploads.get(uploadKey) !== generation) throw new Error('图片目标已失效')
     const dimensions = (
       targetObject?.type === 'image' && !targetObject.image
     ) || (
       targetEffectConfig?.kind === 'media' && !targetObject?.image && !targetEffectConfig.media
     )
-      ? await theaterMediaDimensions(uploaded.prepared)
+      ? await (uploaded.prepared ? theaterMediaDimensions(uploaded.prepared) : theaterResourceDimensions(uploaded))
       : undefined
     if (!isCurrentTheaterRequestScope(scope) || activeImageUploads.get(uploadKey) !== generation || !canUploadImageTarget(target)) throw new Error('图片目标已失效')
     if (!applyImageUrl(target, uploaded.url, uploaded.resourceId, uploaded.mimeType, uploaded.resource?.animated === true, uploaded.resource?.loopCount || undefined, dimensions)) throw new Error('图片目标已失效')
@@ -8751,10 +8921,11 @@ const uploadImage = async (file: File, target: ImageTarget) => {
   }
 }
 
-const uploadTheaterImageAssets = async (files: File[], folderId: string) => {
+const uploadTheaterImageAssets = async (files: TheaterImageSource[], folderId: string, batchCurrent?: () => boolean) => {
   if (!canUploadResources.value || !files.length) return
   const generation = ++theaterImageUploadGeneration
   const scope = captureTheaterRequestScope()
+  const current = () => isCurrentTheaterRequestScope(scope) && (!batchCurrent || batchCurrent())
   const finishUpload = () => {
     if (generation === theaterImageUploadGeneration) theaterImageUploading.value = false
   }
@@ -8775,26 +8946,28 @@ const uploadTheaterImageAssets = async (files: File[], folderId: string) => {
     })
     .map((asset) => asset.id)
   for (const file of files) {
-    if (!isCurrentTheaterRequestScope(scope)) {
+    if (!current()) {
       finishUpload()
       return
     }
     try {
-      const uploaded = await uploadTheaterImageResource(file, '', scope)
-      if (!isCurrentTheaterRequestScope(scope)) {
+      const uploaded = file instanceof File
+        ? await uploadTheaterImageResource(file, '', scope)
+        : await importTheaterS3ImageResource(file, scope)
+      if (!current()) {
         finishUpload()
         return
       }
       const name = file.name.replace(/\.[^.]+$/, '').trim() || '未命名图片'
       const response = await api.post<{ item?: { id?: string } }>(theaterImageAssetPath('', scope), { resourceId: uploaded.resourceId, name })
-      if (!isCurrentTheaterRequestScope(scope)) {
+      if (!current()) {
         finishUpload()
         return
       }
       if (response.data?.item?.id) createdIds.push(response.data.item.id)
       succeeded += 1
     } catch (error) {
-      if (!isCurrentTheaterRequestScope(scope)) {
+      if (!current()) {
         finishUpload()
         return
       }
@@ -8802,7 +8975,7 @@ const uploadTheaterImageAssets = async (files: File[], folderId: string) => {
     }
   }
   let organizerError = ''
-  if (!isCurrentTheaterRequestScope(scope)) {
+  if (!current()) {
     finishUpload()
     return
   }
@@ -8813,7 +8986,7 @@ const uploadTheaterImageAssets = async (files: File[], folderId: string) => {
         folderId,
         targetIds: [...existingIds, ...createdIds],
       })
-      if (!isCurrentTheaterRequestScope(scope)) {
+      if (!current()) {
         finishUpload()
         return
       }
@@ -8821,11 +8994,12 @@ const uploadTheaterImageAssets = async (files: File[], folderId: string) => {
       organizerError = theaterAudioErrorMessage(error, '上传成功，但整理到当前文件夹失败')
     }
   }
-  if (!isCurrentTheaterRequestScope(scope)) {
+  if (!current()) {
     finishUpload()
     return
   }
   await Promise.all([fetchTheaterImageAssets(), fetchTheaterPanelOrganizer()])
+  if (!current()) return finishUpload()
   const messages: string[] = []
   if (errors.length) messages.push(files.length === 1 ? errors[0] : `${succeeded} 个成功，${errors.length} 个失败：${errors[0]}${errors.length > 1 ? ' 等' : ''}`)
   if (organizerError) messages.push(organizerError)
@@ -8833,7 +9007,7 @@ const uploadTheaterImageAssets = async (files: File[], folderId: string) => {
   finishUpload()
 }
 
-const uploadSceneOverlayMedia = async (files: File[]) => {
+const uploadSceneOverlayMedia = async (files: TheaterImageSource[], batchCurrent?: () => boolean) => {
   if (!canUploadResources.value || !files.length) return
   theaterImageError.value = ''
   let folder = sceneOverlayImageFolder.value
@@ -8845,14 +9019,15 @@ const uploadSceneOverlayMedia = async (files: File[]) => {
         theaterPanelOrganizerPath('folders', scope),
         { domain: 'image', name: sceneOverlayImageFolderName },
       )
-      if (!isCurrentTheaterRequestScope(scope)) return
+      if (!isCurrentTheaterRequestScope(scope) || (batchCurrent && !batchCurrent())) return
       folder = response.data?.folder
     } catch (error) {
       createError = error
     }
     if (!folder) {
+      if (!isCurrentTheaterRequestScope(scope) || (batchCurrent && !batchCurrent())) return
       await fetchTheaterPanelOrganizer()
-      if (!isCurrentTheaterRequestScope(scope)) return
+      if (!isCurrentTheaterRequestScope(scope) || (batchCurrent && !batchCurrent())) return
       folder = sceneOverlayImageFolder.value
     }
     if (!folder) {
@@ -8860,7 +9035,7 @@ const uploadSceneOverlayMedia = async (files: File[]) => {
       return
     }
   }
-  await uploadTheaterImageAssets(files, folder.id)
+  await uploadTheaterImageAssets(files, folder.id, batchCurrent)
 }
 
 const requestImageUpload = (target: ImageTarget) => {
@@ -8980,13 +9155,21 @@ const saveEditedImage = async (result: MessageImageEditorResult) => {
   closeImageEditor()
 }
 
-const placeCanvasDropObject = (object: StageObject, event: DragEvent, offsetIndex = 0) => {
+const canvasDropPosition = (event: { clientX: number, clientY: number }, offsetIndex = 0) => {
   const rect = viewportRef.value?.getBoundingClientRect()
-  if (!rect) return false
+  if (!rect) return null
   const { x: cameraX, y: cameraY, zoom } = props.store.state.camera
   const step = 24 / zoom / WORLD_UNIT_PX
-  object.transform.x = (event.clientX - rect.left - rect.width / 2 - cameraX) / zoom / WORLD_UNIT_PX + offsetIndex * step
-  object.transform.y = (event.clientY - rect.top - rect.height / 2 - cameraY) / zoom / WORLD_UNIT_PX + offsetIndex * step
+  return {
+    x: (event.clientX - rect.left - rect.width / 2 - cameraX) / zoom / WORLD_UNIT_PX + offsetIndex * step,
+    y: (event.clientY - rect.top - rect.height / 2 - cameraY) / zoom / WORLD_UNIT_PX + offsetIndex * step,
+  }
+}
+
+const placeCanvasObject = (object: StageObject, position: ReturnType<typeof canvasDropPosition>) => {
+  if (!position) return false
+  object.transform.x = position.x
+  object.transform.y = position.y
   if (gridSnapEnabled.value) {
     const width = Math.max(0.5, object.transform.width) * WORLD_UNIT_PX
     const height = Math.max(0.5, object.transform.height) * WORLD_UNIT_PX
@@ -9000,6 +9183,12 @@ const placeCanvasDropObject = (object: StageObject, event: DragEvent, offsetInde
 }
 
 const handleCanvasDrop = async (event: DragEvent) => {
+  const s3Payload = event.dataTransfer?.getData(THEATER_S3_OBJECT_DRAG_TYPE) || ''
+  if (s3Payload) {
+    const entries = decodeTheaterS3DragPayload(s3Payload, captureTheaterRequestScope()).filter(isTheaterS3StageCompatible)
+    if (entries.length && canBrowseTheaterS3Library.value) await addTheaterS3EntriesToStage(entries, { clientX: event.clientX, clientY: event.clientY })
+    return
+  }
   const imageAssetId = event.dataTransfer?.getData(THEATER_IMAGE_ASSET_DRAG_TYPE)?.trim() || ''
   if (imageAssetId) {
     const scope = event.dataTransfer?.getData(THEATER_IMAGE_ASSET_SCOPE_DRAG_TYPE) === 'scene-fixed'
@@ -9040,7 +9229,7 @@ const handleCanvasDrop = async (event: DragEvent) => {
       : undefined
     const resolvedPreset = resolveImageObjectPreset(folderPreset, asset.preset)
     applyImageObjectPreset(object, resolvedPreset)
-    if (!placeCanvasDropObject(object, event)) {
+    if (!placeCanvasObject(object, canvasDropPosition(event))) {
       props.store.removeObjects([object.id], false)
       return
     }
@@ -9058,7 +9247,7 @@ const handleCanvasDrop = async (event: DragEvent) => {
 
   for (let i = 0; i < files.length; i += 1) {
     const object = props.store.addObject('image')
-    if (!placeCanvasDropObject(object, event, i)) {
+    if (!placeCanvasObject(object, canvasDropPosition(event, i))) {
       props.store.removeObjects([object.id], false)
       continue
     }
@@ -9080,6 +9269,105 @@ const handleCanvasDrop = async (event: DragEvent) => {
       : `${createdIds.length} 个成功，${errors.length} 个失败：${errors[0]}${errors.length > 1 ? ` 等` : ''}`
   } else {
     resourceError.value = ''
+  }
+}
+
+const captureS3BatchGuard = (scope: TheaterRequestScope) => {
+  const epoch = surfaceImageEpoch
+  const store = props.store
+  return () => epoch === surfaceImageEpoch && store === props.store && isCurrentTheaterRequestScope(scope)
+    && props.syncReady && canBrowseTheaterS3Library.value
+}
+
+// 固定落点和场景代次，异步读取期间不向 StageStore 写入占位对象。
+const addTheaterS3EntriesToStage = async (entries: TheaterS3LibraryEntry[], point?: { clientX: number, clientY: number }) => {
+  if (!canEditAllObjects.value || !canUploadResources.value || !entries.length) return
+  const rect = viewportRef.value?.getBoundingClientRect()
+  const origin = point || (rect ? { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 } : null)
+  if (!origin) return
+  const scope = captureTheaterRequestScope()
+  const batchCurrent = captureS3BatchGuard(scope)
+  const isCurrent = () => batchCurrent() && canEditAllObjects.value
+  const positions = entries.map((_, index) => canvasDropPosition(origin, index))
+  const result = await runTheaterS3StageImport(entries, isCurrent, async (entry) => {
+    const uploaded = await importTheaterS3ImageResource(entry, scope)
+    const dimensions = isCurrent() ? await theaterResourceDimensions(uploaded) : undefined
+    return { entry, uploaded, dimensions }
+  }, ({ entry, uploaded, dimensions }, index) => {
+    const object = props.store.addObject('image')
+    object.name = theaterS3DisplayName(entry.name)
+    if (!applyImageUrl({ kind: 'object', objectId: object.id }, uploaded.url, uploaded.resourceId, uploaded.mimeType,
+      uploaded.resource?.animated === true, uploaded.resource?.loopCount || undefined, dimensions)
+      || !placeCanvasObject(object, positions[index])) {
+      props.store.removeObjects([object.id], false)
+      throw new Error('图片组件创建失败')
+    }
+    return object.id
+  })
+  if (!result || !isCurrent()) return
+  const { createdIds, errors } = result
+  if (createdIds.length) props.store.setSelectedObjectIds(createdIds, createdIds[createdIds.length - 1])
+  if (errors.length) {
+    const message = entries.length === 1 ? errors[0] : `${createdIds.length} 个成功，${errors.length} 个失败：${errors[0]}${errors.length > 1 ? ' 等' : ''}`
+    resourceError.value = message
+    if (errors.some((item) => item !== '图片目标已失效')) stageMessage.error(message)
+  } else {
+    resourceError.value = ''
+  }
+}
+
+const theaterS3Scope = computed(() => ({ worldId: props.worldId, channelId: props.channelId, scopeType: props.scopeType }))
+
+const canReplaceSelectedImageFromS3 = computed(() => {
+  const object = selectedObject.value
+  return Boolean(object?.type === 'image' && canUploadImageTarget({ kind: 'object', objectId: object.id }))
+})
+
+const handleTheaterS3Import = async ({ entries, target }: TheaterS3ImportRequest) => {
+  if (!canBrowseTheaterS3Library.value || !entries.length) return
+  const stageable = entries.filter(isTheaterS3StageCompatible)
+  if (target === 'image-asset' || target === 'overlay') {
+    const sources = target === 'image-asset' ? entries.filter((entry) => entry.kind === 'image') : stageable
+    if (!sources.length) return
+    const batchCurrent = captureS3BatchGuard(captureTheaterRequestScope())
+    if (target === 'image-asset') await uploadTheaterImageAssets(sources, '', batchCurrent)
+    else await uploadSceneOverlayMedia(sources, batchCurrent)
+    if (!batchCurrent()) return
+    if (theaterImageError.value) stageMessage.error(theaterImageError.value)
+    else stageMessage.success(target === 'image-asset' ? `已导入 ${sources.length} 个图片素材` : `已导入 ${sources.length} 个场景叠加素材`)
+    return
+  }
+  if (!stageable.length) return
+  if (target === 'stage') {
+    await addTheaterS3EntriesToStage(stageable)
+    return
+  }
+  const imageTarget: ImageTarget | null = target === 'replace-selected'
+    ? (canReplaceSelectedImageFromS3.value && selectedObject.value ? { kind: 'object', objectId: selectedObject.value.id } : null)
+    : canEditAllObjects.value ? { kind: 'scene', target, add: true } : null
+  if (!imageTarget) return
+  try {
+    await uploadImage(stageable[0], imageTarget)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'S3 素材导入失败'
+    if (message !== '图片目标已失效') stageMessage.error(message)
+  }
+}
+
+const fetchTheaterS3Settings = async () => {
+  const generation = ++theaterS3SettingsGeneration
+  const scope = captureTheaterRequestScope()
+  if (!props.worldId || (props.scopeType !== 'world' && !props.channelId) || !props.syncReady || !canUploadResources.value || props.presentationOnly) {
+    theaterS3Settings.value = null
+    return
+  }
+  try {
+    const response = await api.get<{ settings?: TheaterS3LibrarySettings }>(theaterS3LibraryPath(scope))
+    if (generation !== theaterS3SettingsGeneration || !isCurrentTheaterRequestScope(scope)) return
+    theaterS3Settings.value = response.data?.settings || null
+  } catch {
+    if (generation !== theaterS3SettingsGeneration || !isCurrentTheaterRequestScope(scope)) return
+    theaterS3Settings.value = null
   }
 }
 
@@ -9647,7 +9935,7 @@ watch(() => ({
   fieldObjectFit: props.store.state.liveState.fieldObjectFit,
   surfaceChanges: { ...props.store.surfaceChanges },
 }), syncSurfaceSlots, { deep: true })
-watch(() => [props.worldId, props.channelId, props.store.state.activeSceneId, props.store.surfaceChanges.reset], () => {
+watch(() => [props.worldId, props.channelId, props.scopeType, props.store.state.activeSceneId, props.store.surfaceChanges.reset], () => {
   surfaceImageEpoch++
   pendingImageTarget.value = null
   if (imageEditorTarget.value?.kind === 'scene') closeImageEditor()
@@ -9730,6 +10018,17 @@ watch(
   () => { void fetchTheaterPanelOrganizer() },
   { immediate: true },
 )
+watch(
+  () => [props.worldId, props.channelId, props.scopeType, props.syncReady, props.presentationOnly, canUploadResources.value] as const,
+  () => {
+    syncTheaterS3ImportingKeys()
+    void fetchTheaterS3Settings()
+  },
+  { immediate: true },
+)
+watch(canBrowseTheaterS3Library, (allowed) => {
+  if (!allowed) libraryPanelOpen.value = false
+})
 watch([effectPanelOpen, overlayPanelOpen, assetPanelOpen], ([effectOpen, overlayOpen, assetOpen]) => {
   if (effectOpen || overlayOpen || assetOpen) void fetchTheaterPanelOrganizer()
   if (overlayOpen || assetOpen) void fetchTheaterImageAssets()
@@ -9740,9 +10039,9 @@ watch(() => props.store.selection.selectedIds.slice(), () => {
   else syncObjects()
   updateTransformer()
 })
-watch([scenePanelOpen, inspectorPanelOpen, layerPanelOpen, effectPanelOpen, sequencePanelOpen, overlayPanelOpen, assetPanelOpen, floatingPanelOpen], async (open) => {
+watch([scenePanelOpen, inspectorPanelOpen, layerPanelOpen, effectPanelOpen, sequencePanelOpen, overlayPanelOpen, assetPanelOpen, libraryPanelOpen, floatingPanelOpen], async (open) => {
   await nextTick()
-  const ids: PanelId[] = ['scene', 'inspector', 'layer', 'effect', 'sequence', 'overlay', 'asset', 'floating']
+  const ids: PanelId[] = ['scene', 'inspector', 'layer', 'effect', 'sequence', 'overlay', 'asset', 'library', 'floating']
   open.forEach((isOpen, index) => {
     if (isOpen) ensurePanelLayout(ids[index])
   })
@@ -9752,6 +10051,13 @@ watch(() => [props.worldId, props.channelId], () => {
   domVisualPreview.clear()
   if (quickToolPickerOpen.value) closeQuickToolPicker()
   if (canManageResources.value) void Promise.all([fetchTheaterAudioAssets(), fetchTheaterImageAssets()])
+})
+watch(() => [props.replayMode, props.replayAudioMuted, props.replayAudioVolume], () => {
+  if (!props.replayMode) return
+  const scale = effectiveTheaterAudioVolume()
+  theaterAudioPlayers.forEach((player, key) => {
+    player.volume((theaterAudioBaseVolumes.get(key) ?? 1) * scale)
+  })
 })
 watch(theaterAudioMasterVolume, (volume) => {
   const normalized = Math.max(0, Math.min(1, volume))
@@ -9773,6 +10079,7 @@ watch([dialoguePerformanceHidden, portraitPerformanceHidden], ([dialogueHidden, 
 }, { flush: 'sync' })
 
 onBeforeUnmount(() => {
+  groupVisualBands.clear()
   surfaceImageEpoch++
   cancelSurfaceTransitions()
   for (const slot of [backgroundSlot, foregroundSlot]) {
@@ -9802,11 +10109,15 @@ onBeforeUnmount(() => {
   effectRuntime.dispose()
   sequenceRuntime.dispose()
   theaterAudioSequences.clear()
+  publicAudioRequests.forEach(controller => controller.abort())
+  publicAudioRequests.clear()
   scenePreloadPulseTimers.forEach((timer) => window.clearTimeout(timer))
   scenePreloadPulseTimers.clear()
   if (theaterAudioRefreshTimer !== null) window.clearTimeout(theaterAudioRefreshTimer)
   Array.from(theaterAudioPlayers.keys()).forEach(stopTheaterAudioPlayer)
-  Howler.volume(previousHowlerVolume)
+  if (!props.replayMode) {
+    Howler.volume(previousHowlerVolume)
+  }
   resizeObserver?.disconnect()
   panelResizeObserver?.disconnect()
   window.removeEventListener('pointermove', movePanel)
@@ -9920,6 +10231,11 @@ onBeforeUnmount(() => {
         </button>
       </n-dropdown>
       <div v-else class="theater-stage-title" :title="store.activeScene.value.name">{{ store.activeScene.value.name }}</div>
+      <TheaterReplayRecorderToggle
+        v-if="canManagePackages && props.worldId && props.channelId"
+        :world-id="props.worldId"
+        :channel-id="props.channelId"
+      />
       <Teleport
         :to="stageAppRef || '.theater-stage-app'"
         :disabled="!stageAppRef || (!props.pipMinimal && theaterToolbarLayout === 'horizontal')"
@@ -10008,6 +10324,14 @@ onBeforeUnmount(() => {
             </n-button>
           </template>
           素材管理器
+        </n-tooltip>
+        <n-tooltip v-if="canBrowseTheaterS3Library" trigger="hover">
+          <template #trigger>
+            <n-button :class="{ 'is-active': libraryPanelOpen }" aria-label="切换 S3 素材源" @click="togglePanel('library')">
+              <template #icon><n-icon><Cloud /></n-icon></template>
+            </n-button>
+          </template>
+          S3 素材源
         </n-tooltip>
         <n-tooltip trigger="hover">
           <template #trigger>
@@ -10291,7 +10615,7 @@ onBeforeUnmount(() => {
 
     <div ref="workspaceRef" class="theater-stage-workspace">
       <div
-        v-if="props.presentationOnly"
+        v-if="props.presentationOnly && !props.replayMode"
         class="theater-surface-view-controls"
         :class="{ 'is-expanded': surfaceViewControlsExpanded }"
         @keydown.esc.stop="surfaceViewControlsExpanded = false"
@@ -10339,6 +10663,7 @@ onBeforeUnmount(() => {
               :world-id="worldId"
               :channel-id="channelId"
               :character-snapshot="characterSnapshot"
+              :replay-mode="props.replayMode"
               :style="{ zIndex: target === 'background' ? 5 : TOP_VISUAL_LAYER_Z + 1 }"
             />
           </template>
@@ -10360,6 +10685,7 @@ onBeforeUnmount(() => {
             :stacking-order="rootStackingOrder"
             :visual-transforms="domVisualPreview.transforms"
             :character-snapshot="characterSnapshot"
+            :replay-mode="props.replayMode"
             @embed-event-published="triggerEmbedEventActions"
           />
           <div
@@ -10410,6 +10736,7 @@ onBeforeUnmount(() => {
           <n-tooltip trigger="hover"><template #trigger><n-button :class="{ 'is-active': batchBooleanChecked('interactive'), 'is-mixed': batchBooleanIndeterminate('interactive') }" :disabled="!batchBooleanObjects('interactive').length" aria-label="批量设置可交互" @click.stop="toggleBatchQuickFlag('interactive')"><template #icon><n-icon><component :is="batchBooleanChecked('interactive') ? Bolt : BoltOff" /></n-icon></template></n-button></template>{{ batchBooleanChecked('interactive') ? '取消可交互' : '设为可交互' }}</n-tooltip>
         </div>
         <TheaterCharacterStatsOverlay
+          v-if="!props.replayMode"
           :world-id="worldId"
           :channel-id="channelId"
           :compact="props.pipCompact === true"
@@ -10428,6 +10755,8 @@ onBeforeUnmount(() => {
           :controller-template="dialogueControllerTemplate"
           :can-drag-portraits="canDragPortraits"
           :save-portrait-position="savePortraitPosition"
+          :replay-mode="props.replayMode"
+          :attachment-resolver="props.replayAttachmentResolver"
         />
         <TheaterEffectOverlay
           :playbacks="effectPlaybacks"
@@ -11227,7 +11556,15 @@ onBeforeUnmount(() => {
                   class="theater-action-row__controls"
                   :class="{ 'is-sequential': selectedObject.metadata.actionExecutionMode === 'sequential' }"
                 >
-                  <n-input v-if="action.type === 'chat.send' || action.type === 'chat.insert'" v-model:value="action.payload.content" class="theater-action-row__target" size="tiny" maxlength="10000" />
+                  <n-input
+                    v-if="action.type === 'chat.send' || action.type === 'chat.insert'"
+                    v-model:value="action.payload.content"
+                    :type="action.type === 'chat.send' ? 'textarea' : 'text'"
+                    :autosize="action.type === 'chat.send' ? { minRows: 2, maxRows: 6 } : false"
+                    class="theater-action-row__target"
+                    size="tiny"
+                    maxlength="10000"
+                  />
                   <div v-else-if="action.type === 'chat.random-table'" class="theater-action-row__target theater-random-table-actions">
                     <n-button size="tiny" secondary @click="openRandomTableEditor(action.id)">
                       编辑 · {{ action.payload.name }} · {{ action.payload.formula }} · {{ action.payload.entries.length }} 项
@@ -11716,6 +12053,26 @@ onBeforeUnmount(() => {
           <n-button class="theater-panel-close" text size="tiny" aria-label="关闭悬浮窗管理" title="关闭悬浮窗管理" @click="floatingPanelOpen = false"><n-icon><X /></n-icon></n-button>
         </div>
         <TheaterFloatingManagerPanel :windows="floatingWindows || []" :channel-options="floatingChannelOptions || []" @action="emit('floatingWindowAction', $event)" />
+      </aside>
+
+      <aside v-if="libraryPanelOpen && canOpenPanel('library') && theaterS3Settings" class="theater-floating-panel theater-s3-library-panel" data-panel-id="library" :style="panelStyle('library')" @pointerdown.capture="bringPanelToFront('library')" @focusin="bringPanelToFront('library')">
+        <div class="theater-panel-heading" @pointerdown="startPanelDrag('library', $event)">
+          <span>S3 素材源</span>
+          <div class="theater-panel-heading__actions">
+            <small v-if="theaterS3ImportingKeys.length">导入中 {{ theaterS3ImportingKeys.length }}</small>
+            <n-button class="theater-panel-close" text size="tiny" aria-label="关闭 S3 素材源" @click="libraryPanelOpen = false"><n-icon><X /></n-icon></n-button>
+          </div>
+        </div>
+        <TheaterS3LibraryPanel
+          :scope="theaterS3Scope"
+          :settings="theaterS3Settings"
+          :can-import-to-stage="canEditAllObjects && canUploadResources"
+          :can-import-to-library="canUploadResources"
+          :can-replace-selected="canReplaceSelectedImageFromS3"
+          :importing-keys="theaterS3ImportingKeys"
+          :confirm-action="confirmDelete"
+          @import="handleTheaterS3Import"
+        />
       </aside>
 
       <aside v-if="assetPanelOpen && canOpenPanel('asset')" class="theater-floating-panel theater-asset-panel" data-panel-id="asset" :style="panelStyle('asset')" @pointerdown.capture="bringPanelToFront('asset')" @focusin="bringPanelToFront('asset')">
@@ -12254,6 +12611,7 @@ onBeforeUnmount(() => {
 .theater-effect-panel { min-width: min(320px, 100%); min-height: min(320px, 100%); }
 .theater-overlay-panel { min-width: min(520px, 100%); min-height: min(360px, 100%); }
 .theater-asset-panel { min-width: min(320px, 100%); min-height: min(280px, 100%); }
+.theater-s3-library-panel { min-width: min(300px, 100%); min-height: min(280px, 100%); }
 .theater-panel-heading {
   height: 32px; flex: 0 0 32px; display: flex; align-items: center; justify-content: space-between; padding: 0 8px;
   color: var(--sc-text-secondary, #b5b5c5); font-size: 11px; font-weight: 700; cursor: move; user-select: none; touch-action: none;

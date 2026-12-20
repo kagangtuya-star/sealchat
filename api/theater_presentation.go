@@ -124,6 +124,7 @@ func TheaterPresentationsResolve(c *fiber.Ctx) error {
 		variantByID[variant.ID] = variant
 	}
 	items := make([]fiber.Map, 0, len(request.Actors))
+	var presentations []*protocol.TheaterPresentation
 	for _, actor := range request.Actors {
 		identityID := strings.TrimSpace(actor.IdentityID)
 		identity := identityByID[identityID]
@@ -141,10 +142,18 @@ func TheaterPresentationsResolve(c *fiber.Ctx) error {
 			item["variantId"] = variant.ID
 		}
 		if appearance != nil {
-			item["revision"] = theaterPresentationRevision(*appearance)
 			item["presentation"] = appearance
+			presentations = append(presentations, appearance)
 		}
 		items = append(items, item)
+	}
+	if err := service.FillTheaterAppearanceLoopCounts(c.Context(), presentations...); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "演出资源元数据读取失败"})
+	}
+	for _, item := range items {
+		if appearance, ok := item["presentation"].(*protocol.TheaterPresentation); ok {
+			item["revision"] = theaterPresentationRevision(*appearance)
+		}
 	}
 	return c.JSON(fiber.Map{"items": items})
 }
@@ -241,6 +250,7 @@ func WorldTheaterPresentationsResolve(c *fiber.Ctx) error {
 		}
 	}
 	items := make([]fiber.Map, 0, len(request.Actors))
+	var presentations []*protocol.TheaterPresentation
 	for _, actor := range request.Actors {
 		channelID := strings.TrimSpace(actor.ChannelID)
 		identityID := strings.TrimSpace(actor.IdentityID)
@@ -268,10 +278,18 @@ func WorldTheaterPresentationsResolve(c *fiber.Ctx) error {
 			item["variantId"] = variant.ID
 		}
 		if appearance != nil {
-			item["revision"] = theaterPresentationRevision(*appearance)
 			item["presentation"] = appearance
+			presentations = append(presentations, appearance)
 		}
 		items = append(items, item)
+	}
+	if err := service.FillTheaterAppearanceLoopCounts(c.Context(), presentations...); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "演出资源元数据读取失败"})
+	}
+	for _, item := range items {
+		if appearance, ok := item["presentation"].(*protocol.TheaterPresentation); ok {
+			item["revision"] = theaterPresentationRevision(*appearance)
+		}
 	}
 	return c.JSON(fiber.Map{"items": items})
 }

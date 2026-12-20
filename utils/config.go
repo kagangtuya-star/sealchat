@@ -92,6 +92,17 @@ type TheaterMediaConfig struct {
 	ProbeTimeoutSeconds     int   `json:"probeTimeoutSeconds" yaml:"probeTimeoutSeconds"`
 	TranscodeTimeoutSeconds int   `json:"transcodeTimeoutSeconds" yaml:"transcodeTimeoutSeconds"`
 	KeepOriginal            bool  `json:"keepOriginal" yaml:"keepOriginal"`
+	// S3Library reuses storage.s3 credentials; it only grants a browsable prefix.
+	S3Library TheaterS3LibraryConfig `json:"s3Library" yaml:"s3Library"`
+}
+
+// TheaterS3LibraryConfig exposes one authorized bucket prefix as a theater
+// material source. Scope "world" isolates every world below <prefix><worldId>/;
+// "shared" lets every authorized world browse the prefix itself.
+type TheaterS3LibraryConfig struct {
+	Enabled bool   `json:"enabled" yaml:"enabled"`
+	Prefix  string `json:"prefix" yaml:"prefix"`
+	Scope   string `json:"scope" yaml:"scope"`
 }
 
 type StorageMode string
@@ -212,6 +223,7 @@ type S3StorageConfig struct {
 	TTSEnabled         bool   `json:"ttsEnabled" yaml:"ttsEnabled"`
 	FontsEnabled       *bool  `json:"fontsEnabled" yaml:"fontsEnabled"`
 	TheaterEnabled     *bool  `json:"theaterEnabled" yaml:"theaterEnabled"`
+	EmbedAssetsEnabled *bool  `json:"embedAssetsEnabled" yaml:"embedAssetsEnabled"`
 	Endpoint           string `json:"endpoint" yaml:"endpoint"`
 	Region             string `json:"region" yaml:"region"`
 	Bucket             string `json:"bucket" yaml:"bucket"`
@@ -299,6 +311,41 @@ type QuickLoginConfig struct {
 type ProxyConfig struct {
 	TrustedProxies []string `json:"-" yaml:"trustedProxies"`
 	ProxyHeader    string   `json:"-" yaml:"proxyHeader"`
+}
+
+// ChannelAppConfig 频道应用后端运行时的部署配置。NetworkAllow 是应用出站网络的
+// 精确私网例外（host:port 或 CIDR:port）；应用仍只能访问自己声明且获准的 origin。
+type ChannelAppConfig struct {
+	PlatformBackends []ChannelAppPlatformBackend `json:"-" yaml:"platformBackends"`
+
+	// DownloadProxy 可选覆盖远程应用下载的 GitHub 镜像加速地址；留空时复用 updateCheck.downloadProxy。
+	DownloadProxy          string `json:"-" yaml:"downloadProxy"`
+	UpdateCheckEnabled     *bool  `json:"-" yaml:"updateCheckEnabled"`
+	UpdateCheckIntervalSec int    `json:"-" yaml:"updateCheckIntervalSec"`
+
+	MaxActiveRuntimes   int      `json:"-" yaml:"maxActiveRuntimes"`
+	MaxRuntimesPerWorld int      `json:"-" yaml:"maxRuntimesPerWorld"`
+	NetworkAllow        []string `json:"-" yaml:"networkAllow"`
+	MaxSourceBytes      int      `json:"-" yaml:"maxSourceBytes"`
+	SliceBudgetMs       int      `json:"-" yaml:"sliceBudgetMs"`
+	SliceBurstMs        int      `json:"-" yaml:"sliceBurstMs"`
+	InitBudgetMs        int      `json:"-" yaml:"initBudgetMs"`
+	CallTimeoutMs       int      `json:"-" yaml:"callTimeoutMs"`
+	QueueSize           int      `json:"-" yaml:"queueSize"`
+	MaxPending          int      `json:"-" yaml:"maxPending"`
+	MaxHostIO           int      `json:"-" yaml:"maxHostIO"`
+	MaxTimers           int      `json:"-" yaml:"maxTimers"`
+	MaxSockets          int      `json:"-" yaml:"maxSockets"`
+	SocketQueue         int      `json:"-" yaml:"socketQueue"`
+	MaxPayloadBytes     int      `json:"-" yaml:"maxPayloadBytes"`
+	MaxCallStackSize    int      `json:"-" yaml:"maxCallStackSize"`
+	MaxLogBytes         int      `json:"-" yaml:"maxLogBytes"`
+}
+
+type ChannelAppPlatformBackend struct {
+	TemplateRef string `json:"-" yaml:"templateRef"`
+	Endpoint    string `json:"-" yaml:"endpoint"`
+	KeyEnv      string `json:"-" yaml:"keyEnv"`
 }
 
 // LoginBackgroundConfig 登录页背景配置
@@ -496,6 +543,7 @@ type AppConfig struct {
 	PageTitle                 string                    `json:"pageTitle" yaml:"pageTitle"`
 	PageDescription           string                    `json:"pageDescription" yaml:"pageDescription"`
 	FaviconAttachmentID       string                    `json:"faviconAttachmentId" yaml:"faviconAttachmentId"`
+	QoS                       QoSConfig                 `json:"qos" yaml:"qos"`
 	ChatHistoryPersistentDays int64                     `json:"chatHistoryPersistentDays" yaml:"chatHistoryPersistentDays"`
 	MessageSortBasis          MessageSortBasis          `json:"messageSortBasis" yaml:"messageSortBasis"`
 	TypingOrderWindowMs       int64                     `json:"typingOrderWindowMs" yaml:"typingOrderWindowMs"`
@@ -523,6 +571,7 @@ type AppConfig struct {
 	AuthSession               AuthSessionConfig         `json:"authSession" yaml:"authSession"`
 	QuickLogin                QuickLoginConfig          `json:"quickLogin" yaml:"quickLogin"`
 	Proxy                     ProxyConfig               `json:"-" yaml:"proxy"`
+	ChannelApp                ChannelAppConfig          `json:"-" yaml:"channelApp"`
 	LoginBackground           LoginBackgroundConfig     `json:"loginBackground" yaml:"loginBackground"`
 	ThemeManagement           ThemeManagementConfig     `json:"themeManagement" yaml:"themeManagement"`
 	CursorTheme               CursorThemeConfig         `json:"cursorTheme" yaml:"cursorTheme"`
@@ -608,6 +657,7 @@ func ReadConfig() *AppConfig {
 		RegisterOpen:              true,
 		WebUrl:                    "/",
 		PageTitle:                 defaultPageTitle,
+		QoS:                       DefaultQoSConfig(),
 		ChatHistoryPersistentDays: -1,
 		MessageSortBasis:          MessageSortBasisTypingStart,
 		TypingOrderWindowMs:       1000,
@@ -661,6 +711,7 @@ func ReadConfig() *AppConfig {
 			ProbeTimeoutSeconds:     30,
 			TranscodeTimeoutSeconds: 900,
 			KeepOriginal:            true,
+			S3Library:               TheaterS3LibraryConfig{Prefix: "theater-library/", Scope: "world"},
 		},
 		Export: ExportConfig{
 			StorageDir:            defaultExportStorageDir,
@@ -808,6 +859,7 @@ func ReadConfig() *AppConfig {
 		},
 	}
 
+	config.ChannelApp = NormalizeChannelAppConfig(config.ChannelApp)
 	lo.Must0(k.Load(structs.Provider(&config, "yaml"), nil))
 
 	f := file.Provider(ConfigFilePath())
@@ -839,6 +891,9 @@ func ReadConfig() *AppConfig {
 	if isNotExist {
 		WriteConfig(nil)
 	} else {
+		// Preserve the distinction between an omitted budget and a legacy
+		// explicit hard cap before merging in the default burst allowance.
+		normalizeChannelAppConfigValues(fileConfig)
 		lo.Must0(k.Merge(fileConfig))
 		if err := k.Unmarshal("", &config); err != nil {
 			fmt.Printf("配置解析失败: %v\n", err)
@@ -854,6 +909,10 @@ func ReadConfig() *AppConfig {
 		config.PageTitle = defaultPageTitle
 	}
 	config.PageDescription = NormalizePageDescription(config.PageDescription)
+	if err := config.QoS.Validate(); err != nil {
+		fmt.Printf("配置解析失败: %v\n", err)
+		os.Exit(-1)
+	}
 	config.MessageSortBasis = NormalizeMessageSortBasis(config.MessageSortBasis)
 	normalizedServeAt, serveAtChanged := NormalizeServeAt(config.ServeAt)
 	if serveAtChanged {
@@ -886,6 +945,7 @@ func ReadConfig() *AppConfig {
 	applyBackupDefaults(&config.Backup)
 	applyAuthSessionDefaults(&config.AuthSession)
 	config.Proxy = NormalizeProxyConfig(config.Proxy)
+	config.ChannelApp = NormalizeChannelAppConfig(config.ChannelApp)
 	config.ThemeManagement = NormalizeThemeManagementConfig(config.ThemeManagement)
 	config.UICustomization = NormalizeUICustomizationPolicy(config.UICustomization)
 	if err := ValidateUICustomizationPolicy(config.UICustomization); err != nil {
@@ -2023,6 +2083,12 @@ func WriteConfigChecked(config *AppConfig) error {
 		return fmt.Errorf("配置复制失败: %w", err)
 	}
 	if config != nil {
+		if config.QoS == (QoSConfig{}) {
+			config.QoS = DefaultQoSConfig()
+		}
+		if err := config.QoS.Validate(); err != nil {
+			return err
+		}
 		publicURL, err := NormalizeConnectPublicURL(config.ConnectPublicURL)
 		if err != nil {
 			return err
@@ -2076,6 +2142,8 @@ func WriteConfigChecked(config *AppConfig) error {
 		_ = candidateK.Set("pageTitle", config.PageTitle)
 		_ = candidateK.Set("pageDescription", config.PageDescription)
 		_ = candidateK.Set("faviconAttachmentId", config.FaviconAttachmentID)
+		_ = candidateK.Set("qos.enabled", config.QoS.Enabled)
+		_ = candidateK.Set("qos.bandwidthMbps", config.QoS.BandwidthMbps)
 		_ = candidateK.Set("chatHistoryPersistentDays", config.ChatHistoryPersistentDays)
 		_ = candidateK.Set("messageSortBasis", string(config.MessageSortBasis))
 		_ = candidateK.Set("imageSizeLimit", config.ImageSizeLimit)
@@ -2193,6 +2261,9 @@ func WriteConfigChecked(config *AppConfig) error {
 		if config.Storage.S3.TheaterEnabled != nil {
 			_ = candidateK.Set("storage.s3.theaterEnabled", *config.Storage.S3.TheaterEnabled)
 		}
+		if config.Storage.S3.EmbedAssetsEnabled != nil {
+			_ = candidateK.Set("storage.s3.embedAssetsEnabled", *config.Storage.S3.EmbedAssetsEnabled)
+		}
 		_ = candidateK.Set("storage.s3.endpoint", config.Storage.S3.Endpoint)
 		_ = candidateK.Set("storage.s3.region", config.Storage.S3.Region)
 		_ = candidateK.Set("storage.s3.bucket", config.Storage.S3.Bucket)
@@ -2255,6 +2326,11 @@ func WriteConfigChecked(config *AppConfig) error {
 		_ = candidateK.Set("backup.path", config.Backup.Path)
 		_ = candidateK.Set("backup.s3Enabled", config.Backup.S3Enabled)
 		_ = candidateK.Set("backup.s3Prefix", config.Backup.S3Prefix)
+
+		// 小剧场 S3 素材源（复用 storage.s3 连接）
+		_ = candidateK.Set("theaterMedia.s3Library.enabled", config.TheaterMedia.S3Library.Enabled)
+		_ = candidateK.Set("theaterMedia.s3Library.prefix", config.TheaterMedia.S3Library.Prefix)
+		_ = candidateK.Set("theaterMedia.s3Library.scope", config.TheaterMedia.S3Library.Scope)
 
 		// 登录会话配置
 		_ = candidateK.Set("authSession.maxAgeDays", config.AuthSession.MaxAgeDays)

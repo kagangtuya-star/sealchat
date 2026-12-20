@@ -58,7 +58,7 @@
 
 ## 4. 工作流
 
-1. **起步**：从 `templates/dialogue-box.html` 取画布、参考线、`?mode=` 约定与导出流程，美术按房间方向像 `rooms/paradise/07-dialogue-box.html` 那样手绘专属版本。只有快速草案才直接用 `?theme=<主题>&frame=<边框>` 套参数。
+1. **起步**：从 `templates/dialogue-box.html` 取画布、参考线、`?mode=` 约定与导出流程，美术按房间方向像 `examples/07-dialogue-box.html` 那样手绘专属版本。只有快速草案才直接用 `?theme=<主题>&frame=<边框>` 套参数。
 2. **对照**：设计台（默认模式）显示名字区 / 正文区 / 按钮区参考线与示例文字；专属版本再加一个"舞台合成预览"（主舞台 iframe + `?mode=stage` 的对话框），确认在舞台上不抢戏。
 3. **导出**：
    ```bash

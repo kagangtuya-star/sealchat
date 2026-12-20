@@ -262,7 +262,7 @@ func importTheaterEffectsPackage(ctx context.Context, job *model.TheaterPackageJ
 	cleanupAudio = false
 	cleanupAttachments = false
 	if createdMutation {
-		EnqueueTheaterMutation(mutationID)
+		EnqueueTheaterMutationForRoom(room.WorldID, room.ChannelID, mutationID)
 	}
 	updateTheaterPackageProgress(job.ID, 0.99)
 	return summary, nil

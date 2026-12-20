@@ -61,6 +61,26 @@ func renderDocxMessage(doc domain.Document, payload *ExportPayload, msg *ExportM
 	}
 	roleColor := resolveDocxMessageColor(payload, msg)
 	roleName := resolveBBCodeSenderName(payload, msg)
+	// LOG merged sections: a left channel bar on every paragraph of the message.
+	channelBar := func(p domain.Paragraph) error { return nil }
+	if payload.ChannelLabels && msg.ChannelLabel != "" {
+		bar, ok := parseDocxColor(msg.ChannelColor)
+		if !ok {
+			bar = domain.Color{R: 148, G: 163, B: 184}
+		}
+		channelBar = func(p domain.Paragraph) error {
+			if p == nil {
+				return nil
+			}
+			return p.SetBorderLeft(domain.BorderStyle{Style: domain.BorderSingle, Width: 24, Color: bar})
+		}
+		if err := channelBar(para); err != nil {
+			return err
+		}
+		if err := addDocxRun(para, "["+msg.ChannelLabel+"] ", nil, domain.Color{R: 100, G: 116, B: 139}); err != nil {
+			return err
+		}
+	}
 	if !payload.WithoutTimestamp {
 		run, err := para.AddRun()
 		if err != nil {
@@ -118,6 +138,9 @@ func renderDocxMessage(doc domain.Document, payload *ExportPayload, msg *ExportM
 		if block.Type != "bullet_list" && block.Type != "ordered_list" && block.Type != "table" {
 			bodyPara, err = doc.AddParagraph()
 			if err != nil {
+				return err
+			}
+			if err := channelBar(bodyPara); err != nil {
 				return err
 			}
 		}

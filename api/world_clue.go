@@ -359,7 +359,7 @@ func worldClueRevealHandler(c *fiber.Ctx) error {
 	if err != nil {
 		return worldClueError(c, err)
 	}
-	broadcastWorldClueChanged(c.Params("worldId"), c.Params("clueId"), "upsert", result.Clue.Revision)
+	broadcastWorldClueChange(c.Params("worldId"), c.Params("clueId"), "upsert", result.Clue.Revision, "revealed")
 	broadcastWorldCluePublished(c.Params("worldId"), c.Params("clueId"), result.Clue.PublishSeq, result.RecipientIDs)
 	return c.JSON(fiber.Map{"item": result.Clue, "recipientIds": result.RecipientIDs})
 }
@@ -631,6 +631,10 @@ func worldClueFolderDeleteHandler(c *fiber.Ctx) error {
 }
 
 func broadcastWorldClueChanged(worldID, clueID, action string, revision int64) {
+	broadcastWorldClueChange(worldID, clueID, action, revision, "")
+}
+
+func broadcastWorldClueChange(worldID, clueID, action string, revision int64, hint string) {
 	go func() {
 		recipients, err := buildOnlineWorldMemberRecipients(worldID, userId2ConnInfoGlobal)
 		if err != nil {
@@ -639,8 +643,9 @@ func broadcastWorldClueChanged(worldID, clueID, action string, revision int64) {
 		event := protocol.Event{Type: protocol.EventWorldClueChanged, Timestamp: time.Now().Unix(), WorldClue: &protocol.WorldClueEventPayload{WorldID: worldID, ClueID: clueID, Action: action, Revision: revision}}
 		payload := struct {
 			protocol.Event
-			Op protocol.Opcode `json:"op"`
-		}{Event: event, Op: protocol.OpEvent}
+			Op     protocol.Opcode `json:"op"`
+			Change string          `json:"hostChange,omitempty"`
+		}{Event: event, Op: protocol.OpEvent, Change: hint}
 		for _, userID := range recipients {
 			conns, ok := userId2ConnInfoGlobal.Load(userID)
 			if !ok || conns == nil {

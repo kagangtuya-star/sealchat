@@ -1,4 +1,5 @@
 <template>
+  <NetworkMusicReceiver :music="music" :volume="audio.masterVolume" @volume="audio.setMasterVolume" />
   <n-drawer
     :show="audio.drawerVisible"
     placement="right"
@@ -18,11 +19,7 @@
         </div>
       </template>
 
-      <!-- FFmpeg 不可用时显示提示 -->
-      <FFmpegMissingAlert v-if="!audio.ffmpegAvailable" />
-
-      <!-- FFmpeg 可用时显示正常内容 -->
-      <template v-else>
+      <template v-if="audio.ffmpegAvailable || audio.canManage">
         <div class="audio-drawer__header">
           <div>
             <p class="audio-drawer__subtitle">多音轨播放 / 素材管理</p>
@@ -44,28 +41,43 @@
               </n-tooltip>
             </div>
           </div>
-          <n-button quaternary size="small" @click="audio.ensureInitialized">刷新数据</n-button>
+          <div class="audio-drawer__actions">
+            <n-button v-if="soundboard.available" size="small" secondary title="打开音效板：Pad 触发、叠加循环与场景切换" @click="soundboard.requestOpen()">音效板</n-button>
+            <n-button quaternary size="small" @click="audio.ensureInitialized">刷新数据</n-button>
+          </div>
         </div>
 
         <n-tabs type="segment" :value="audio.activeTab" @update:value="handleTabChange">
           <n-tab-pane name="player" tab="播放控制">
-            <div class="audio-drawer__player">
+            <FFmpegMissingAlert v-if="!audio.ffmpegAvailable" />
+            <div v-else class="audio-drawer__player">
               <TransportBar />
               <div class="audio-drawer__tracks">
                 <TrackMixerCard v-for="track in tracks" :key="track.id" :track="track" />
               </div>
+              <section v-if="audio.layerList.length" class="audio-drawer__layers" aria-label="叠加层">
+                <header class="audio-drawer__layers-head">
+                  <span>叠加层</span>
+                  <span class="audio-drawer__layers-hint">音效板与试听声部，与音效板实时同步</span>
+                </header>
+                <SoundboardVoiceStrip />
+              </section>
             </div>
           </n-tab-pane>
-          <n-tab-pane v-if="audio.canManage" name="playlist" tab="播放列表">
+          <n-tab-pane v-if="audio.canManage" name="network" tab="网络音乐">
+            <NetworkMusicPanel :music="music" />
+          </n-tab-pane>
+          <n-tab-pane v-if="audio.canManage && audio.ffmpegAvailable" name="playlist" tab="播放列表">
             <ScenePlaylist />
           </n-tab-pane>
-          <n-tab-pane v-if="audio.canManage" name="library" tab="素材库">
+          <n-tab-pane v-if="audio.canManage && audio.ffmpegAvailable" name="library" tab="素材库">
             <AudioAssetManager />
           </n-tab-pane>
         </n-tabs>
 
         <n-alert v-if="audio.error" type="error" class="audio-drawer__alert">{{ audio.error }}</n-alert>
       </template>
+      <FFmpegMissingAlert v-else />
     </n-drawer-content>
   </n-drawer>
 </template>
@@ -78,9 +90,16 @@ import TrackMixerCard from './TrackMixerCard.vue';
 import ScenePlaylist from './ScenePlaylist.vue';
 import AudioAssetManager from './AudioAssetManager.vue';
 import FFmpegMissingAlert from './FFmpegMissingAlert.vue';
+import SoundboardVoiceStrip from '@/features/soundboard/SoundboardVoiceStrip.vue';
+import { useSoundboardStore } from '@/features/soundboard/store';
+import NetworkMusicPanel from './NetworkMusicPanel.vue';
+import NetworkMusicReceiver from './NetworkMusicReceiver.vue';
+import { useNetworkMusic } from './networkMusic';
 
 const audio = useAudioStudioStore();
-type AudioTab = 'player' | 'playlist' | 'library';
+const soundboard = useSoundboardStore();
+const music = useNetworkMusic();
+type AudioTab = typeof audio.activeTab;
 const tracks = computed(() => Object.values(audio.tracks || {}));
 const viewportWidth = ref(typeof window === 'undefined' ? 0 : window.innerWidth);
 const updateWidth = () => {
@@ -88,8 +107,9 @@ const updateWidth = () => {
   viewportWidth.value = window.innerWidth;
 };
 const drawerWidth = computed(() => {
-  const preferred = audio.activeTab === 'player' ? 420 : audio.activeTab === 'library' ? 1440 : 960;
+  const preferred = audio.activeTab === 'player' ? 420 : audio.activeTab === 'network' ? 496 : audio.activeTab === 'library' ? 1440 : 960;
   if (!viewportWidth.value) return preferred;
+  if (viewportWidth.value < 520 && audio.activeTab === 'network') return viewportWidth.value;
   const margin = audio.activeTab === 'library' ? 20 : 24;
   const maxAllow = Math.max(320, viewportWidth.value - margin);
   return Math.min(preferred, maxAllow);
@@ -173,6 +193,32 @@ onBeforeUnmount(() => {
 
 .audio-drawer__alert {
   margin-top: 0.5rem;
+}
+
+.audio-drawer__actions {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.audio-drawer__layers {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.audio-drawer__layers-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.audio-drawer__layers-hint {
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--sc-text-secondary);
 }
 
 @media (max-width: 720px) {

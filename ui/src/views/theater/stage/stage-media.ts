@@ -5,6 +5,7 @@ export interface TheaterStageMediaScope {
   worldId: string
   channelId: string
   scopeType?: 'channel' | 'world'
+  publicReplaySlug?: string
 }
 
 export interface TheaterStageMediaLocation {
@@ -42,6 +43,7 @@ export const resolveTheaterMediaPlaybackReference = (
 }
 
 const managedTheaterContentPath = /\/api\/v1\/worlds\/[^/]+(?:\/channels\/[^/]+)?\/theater\/resources\/[^/]+(?:\/variants\/([^/]+))?\/content\/?$/
+const publicReplayTheaterResourcePath = /\/api\/v1\/public\/theater-replay\/[^/]+\/assets\/theater_resource\/[^/]+\/?$/
 
 const decodedPathSegment = (value: string | undefined) => {
   if (!value) return ''
@@ -60,6 +62,14 @@ export const theaterResourcePath = (scope: TheaterStageMediaScope, resourceId = 
 }
 
 export const theaterResourceContentPath = (scope: TheaterStageMediaScope, resourceId: string, variant = '') => {
+  const publicSlug = scope.publicReplaySlug?.trim() || ''
+  if (publicSlug) {
+    const base = `/api/v1/public/theater-replay/${encodeURIComponent(publicSlug)}/assets/theater_resource/${encodeURIComponent(resourceId)}`
+    const normalizedVariant = variant.trim()
+    return normalizedVariant && normalizedVariant !== 'original'
+      ? `${base}?variant=${encodeURIComponent(normalizedVariant)}`
+      : base
+  }
   const base = theaterResourcePath(scope, resourceId)
   const suffix = variant ? `/variants/${encodeURIComponent(variant)}/content` : '/content'
   return `/${base}${suffix}`
@@ -81,8 +91,11 @@ export const resolveTheaterStageMediaLocation = (
   try {
     const parsed = new URL(normalized, baseHref)
     const match = parsed.pathname.match(managedTheaterContentPath)
-    if (match && imageRef.resourceId.trim()) {
-      const variant = decodedPathSegment(match[1])
+    const publicReplayMatch = parsed.pathname.match(publicReplayTheaterResourcePath)
+    if ((match || publicReplayMatch) && imageRef.resourceId.trim()) {
+      const variant = match
+        ? decodedPathSegment(match[1])
+        : (parsed.searchParams.get('variant') || '').trim()
       const preferResourcePlayback = resource?.kind?.trim().toLowerCase() === 'animated_image'
       const playback = resolveTheaterMediaPlaybackReference({
         variant: preferResourcePlayback ? resource?.playbackVariant || variant : variant,

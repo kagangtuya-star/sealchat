@@ -14,6 +14,10 @@ import (
 
 func bindChannelWorkbenchRoutes(group fiber.Router) {
 	group.Get("/channels/:channelId/workbench", channelWorkbenchGetHandler)
+	group.Post("/channels/:channelId/workbench/designs", channelWorkbenchDesignHandler("create"))
+	group.Patch("/channels/:channelId/workbench/designs/:designId", channelWorkbenchDesignHandler("update"))
+	group.Delete("/channels/:channelId/workbench/designs/:designId", channelWorkbenchDesignHandler("delete"))
+	group.Post("/channels/:channelId/workbench/switch", channelWorkbenchDesignHandler("switch"))
 	group.Put("/channels/:channelId/workbench/layout", channelWorkbenchLayoutSaveHandler)
 	group.Put("/channels/:channelId/workbench/mode", channelWorkbenchModeHandler)
 	group.Post("/channels/:channelId/workbench/presentation", channelWorkbenchPresentationHandler)
@@ -53,18 +57,53 @@ func channelWorkbenchRequest(c *fiber.Ctx) (*model.UserModel, string, bool) {
 	return user, channelID, true
 }
 
+func channelWorkbenchDesignHandler(action string) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		user, channelID, ok := channelWorkbenchRequest(c)
+		if !ok {
+			return nil
+		}
+		var body struct {
+			service.WorkbenchDesignInput
+			DesignID string `json:"designId"`
+		}
+		if action != "delete" && json.Unmarshal(c.Body(), &body) != nil {
+			return channelWorkbenchError(c, service.ErrChannelWorkbenchInvalid)
+		}
+		id := c.Params("designId")
+		if action == "switch" {
+			id = strings.TrimSpace(body.DesignID)
+			if id == "" {
+				return channelWorkbenchError(c, service.ErrChannelWorkbenchInvalid)
+			}
+			body.WorkbenchDesignInput = service.WorkbenchDesignInput{}
+		}
+		result, err := service.ChangeWorkbenchDesign(channelID, user.ID, action, id, body.WorkbenchDesignInput)
+		if err != nil {
+			return channelWorkbenchError(c, err)
+		}
+		if action == "switch" {
+			broadcastWorkbenchEvent(user, protocol.EventChannelWorkbenchSwitched, &protocol.ChannelWorkbenchEventPayload{ChannelID: channelID, ActiveDesignID: result.DesignID, SwitchRevision: result.SwitchRevision})
+		} else {
+			broadcastChannelWorkbenchUpdated(user, channelID, 0, 0, "designs")
+		}
+		return c.JSON(result)
+	}
+}
+
 func broadcastChannelWorkbenchUpdated(operator *model.UserModel, channelID string, layoutRevision, presentationRevision uint64, reason string) {
+	broadcastWorkbenchEvent(operator, protocol.EventChannelWorkbenchUpdated, &protocol.ChannelWorkbenchEventPayload{
+		ChannelID: channelID, LayoutRevision: layoutRevision, PresentationRevision: presentationRevision, Reason: reason,
+	})
+}
+
+func broadcastWorkbenchEvent(operator *model.UserModel, eventType protocol.EventName, payload *protocol.ChannelWorkbenchEventPayload) {
+	channelID := payload.ChannelID
 	if userId2ConnInfoGlobal == nil || channelID == "" {
 		return
 	}
-	payload := &protocol.ChannelWorkbenchEventPayload{
-		ChannelID:            channelID,
-		LayoutRevision:       layoutRevision,
-		PresentationRevision: presentationRevision,
-		Reason:               reason,
-	}
 	event := &protocol.Event{
-		Type:             protocol.EventChannelWorkbenchUpdated,
+		Type:             eventType,
 		Channel:          &protocol.Channel{ID: channelID},
 		ChannelWorkbench: payload,
 	}
@@ -85,7 +124,7 @@ func channelWorkbenchGetHandler(c *fiber.Ctx) error {
 	if !ok {
 		return nil
 	}
-	view, err := service.ChannelWorkbenchGetView(channelID, user.ID)
+	view, err := service.ChannelWorkbenchGetView(channelID, user.ID, c.Query("designId"))
 	if err != nil {
 		return channelWorkbenchError(c, err)
 	}
@@ -99,24 +138,25 @@ func channelWorkbenchLayoutSaveHandler(c *fiber.Ctx) error {
 		return nil
 	}
 	var body struct {
+		DesignID     string          `json:"designId"`
 		Layout       json.RawMessage `json:"layout"`
 		BaseRevision *uint64         `json:"baseRevision"`
 	}
 	if err := json.Unmarshal(c.Body(), &body); err != nil || body.BaseRevision == nil || len(body.Layout) == 0 {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": "请求参数错误"})
 	}
-	_, revision, err := service.ChannelWorkbenchSaveLayout(channelID, user.ID, body.Layout, *body.BaseRevision)
+	_, revision, err := service.ChannelWorkbenchSaveLayout(channelID, user.ID, body.Layout, *body.BaseRevision, body.DesignID)
 	if err != nil {
 		if errors.Is(err, service.ErrChannelWorkbenchConflict) {
 			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
 				"message":        "布局已被其他管理员更新",
-				"layoutRevision": service.ChannelWorkbenchCurrentLayoutRevision(channelID),
+				"layoutRevision": service.ChannelWorkbenchCurrentLayoutRevision(channelID, body.DesignID),
 			})
 		}
 		return channelWorkbenchError(c, err)
 	}
 	broadcastChannelWorkbenchUpdated(user, channelID, revision, 0, "layout")
-	view, err := service.ChannelWorkbenchGetView(channelID, user.ID)
+	view, err := service.ChannelWorkbenchGetView(channelID, user.ID, body.DesignID)
 	if err != nil {
 		return channelWorkbenchError(c, err)
 	}

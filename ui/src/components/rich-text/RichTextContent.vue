@@ -46,6 +46,7 @@ const html = computed(() => rich.value
       baseUrl: resolvedBaseUrl.value,
       imageClass: props.imageClass,
       linkClass: props.linkClass,
+      attachmentResolver: props.attachmentResolver,
     }))
   : '')
 
@@ -66,6 +67,8 @@ onMounted(() => { void preloadFonts() })
 
 defineExpose({
   skip: () => twinLayerRef.value?.skip(),
+  continuePlayback: () => twinLayerRef.value?.continuePlayback(),
+  getPlaybackProgress: () => twinLayerRef.value?.getPlaybackProgress(),
 })
 </script>
 

@@ -14,6 +14,8 @@ import { WORKBENCH_DISPLAY_MODE } from '@/features/channel-workbench/types';
 import DiscussionPanel from '@/features/channel-discussion/DiscussionPanel.vue';
 import { useChannelDiscussionStore } from '@/features/channel-discussion/store';
 import { parseDiscussionOpenMessage } from '@/features/channel-discussion/host';
+import { useIFormStore } from '@/stores/iform';
+import { useChannelSearchStore, type ChannelSearchTarget } from '@/stores/channelSearch';
 
 const { width } = useWindowSize()
 const chat = useChatStore();
@@ -38,21 +40,52 @@ const sidebarResizeMode = ref(false)
 const isMobileViewport = computed(() => width.value < 700)
 
 // 布局频道：displayMode=workbench 时用工作台替代消息流；Chat 保持挂载（v-show），
-// 其 Store、WS 订阅不受影响；自身 UI（含 Teleport）关闭。观察者模式仍显示普通消息流。
+// 其 Store、WS 订阅与频道工具保持可用。观察者模式仍显示普通消息流。
 const isWorkbenchChannel = computed(() => (
   chat.curChannel?.displayMode === WORKBENCH_DISPLAY_MODE
   && !chat.isObserver
   && !(chat.curChannel as any)?.isPrivate
   && !!chat.currentWorldId
 ))
+const channelSearch = useChannelSearchStore()
+watch([() => chat.currentWorldId, () => chat.curChannel?.id, isWorkbenchChannel], () => {
+  channelSearch.setContextChannels(isWorkbenchChannel.value ? [] : null)
+}, { immediate: true })
+const handleWorkbenchSearchChannels = (value: { channelId: string; channels: ChannelSearchTarget[] }) => {
+  if (isWorkbenchChannel.value && value.channelId === chat.curChannel?.id) {
+    channelSearch.setContextChannels(value.channels)
+  }
+}
 const workbenchImmersive = ref(false)
-const immersiveActive = computed(() => isWorkbenchChannel.value && workbenchImmersive.value)
-watch(() => [chat.curChannel?.id, chat.currentWorldId], () => {
+const workbenchDesigning = ref(false)
+const workbenchMessagesVisible = ref(false)
+const chatUiVisible = computed(() => !isWorkbenchChannel.value || workbenchMessagesVisible.value)
+const showChannelMessages = () => {
+  if (isWorkbenchChannel.value) workbenchMessagesVisible.value = true
+}
+const immersiveActive = computed(() => isWorkbenchChannel.value && !workbenchMessagesVisible.value && workbenchImmersive.value)
+const workbenchHeaderHidden = computed(() => immersiveActive.value || (isWorkbenchChannel.value && !workbenchMessagesVisible.value && workbenchDesigning.value))
+watch([() => chat.curChannel?.id, () => chat.currentWorldId], () => {
   workbenchImmersive.value = false
+  workbenchDesigning.value = false
+  workbenchMessagesVisible.value = false
 })
 watch(isWorkbenchChannel, (value) => {
-  if (!value) workbenchImmersive.value = false
+  if (!value) {
+    workbenchImmersive.value = false
+    workbenchDesigning.value = false
+    workbenchMessagesVisible.value = false
+  }
 })
+// 内嵌应用仍由原消息流承载；打开（包括重新打开）面板时显示该宿主。
+const iFormStore = useIFormStore()
+watch(
+  [() => chat.currentWorldId, () => chat.curChannel?.id, () => iFormStore.currentPanels],
+  ([worldId, channelId, panels], [previousWorldId, previousChannelId, previousPanels]) => {
+    if (worldId === previousWorldId && channelId === previousChannelId
+      && panels.some(panel => !previousPanels.includes(panel))) showChannelMessages()
+  },
+)
 
 // 讨论区面板：首次打开后保持挂载（关闭时仅隐藏），保留其中 iframe 的会话状态。
 const channelDiscussion = useChannelDiscussionStore()
@@ -408,6 +441,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  channelSearch.setContextChannels(null)
   window.removeEventListener('message', handleDiscussionOpenMessage)
   deepLinkTaskEpoch++;
   urlSyncTaskEpoch++;
@@ -417,9 +451,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="h-screen sc-app-shell" :class="{ 'sc-app-shell--immersive': immersiveActive }">
-    <n-layout-header v-show="!immersiveActive" class="sc-layout-header">
-      <chat-header :sidebar-collapsed="computedCollapsed" @toggle-sidebar="toggleSidebar" />
+  <main class="h-screen sc-app-shell" :class="{ 'sc-app-shell--immersive': immersiveActive, 'sc-app-shell--workbench-messages': isWorkbenchChannel && workbenchMessagesVisible }">
+    <n-layout-header v-show="!workbenchHeaderHidden" class="sc-layout-header">
+      <chat-header :sidebar-collapsed="computedCollapsed" :workbench-active="isWorkbenchChannel" @toggle-sidebar="toggleSidebar" />
     </n-layout-header>
 
     <n-layout
@@ -427,7 +461,7 @@ onBeforeUnmount(() => {
       :class="{ 'sc-layout-root--observer': chat.isObserver }"
       has-sider
       position="absolute"
-      :style="{ marginTop: immersiveActive ? '0' : '3.5rem' }"
+      :style="{ marginTop: workbenchHeaderHidden ? '0' : '3.5rem' }"
     >
       <n-layout-sider
         class="sc-layout-sider"
@@ -464,18 +498,42 @@ onBeforeUnmount(() => {
           <n-button @click="handleDeepLink">重试进入世界</n-button>
         </n-alert>
         <n-spin v-if="deepLinkPending" show description="正在连接目标世界..." />
+        <n-alert
+          v-if="!deepLinkPending && !deepLinkError && !chat.isObserver && !chat.curChannel && chat.channelTreeReady[chat.currentWorldId] && !chat.channelTree.length"
+          type="warning"
+          title="当前世界没有可访问的频道"
+        >
+          <n-button size="small" @click="router.push({ name: 'world-lobby' })">返回世界大厅</n-button>
+        </n-alert>
         <div class="sc-discussion-host">
           <div class="sc-discussion-host__main">
-            <div v-show="!deepLinkPending && !deepLinkError && !isWorkbenchChannel" class="h-full">
-              <Chat :ui-visible="!isWorkbenchChannel" @drawer-show="active = true" />
+            <div
+              v-show="!deepLinkPending && !deepLinkError"
+              class="sc-channel-chat-host"
+              :class="{ 'sc-channel-chat-host--tools-only': !chatUiVisible }"
+            >
+              <div v-if="isWorkbenchChannel && workbenchMessagesVisible" class="sc-channel-chat-host__back">
+                <n-button size="small" @click="workbenchMessagesVisible = false">返回布局</n-button>
+              </div>
+              <div class="sc-channel-chat-host__content">
+                <Chat
+                  :ui-visible="chatUiVisible"
+                  :channel-tools-visible="isWorkbenchChannel"
+                  @show-channel-messages="showChannelMessages"
+                  @drawer-show="active = true"
+                />
+              </div>
             </div>
             <ChannelWorkbench
               v-if="isWorkbenchChannel && chat.curChannel"
-              v-show="!deepLinkPending && !deepLinkError"
+              v-show="!deepLinkPending && !deepLinkError && !workbenchMessagesVisible"
               v-model:immersive="workbenchImmersive"
+              v-model:designing="workbenchDesigning"
               :channel="chat.curChannel"
               :world-id="chat.currentWorldId"
               :is-mobile="isMobileViewport"
+              :visible="!deepLinkPending && !deepLinkError && !workbenchMessagesVisible"
+              @search-channels-change="handleWorkbenchSearchChannels"
             />
           </div>
           <DiscussionPanel v-if="discussionPanelMounted && !chat.isObserver" :is-mobile="isMobileViewport" />
@@ -500,6 +558,32 @@ onBeforeUnmount(() => {
 </template>
 
 <style lang="scss">
+.sc-channel-chat-host {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.sc-channel-chat-host--tools-only {
+  height: 0;
+}
+
+.sc-channel-chat-host__content {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.sc-channel-chat-host__back {
+  padding: 8px;
+}
+
+// 工作台的 Teleport 工具栏保持挂载，临时查看消息时仅隐藏。
+.sc-app-shell--workbench-messages .sc-workbench-header-actions,
+.sc-app-shell--workbench-messages #sc-workbench-header-status {
+  display: none;
+}
+
 .sc-discussion-host {
   position: relative;
   display: flex;

@@ -12,10 +12,21 @@ import {
 export interface TheaterEffectPlayback {
   instanceId: string
   effectId: string
+  triggerId?: string
+  seed?: number
   expiresAt: number
   object: StageObject
   config: TheaterEffectConfig
   preview: boolean
+}
+
+export const hashTheaterEffectSeed = (triggerId: string): number => {
+  let hash = 2166136261
+  for (let i = 0; i < triggerId.length; i++) {
+    hash ^= triggerId.charCodeAt(i)
+    hash = Math.imul(hash, 16777619)
+  }
+  return hash >>> 0
 }
 
 interface TheaterEffectScheduler {
@@ -96,7 +107,7 @@ export class TheaterEffectRuntime {
     const object = this.options.getObjects().find((item) => item.id === effectId)
     if (!isTheaterEffectObject(object) || !object.visible) return false
     if (triggerId) rememberPresentationId(this.playedTriggerIds, triggerId)
-    this.start(object, false)
+    this.start(object, false, triggerId)
     return true
   }
 
@@ -107,6 +118,20 @@ export class TheaterEffectRuntime {
     const next = this.active.filter((item) => item.effectId !== effectId)
     if (next.length === this.active.length) return
     this.active = next
+    this.emit()
+  }
+
+  stopAll = (options?: { clearHistory?: boolean }) => {
+    this.timers.forEach((timer) => this.scheduler.clearTimeout(timer))
+    this.timers.clear()
+    if (options?.clearHistory) {
+      this.playedTriggerIds.clear()
+      this.seenMessages.clear()
+      this.lastTriggeredAt.clear()
+      this.lastTriggeredMessageId.clear()
+    }
+    if (this.active.length === 0) return
+    this.active = []
     this.emit()
   }
 
@@ -177,13 +202,15 @@ export class TheaterEffectRuntime {
       .forEach((playback) => this.stop(playback.effectId))
   }
 
-  private start(object: StageObject, preview: boolean) {
+  private start(object: StageObject, preview: boolean, triggerId = '') {
     this.stop(object.id)
     if (this.active.length >= this.maximumActive) this.stop(this.active[0].effectId)
     const config = theaterEffectConfigFromObject(object)
+    const normalizedTriggerId = triggerId.trim()
     const playback: TheaterEffectPlayback = {
       instanceId: `${object.id}:${++this.instanceSequence}`,
       effectId: object.id,
+      ...(normalizedTriggerId ? { triggerId: normalizedTriggerId, seed: hashTheaterEffectSeed(normalizedTriggerId) } : {}),
       expiresAt: this.scheduler.now() + config.durationMs,
       object: cloneStageData(object),
       config: cloneStageData(config),

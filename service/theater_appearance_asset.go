@@ -223,6 +223,8 @@ func GetTheaterAppearanceAsset(ctx context.Context, operatorUserID, channelID, a
 	if _, err := resolveTheaterAppearanceActor(channelID, operatorUserID, asset.OwnerUserID, asset.IdentityID, asset.VariantID, asset.Purpose, false); err != nil {
 		return nil, err
 	}
+	// A missing original does not invalidate the ready display/fallback variants.
+	_ = loadTheaterAppearanceLoopCount(ctx, asset)
 	public := theaterAppearanceAssetPublic(*asset)
 	return &public, nil
 }
@@ -274,6 +276,7 @@ func theaterAppearanceAssetPublic(asset model.TheaterAppearanceAssetModel) Theat
 		result.Media = &protocol.TheaterMediaRef{
 			AssetID: asset.ID, ResourceAttachmentID: asset.DisplayAttachmentID, FallbackAttachmentID: asset.FallbackAttachmentID,
 			MIMEType: asset.MimeType, Kind: protocol.TheaterMediaKind(asset.Kind), Width: asset.Width, Height: asset.Height, DurationMS: duration,
+			LoopCount: asset.LoopCount,
 		}
 	}
 	return result
@@ -429,6 +432,10 @@ func theaterMediaRefsEqual(left, right protocol.TheaterMediaRef) bool {
 		left.MIMEType != right.MIMEType || left.Width != right.Width || left.Height != right.Height {
 		return false
 	}
+	// Omitted metadata remains compatible with saved references from older clients.
+	if left.LoopCount != nil && right.LoopCount != nil && *left.LoopCount != *right.LoopCount {
+		return false
+	}
 	if left.DurationMS == nil || right.DurationMS == nil {
 		return left.DurationMS == nil && right.DurationMS == nil
 	}
@@ -467,6 +474,7 @@ func filterWorldTheaterTemplateMediaRefs(tx *gorm.DB, channelID string, refs []p
 func theaterMediaRefMatchesAsset(ref protocol.TheaterMediaRef, asset model.TheaterAppearanceAssetModel) bool {
 	return ref.ResourceAttachmentID == asset.DisplayAttachmentID && ref.FallbackAttachmentID == asset.FallbackAttachmentID &&
 		string(ref.Kind) == asset.Kind && ref.MIMEType == asset.MimeType && ref.Width == asset.Width && ref.Height == asset.Height &&
+		(ref.LoopCount == nil || asset.LoopCount != nil && *ref.LoopCount == *asset.LoopCount) &&
 		((ref.DurationMS == nil && asset.DurationMS == 0) || ref.DurationMS != nil && *ref.DurationMS == asset.DurationMS)
 }
 

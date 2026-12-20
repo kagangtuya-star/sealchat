@@ -16,6 +16,7 @@ const props = defineProps<{
   worldId: string
   channelId: string
   characterSnapshot: ChatCharactersSnapshotPayload
+  replayMode?: boolean
 }>()
 
 const frameStyle = computed(() => props.target === 'background' ? { width: '100%', height: '100%' } : {
@@ -31,8 +32,9 @@ const frameStyle = computed(() => props.target === 'background' ? { width: '100%
   <div class="theater-surface-iframe" :data-stage-surface="target">
     <StageIframeFrame
       :iframe="embed.iframe"
-      :interactive="interactive"
-      :block-focus="!interactive"
+      :interactive="!replayMode && interactive"
+      :block-focus="replayMode || !interactive"
+      :replay-mode="replayMode"
       :title="target === 'background' ? '背景网页' : '前景网页'"
       :character-snapshot="characterSnapshot"
       :world-id="worldId"

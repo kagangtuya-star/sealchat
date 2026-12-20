@@ -143,7 +143,7 @@ const toolRows = (tool: ToolStatus | undefined) => {
     ['版本', tool.version || '—'],
     ['路径', tool.path || '—'],
     ['来源', sourceText[tool.source] || tool.source || '—'],
-    ['冒烟测试', tool.smokeTested ? '通过' : '未通过'],
+    ['测试', tool.smokeTested ? '通过' : '未通过'],
   ]
 }
 const browserRows = computed(() => toolRows(status.value?.browser))

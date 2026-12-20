@@ -86,6 +86,8 @@ type mcpEmbedSummaryDTO struct {
 	SharedRef        bool                           `json:"sharedRef"`
 	UpdatedAt        int64                          `json:"updatedAt"`
 	Theater          mcpEmbedTheaterRef             `json:"theater"`
+	// App summarizes a Channel App instance; absent for ordinary embeds.
+	App *service.ChannelAppView `json:"app,omitempty"`
 }
 
 type mcpEmbedDetailDTO struct {
@@ -129,13 +131,26 @@ var mcpEmbedCapabilities = []mcpEmbedCapability{
 	{ID: "characters.read", Description: "读取当前频道可用角色与当前角色"},
 	{ID: "characterCard.read", Description: "读取当前人物卡与人物卡快照"},
 	{ID: "characterCard.write", Description: "修改当前用户自己的当前人物卡属性", Mutating: true},
+	{ID: "notes.read", Description: "读取、订阅当前频道可见便签"},
+	{ID: "notes.write", Description: "增删改当前频道便签", Mutating: true},
+	{ID: "notes.push", Description: "推送便签并授权查看", Mutating: true},
+	{ID: "clues.read", Description: "读取、订阅当前世界可见线索"},
+	{ID: "clues.write", Description: "增删改世界线索", Mutating: true},
+	{ID: "clues.publish", Description: "发布、揭示或撤回世界线索", Mutating: true},
+	{ID: "notifications.read", Description: "订阅应用通知"},
+	{ID: "notifications.show", Description: "显示本地应用通知", Mutating: true},
+	{ID: "notifications.push", Description: "推送在线应用通知", Mutating: true},
 	{ID: "permissions.read", Description: "读取当前有效能力与权限"},
 	{ID: "storage.read", Description: "读取 (频道, iForm) 作用域 JSON Storage"},
 	{ID: "storage.write", Description: "写入 (频道, iForm) 作用域 JSON Storage", Mutating: true},
 	{ID: "events.subscribe", Description: "订阅同一频道、同一 iForm 的瞬时事件"},
 	{ID: "events.publish", Description: "发布瞬时事件；在 Theater 普通 iframe 对象中成功发布后，可按对象保存的 embedEventBindings 触发该对象动作", Mutating: true},
 	{ID: "messages.send", Description: "经正常消息链路向当前频道发送消息", Mutating: true},
-	{ID: "attachments.upload", Description: "上传图片附件", Mutating: true},
+	{ID: "attachments.upload", Description: "上传附件", Mutating: true},
+	{ID: "attachments.read", Description: "查询应用附件"},
+	{ID: "attachments.replace", Description: "替换附件", Mutating: true},
+	{ID: "attachments.delete", Description: "删除附件", Mutating: true},
+	{ID: "attachments.manage", Description: "以世界管理员身份管理他人附件", Mutating: true},
 	{ID: "theater.dialogue.subscribe", Description: "订阅小剧场透明对话（非默认能力）"},
 	{ID: "theater.character.read", Description: "读取小剧场角色快照", Context: "仅小剧场幕布中的直接 iForm 宣告"},
 }
@@ -165,6 +180,21 @@ func mcpEmbedFind(channelID, formID string) (*service.ChannelIFormView, error) {
 func mcpEmbedTheaterURLs(ctx context.Context, worldID, channelID, formID string) (string, []string, string) {
 	query := url.Values{"world": {worldID}, "channel": {channelID}}
 	internalPath := "#/internal/iform/" + url.PathEscape(formID) + "?" + query.Encode()
+	base := "/" + strings.Trim(mcpConfigSnapshot().WebUrl, "/")
+	if base != "/" {
+		base += "/"
+	}
+	urls := mcpBuildPublicURLs(ctx, base+internalPath)
+	if len(urls) == 0 {
+		return "", nil, internalPath
+	}
+	return urls[0], urls[1:], internalPath
+}
+
+// mcpBuildPublicURLs prefixes an absolute site path with each configured
+// public origin, primary domain first; the current MCP origin is only a
+// fallback when no public origin is configured.
+func mcpBuildPublicURLs(ctx context.Context, sitePath string) []string {
 	cfg := mcpConfigSnapshot()
 	scheme := "https"
 	requestOrigin := ""
@@ -178,18 +208,11 @@ func mcpEmbedTheaterURLs(ctx context.Context, worldID, channelID, formID string)
 	if len(origins) == 0 && requestOrigin != "" {
 		origins = []string{requestOrigin}
 	}
-	base := "/" + strings.Trim(cfg.WebUrl, "/")
-	if base != "/" {
-		base += "/"
-	}
 	urls := make([]string, 0, len(origins))
 	for _, origin := range origins {
-		urls = append(urls, origin+base+internalPath)
+		urls = append(urls, origin+sitePath)
 	}
-	if len(urls) == 0 {
-		return "", nil, internalPath
-	}
-	return urls[0], urls[1:], internalPath
+	return urls
 }
 
 func mcpEmbedSummary(ctx context.Context, worldID, channelID string, item *service.ChannelIFormView) mcpEmbedSummaryDTO {
@@ -208,6 +231,7 @@ func mcpEmbedSummary(ctx context.Context, worldID, channelID string, item *servi
 		TemplateMissing: item.TemplateMissing, TemplateArchived: item.TemplateArchived,
 		WorldShared: item.WorldShared, SharedRef: item.SharedRef, UpdatedAt: form.UpdatedAt.UnixMilli(),
 		Theater: mcpEmbedTheaterRef{WorldID: worldID, ChannelID: channelID, FormID: form.ID, URL: primary, AlternateURLs: alternates, InternalPath: internalPath},
+		App:     item.App,
 	}
 }
 
@@ -276,12 +300,12 @@ func mcpEmbedWriteRefResult(ctx context.Context, ch *model.ChannelModel, formID 
 	})
 }
 
-func mcpEmbedWriteResult(ctx context.Context, a *service.MCPActor, ch *model.ChannelModel, formID string, changed bool) (any, error) {
+func mcpEmbedWriteResult(ctx context.Context, a *service.MCPActor, ch *model.ChannelModel, formID string, changed bool, readScope string) (any, error) {
 	item, err := mcpEmbedFind(ch.ID, formID)
 	if err != nil {
 		return nil, err
 	}
-	if a.Allows("embed:read") {
+	if a.Allows(readScope) {
 		return struct {
 			mcpItem[mcpEmbedDetailDTO]
 			Changed bool `json:"changed"`
@@ -296,7 +320,7 @@ func mcpEmbedSaveMutation(a *service.MCPActor, ch *model.ChannelModel, in mcpEmb
 		return "", false, err
 	}
 	if in.ResourceID == "" {
-		var payload channelIFormCreateRequest
+		payload := channelIFormCreateRequest{DefaultFloating: true}
 		if err := json.Unmarshal(body, &payload); err != nil {
 			return "", false, mcpFailure("invalid_argument", "请求体解析失败")
 		}
@@ -325,6 +349,12 @@ func mcpEmbedSaveMutation(a *service.MCPActor, ch *model.ChannelModel, in mcpEmb
 }
 
 func mcpEmbedSave(ctx context.Context, a *service.MCPActor, in mcpEmbedSaveInput) (any, error) {
+	return mcpEmbedSaveProjected(ctx, a, in, "embed:read")
+}
+
+// mcpEmbedSaveProjected returns the full detail only when readScope is granted,
+// so write-only credentials never read back existing source code.
+func mcpEmbedSaveProjected(ctx context.Context, a *service.MCPActor, in mcpEmbedSaveInput, readScope string) (any, error) {
 	ch, err := mcpEmbedChannel(a, in.WorldID, in.ChannelID)
 	if err != nil {
 		return nil, err
@@ -349,7 +379,7 @@ func mcpEmbedSave(ctx context.Context, a *service.MCPActor, in mcpEmbedSaveInput
 		if err != nil {
 			return nil, err
 		}
-		result, projectionErr := mcpEmbedWriteResult(ctx, a, ch, formID, changed)
+		result, projectionErr := mcpEmbedWriteResult(ctx, a, ch, formID, changed, readScope)
 		if projectionErr != nil {
 			// The embed mutation and upload consumption are already durable.
 			// Return the stable write reference instead of encouraging a replay.
@@ -361,7 +391,7 @@ func mcpEmbedSave(ctx context.Context, a *service.MCPActor, in mcpEmbedSaveInput
 	if err != nil {
 		return nil, err
 	}
-	return mcpEmbedWriteResult(ctx, a, ch, formID, changed)
+	return mcpEmbedWriteResult(ctx, a, ch, formID, changed, readScope)
 }
 
 func mcpEmbedTools() []mcpToolSpec {

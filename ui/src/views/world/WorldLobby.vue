@@ -103,6 +103,8 @@ const announcementPopupVisible = ref(false);
 const announcementPopupItem = ref<AnnouncementItem | null>(null);
 const viewMode = ref<WorldLobbyViewMode>(readStoredViewMode());
 const requestSeq = ref(0);
+const enteringWorld = ref(false);
+let disposed = false;
 const gridActionOpenWorldId = ref<string | null>(null);
 const mobileGridActionMode = ref(false);
 const gridTetherState = ref<GridTetherState | null>(null);
@@ -198,12 +200,13 @@ const normalizeNonNegativeInt = (value: unknown, fallback: number) => {
 const beginRequest = () => {
   const seq = ++requestSeq.value;
   loading.value = true;
-  return seq;
+  return { seq, userId: user.info.id };
 };
 
-const isLatestRequest = (seq: number) => seq === requestSeq.value;
+const isLatestRequest = (request: ReturnType<typeof beginRequest>) =>
+  request.seq === requestSeq.value && request.userId === user.info.id;
 
-const endRequest = (seq: number) => {
+const endRequest = (seq: ReturnType<typeof beginRequest>) => {
   if (isLatestRequest(seq)) {
     loading.value = false;
   }
@@ -269,6 +272,7 @@ const fetchList = async (options: FetchOptions = {}) => {
       return;
     }
 
+    chat.applyWorldPage(data, 'mine', keyword);
     minePagination.value = {
       page: nextPage,
       pageSize: nextPageSize,
@@ -289,7 +293,7 @@ const fetchExploreList = async (options: FetchOptions = {}) => {
     const keyword = options.keyword ?? searchKeyword.value.trim();
     const page = options.page ?? explorePagination.value.page;
     const pageSize = options.pageSize ?? explorePagination.value.pageSize;
-    const data = await chat.worldListExplore({
+    const data = await chat.worldList({
       page,
       pageSize,
       visibility: 'public',
@@ -314,6 +318,7 @@ const fetchExploreList = async (options: FetchOptions = {}) => {
       return;
     }
 
+    chat.applyWorldPage(data, 'explore', keyword);
     explorePagination.value = {
       page: nextPage,
       pageSize: nextPageSize,
@@ -359,6 +364,7 @@ const fetchArchiveList = async (options: FetchOptions = {}) => {
       return;
     }
 
+    chat.applyWorldPage(data, 'archive', keyword);
     archivePagination.value = {
       page: nextPage,
       pageSize: nextPageSize,
@@ -525,11 +531,12 @@ onMounted(async () => {
       mobileGridActionMediaQuery.addListener(syncMobileGridActionMode);
     }
   }
-  await chat.fetchFavoriteWorlds().catch(() => {});
   await refreshCurrentMode();
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
+  requestSeq.value++;
   if (!mobileGridActionMediaQuery) {
     return;
   }
@@ -541,11 +548,24 @@ onBeforeUnmount(() => {
 });
 
 const enterWorld = async (worldId: string) => {
+  if (disposed || enteringWorld.value) return;
+  enteringWorld.value = true;
   try {
     await chat.switchWorld(worldId, { force: true });
+    if (disposed || chat.currentWorldId !== worldId) return;
     await router.push({ name: 'home' });
   } catch (err: any) {
-    message.error(err?.response?.data?.message || '进入世界失败');
+    if (disposed) return;
+    dialog.warning({
+      title: '进入世界失败',
+      content: err?.response?.data?.message || (err?.message === 'ws connection timeout'
+        ? '聊天连接超时，请检查网络后重试。' : '无法加载世界或频道，请重试。'),
+      positiveText: '重试',
+      negativeText: '取消',
+      onPositiveClick: () => enterWorld(worldId),
+    });
+  } finally {
+    enteringWorld.value = false;
   }
 };
 
@@ -2258,7 +2278,7 @@ const handleArchivePageSizeChange = (pageSize: number) => {
   color: var(--sc-text-secondary);
   font-size: 12px;
   line-height: 1.5;
-  white-space: normal;
+  white-space: pre-wrap;
   word-break: break-word;
 }
 

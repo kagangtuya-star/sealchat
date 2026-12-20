@@ -46,6 +46,28 @@ func requireSchemaMigrationCompleted(t *testing.T, conn *gorm.DB, key string, wa
 	}
 }
 
+func TestWorkbenchDesignBackfill(t *testing.T) {
+	conn := newSchemaMigrationTestDB(t)
+	if err := conn.AutoMigrate(&ChannelWorkbenchModel{}, &ChannelWorkbenchDesign{}); err != nil {
+		t.Fatal(err)
+	}
+	old := ChannelWorkbenchModel{ChannelID: "channel", WorldID: "world", LayoutJSON: `{"version":1}`, LayoutRevision: 7,
+		PresentationJSON: `{"visibility":{"secret":"hidden"}}`, PresentationRevision: 4}
+	if err := conn.Create(&old).Error; err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := BackfillWorkbenchDesigns(conn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := ChannelWorkbenchGet(conn, old.ChannelID)
+	if err != nil || got == nil || got.ID != old.ChannelID || got.Name != "默认" || got.LayoutRevision != 7 ||
+		got.PresentationRevision != 4 || got.LayoutJSON != old.LayoutJSON || got.PresentationJSON != old.PresentationJSON {
+		t.Fatalf("migrated design: %+v, %v", got, err)
+	}
+}
+
 func TestSchemaMigrationRunsOnceAndPersists(t *testing.T) {
 	dsn := filepath.Join(t.TempDir(), "ledger.db")
 	conn := openSchemaMigrationTestDB(t, dsn)

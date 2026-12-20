@@ -17,6 +17,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  GOTOOLCHAIN: local
   IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/sealchat
   PRERELEASE_TAG: dev-prerelease
 
@@ -194,6 +195,11 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+
+      - name: Verify Go toolchain
+        run: |
+          go version
+          test "$(go env GOVERSION)" = "go$(awk '$1 == "go" { print $2; exit }' go.mod)"
 
       - name: Download UI resources
         uses: actions/download-artifact@v4

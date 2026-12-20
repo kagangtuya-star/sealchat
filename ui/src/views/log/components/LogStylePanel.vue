@@ -5,7 +5,10 @@ import { computed, shallowRef } from 'vue';
 import { useMessage } from 'naive-ui';
 import { Palette } from '@vicons/tabler';
 import { describeLogError, exportLogStyleZip, fetchLogStylePackage } from '@/services/log/logApi';
-import type { LogDraft, LogStylePackage, LogStyleRule, LogStyleSummary, LogTokenValue } from '@/types/log';
+import type { LogChannelMark, LogDraft, LogStylePackage, LogStyleRule, LogStyleSummary, LogTokenValue } from '@/types/log';
+import { LOG_CHANNEL_MARKERS, LOG_CHANNEL_TINT_DEFAULT, LOG_CHANNEL_TINT_MAX, type LogChannelMarker } from '@/services/log/logRenderer';
+import { draftChannels, setChannelMark } from '../logChannels';
+import LogChannelMarksEditor from './LogChannelMarksEditor.vue';
 import { builtinStyleInfo } from '../logStyleCatalog';
 import type { StyleStudioRequest } from '../logStyleWorkingCopy';
 import type { LogStyleLibrary } from '../composables/useLogStyleLibrary';
@@ -20,6 +23,8 @@ const props = defineProps<{
   library: LogStyleLibrary;
   /** 让当前 LOG 使用某个样式版本（工作台负责兼容检查与草稿写入）。 */
   bind: (pkg: LogStylePackage) => Promise<boolean>;
+  /** 频道显示名（频道标识调色板用）；缺省显示频道 ID。 */
+  channelName?: (id: string) => string;
 }>();
 const emit = defineEmits<{
   (e: 'preview', pkg: LogStylePackage | null): void;
@@ -85,7 +90,9 @@ const setMessageImageLayout = (value: NonNullable<LogDraft['messageImageLayout']
 };
 
 // ---- 设计变量（本 LOG 的覆盖值，不修改样式包） ----
-const tokenEntries = computed(() => Object.entries(props.stylePackage?.tokens || {}));
+// 频道标识 token 由渲染器解释，在下方“频道标识”组中编辑，不重复列在设计变量里。
+const RENDERER_TOKENS = new Set(['channelMarker', 'channelTint']);
+const tokenEntries = computed(() => Object.entries(props.stylePackage?.tokens || {}).filter(([k]) => !RENDERER_TOKENS.has(k)));
 const tokenValue = (k: string, base: LogTokenValue) => (k in props.draft.themeTokens ? props.draft.themeTokens[k] : base);
 const setToken = (k: string, v: LogTokenValue | null) => props.update((d) => {
   if (v === null || v === undefined || (typeof v === 'string' && /[;{}\\<>@()]/.test(v))) return;
@@ -96,6 +103,33 @@ const resetToken = (k: string) => props.update((d) => {
   delete next[k];
   d.themeTokens = next;
 });
+
+// ---- 频道标识：渲染器层 token（任何样式包都可用）+ 草稿级频道名称/颜色 ----
+const channelMarkerOptions: Array<{ value: LogChannelMarker; label: string; hint: string }> = [
+  { value: 'auto', label: '自动', hint: '只在合并多频道的片段显示侧边条' },
+  { value: 'sidebar', label: '侧边条', hint: '每条消息左侧显示频道色条' },
+  { value: 'tint', label: '底色', hint: '消息背景淡淡染上频道色' },
+  { value: 'tag', label: '标签', hint: '频道切换处显示频道名标签' },
+  { value: 'none', label: '不显示', hint: '成品中不显示频道标识' },
+];
+const channelMarker = computed<LogChannelMarker>(() => {
+  const v = tokenValue('channelMarker', 'auto');
+  return (LOG_CHANNEL_MARKERS as readonly string[]).includes(String(v)) ? (v as LogChannelMarker) : 'auto';
+});
+const channelTint = computed(() => {
+  const v = Number(tokenValue('channelTint', LOG_CHANNEL_TINT_DEFAULT));
+  return Number.isFinite(v) ? Math.min(LOG_CHANNEL_TINT_MAX, Math.max(0, v)) : LOG_CHANNEL_TINT_DEFAULT;
+});
+const setChannelTint = (v: number | null) => {
+  if (v === null || !Number.isFinite(v)) return;
+  setToken('channelTint', Math.round(Math.min(LOG_CHANNEL_TINT_MAX, Math.max(0, v))));
+};
+const paletteChannels = computed(() => draftChannels(props.draft));
+const channelLabel = (id: string) => props.channelName?.(id) || id;
+const onSetChannelMark = (channelId: string, mark: LogChannelMark | null, mergeKey?: string) => {
+  if (!props.canEdit) return;
+  props.update((d) => setChannelMark(d, channelId, mark), mergeKey ? { mergeKey } : undefined);
+};
 
 const ruleText = (r: LogStyleRule) => [r.messageType && `类型=${r.messageType}`, r.identityKey && `角色=${r.identityKey}`, r.variantKey && `差分=${r.variantKey}`].filter(Boolean).join('，') || '任意消息';
 
@@ -180,6 +214,47 @@ const exportCurrent = async () => {
         <n-button :type="messageImageLayout === 'center' ? 'primary' : 'default'" :disabled="!canEdit" @click="setMessageImageLayout('center')">居中</n-button>
         <n-button :type="messageImageLayout === 'right' ? 'primary' : 'default'" :disabled="!canEdit" @click="setMessageImageLayout('right')">右对齐</n-button>
       </n-button-group>
+    </section>
+
+    <section aria-labelledby="log-style-channel-title">
+      <div id="log-style-channel-title" class="log-style__title">频道标识</div>
+      <n-button-group size="tiny" role="radiogroup" aria-label="频道标识样式">
+        <n-button
+          v-for="o in channelMarkerOptions"
+          :key="o.value"
+          role="radio"
+          :aria-checked="channelMarker === o.value"
+          :title="o.hint"
+          :type="channelMarker === o.value ? 'primary' : 'default'"
+          :disabled="!canEdit"
+          @click="setToken('channelMarker', o.value)"
+        >
+          {{ o.label }}
+        </n-button>
+      </n-button-group>
+      <div class="log-style__token">
+        <span>底色强度</span>
+        <n-slider
+          :value="channelTint"
+          :min="0"
+          :max="LOG_CHANNEL_TINT_MAX"
+          :step="1"
+          :disabled="!canEdit"
+          :format-tooltip="(v: number) => `${v}%`"
+          :aria-label="`底色强度 ${channelTint}%`"
+          @update:value="setChannelTint"
+        />
+        <span class="log-style__hint">{{ channelTint }}%</span>
+      </div>
+      <LogChannelMarksEditor
+        v-if="paletteChannels.length"
+        :channels="paletteChannels"
+        :marks="draft.channelMarks"
+        :channel-name="channelLabel"
+        :disabled="!canEdit"
+        @set="onSetChannelMark"
+      />
+      <p class="log-style__hint">“自动”只在合并多频道的片段显示侧边条；频道名称与颜色对工作台、成品和导出都生效。</p>
     </section>
 
     <section v-if="tokenEntries.length">

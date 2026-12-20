@@ -681,7 +681,7 @@ func importCCFOLIATheaterPackage(ctx context.Context, job *model.TheaterPackageJ
 	archiveCommitted = true
 	cleanupAttachments = false
 	if createdMutation {
-		EnqueueTheaterMutation(mutationID)
+		EnqueueTheaterMutationForRoom(room.WorldID, room.ChannelID, mutationID)
 	}
 	updateTheaterPackageProgress(job.ID, 0.99)
 	return summary, nil

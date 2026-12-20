@@ -46,6 +46,41 @@ func (*AttachmentModel) TableName() string {
 	return "attachments"
 }
 
+const ChannelAttachmentPrefix = "attachments/channel-managed/"
+const ScreenAttachmentRoot = "screen_board"
+
+func (a *AttachmentModel) IsScreenManaged() bool {
+	return a != nil && a.RootIDType == ScreenAttachmentRoot
+}
+
+func IsScreenImageType(mime string) bool {
+	switch mime {
+	case "image/png", "image/jpeg", "image/webp", "image/gif":
+		return true
+	}
+	return false
+}
+
+type ChannelAttachment struct {
+	AttachmentID string `gorm:"primaryKey;size:100"`
+	OwnerKey     string `gorm:"size:64;index"`
+	Revision     uint64 `gorm:"not null"`
+}
+
+type ChannelAttachmentCleanup struct {
+	ObjectKey   string      `gorm:"primaryKey;size:200"`
+	StorageType StorageType `gorm:"size:16"`
+}
+
+func (a *AttachmentModel) IsChannelManaged() bool {
+	return a != nil && strings.HasPrefix(a.ObjectKey, ChannelAttachmentPrefix)
+}
+
+// Ordinary uploads must never acquire a reference to a replaceable object.
+func OrdinaryAttachments(q *gorm.DB) *gorm.DB {
+	return ExcludeTTSAttachments(q).Where("(object_key IS NULL OR object_key NOT LIKE ?)", ChannelAttachmentPrefix+"%").Where("(root_id_type IS NULL OR root_id_type <> ?)", ScreenAttachmentRoot)
+}
+
 func (a *AttachmentModel) IsTTSManaged() bool {
 	return a != nil && (a.RootIDType == "tts" || strings.HasPrefix(a.ObjectKey, "tts-private/"))
 }
@@ -67,7 +102,7 @@ func AttachmentCreate(at *AttachmentModel) (tx *gorm.DB, item *AttachmentModel) 
 
 func AttachmentFindByHashAndSize(hash []byte, size int64) (*AttachmentModel, error) {
 	var att AttachmentModel
-	err := ExcludeTTSAttachments(GetDB()).
+	err := OrdinaryAttachments(GetDB()).
 		Where("hash = ? AND size = ?", hash, size).
 		Where("(extra IS NULL OR extra <> ?)", "mcp-upload").
 		Order("created_at ASC").
@@ -111,7 +146,7 @@ func AttachmentSetConfirm(ids []string, data map[string]any) (tx *gorm.DB) {
 		}
 	}
 
-	q := ExcludeTTSAttachments(db.Model(&item)).
+	q := OrdinaryAttachments(db.Model(&item)).
 		Where("id IN (?)", ids).
 		Updates(m)
 
@@ -121,7 +156,7 @@ func AttachmentSetConfirm(ids []string, data map[string]any) (tx *gorm.DB) {
 // AttachmentsSetDelete 删除附件(注意，删除文件需要另外处理，id与hash为多对一关系)
 func AttachmentsSetDelete(attachmentIdList []string) int64 {
 	if len(attachmentIdList) > 0 {
-		ret := ExcludeTTSAttachments(db.Unscoped()).Delete(&AttachmentModel{}, "id IN (?)", attachmentIdList)
+		ret := OrdinaryAttachments(db.Unscoped()).Delete(&AttachmentModel{}, "id IN (?)", attachmentIdList)
 		return ret.RowsAffected
 	}
 	return 0

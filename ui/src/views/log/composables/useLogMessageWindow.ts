@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue
 import { chatEvent } from '@/stores/chat';
 import { fetchLogSectionMessages, isLogError, describeLogError, LogDomainError, type LogSourceRangeCheck } from '@/services/log/logApi';
 import type { LogDesignMessage, LogProtocolMessage, LogSection } from '@/types/log';
+import { sectionChannels, sectionHasChannel } from '../logChannels';
 
 const PAGE_LIMIT = 100;
 
@@ -168,6 +169,10 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
     const prev = items.value[idx];
     const version = typeof message.version === 'number' ? message.version : prev.version + 1;
     if (version < prev.version) return;
+    if (section.value?.source.includeOoc === false && message.icMode?.toLowerCase() === 'ooc') {
+      removeLocal(message.id);
+      return;
+    }
     const next = items.value.slice();
     // 嵌入展开由服务端按原文投影：原文变化后旧展开作废，可能成为嵌入（站内链接含 #/）时重载取新投影。
     const contentChanged = typeof message.content === 'string' && message.content !== prev.message.content;
@@ -204,7 +209,8 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
   // ---- 既有消息事件同步：只处理本章节来源频道；按引用注册与注销 ----
 
   const eventChannel = (e: ChatMessageEvent) => e?.channel?.id || e?.message?.channel?.id || '';
-  const relevant = (e: ChatMessageEvent) => !!section.value && eventChannel(e) === section.value.source.channelId;
+  // 合并多频道片段：任一来源频道的消息都相关。
+  const relevant = (e: ChatMessageEvent) => !!section.value && sectionHasChannel(section.value.source, eventChannel(e));
 
   const onUpdated = (e: ChatMessageEvent) => {
     if (!relevant(e) || !e.message?.id) return;
@@ -242,7 +248,7 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
     void probe();
   };
   const onSourceChanged = (event: { projectId: string; channelId: string }) => {
-    if (disposed || event.projectId !== projectId.value || event.channelId !== section.value?.source.channelId) return;
+    if (disposed || event.projectId !== projectId.value || !section.value || !sectionHasChannel(section.value.source, event.channelId)) return;
     staleHint.value = true;
     if (loading.value) refreshPending = true;
     else scheduleReload(150, true);
@@ -301,7 +307,7 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
 
   watch([() => projectId.value, () => section.value?.id, () => {
     const s = section.value?.source;
-    return s && JSON.stringify([s.channelId, s.fromTime, !!s.fromExclusive, s.toTime, s.includeOoc, s.includeArchived, [...(s.identityIds || [])].sort()]);
+    return s && JSON.stringify([sectionChannels(s), s.mergeMode ?? 'time', s.fromTime, !!s.fromExclusive, s.toTime, s.includeOoc, s.includeArchived, [...(s.identityIds || [])].sort()]);
   }], () => {
     items.value = [];
     loadedSectionId.value = '';

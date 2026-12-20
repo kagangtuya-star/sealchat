@@ -21,6 +21,7 @@ const props = defineProps<{
   channelId?: string
   scopeType?: 'world' | 'channel'
   characterSnapshot: ChatCharactersSnapshotPayload
+  replayMode?: boolean
   // Only plain iframe objects pass a sink; surface embeds keep no event linkage.
   embedEventSink?: ChannelEmbedTheaterEventSink
 }>()
@@ -28,7 +29,9 @@ const props = defineProps<{
 const chat = useChatStore()
 const iformStore = useIFormStore()
 const utilsStore = useUtilsStore()
-iformStore.bootstrap()
+if (!props.replayMode) {
+  iformStore.bootstrap()
+}
 const iframeContent = computed(() => normalizeStageIframeContent(props.iframe))
 const configuredUrl = computed(() => iframeContent.value.url)
 const iframeSrc = computed(() => resolveSafeStageIframeUrl(configuredUrl.value))
@@ -69,18 +72,21 @@ const isTrustedInternalSurfaceUrl = (url: URL) => {
     return false
   }
 }
-const internalIFormTarget = computed(() => {
+const internalSurfaceTarget = computed(() => {
   if (!iframeSrc.value || typeof window === 'undefined') return null
   try {
     const url = new URL(iframeSrc.value)
     if (!isTrustedInternalSurfaceUrl(url)) return null
-    const parsed = parseInternalSurfaceLink(url.href)
-    return parsed?.type === 'iform' ? parsed : null
+    return parseInternalSurfaceLink(url.href)
   } catch {
     return null
   }
 })
+const internalIFormTarget = computed(() => (
+  internalSurfaceTarget.value?.type === 'iform' ? internalSurfaceTarget.value : null
+))
 const internalIFormContextMatches = computed(() => {
+  if (props.replayMode) return false
   const target = internalIFormTarget.value
   if (!target) return false
   return (
@@ -127,7 +133,7 @@ watch(
   async ([formId, , channelId, contextMatches]) => {
     const epoch = ++loadEpoch
     directIFormState.value = 'idle'
-    if (!formId || !channelId || !contextMatches) return
+    if (props.replayMode || !formId || !channelId || !contextMatches) return
     directIFormState.value = 'loading'
     try {
       const hadCachedForms = iformStore.hasLoadedForms(channelId)
@@ -180,7 +186,7 @@ onBeforeUnmount(() => {
 })
 
 const frameRoot = ref<HTMLElement | null>(null)
-const inputDisabled = computed(() => !props.interactive || props.blockFocus === true)
+const inputDisabled = computed(() => props.replayMode === true || !props.interactive || props.blockFocus === true)
 watch(inputDisabled, disabled => {
   if (!disabled || typeof document === 'undefined') return
   const activeElement = document.activeElement
@@ -201,11 +207,14 @@ const frameStyle = computed<CSSProperties>(() => ({
 }))
 // Media FX applies to the whole frame from its own wrapper, so WAAPI motion never
 // replaces frameStyle's content scale and nothing reaches into the embedded document.
-const showsFrame = computed(() => (
-  internalIFormTarget.value
-    ? Boolean(internalIFormContextMatches.value && directIForm.value)
+const showsFrame = computed(() => {
+  // Block all SealChat internal surfaces (iform, note, character, clue, clue-board, theater)
+  // in replay mode so anonymous playback never loads authenticated child routes inside an iframe.
+  if (props.replayMode && internalSurfaceTarget.value) return false
+  return internalIFormTarget.value
+    ? Boolean(!props.replayMode && internalIFormContextMatches.value && directIForm.value)
     : Boolean(iframeSrc.value)
-))
+})
 </script>
 
 <template>
@@ -219,7 +228,7 @@ const showsFrame = computed(() => (
   >
     <div v-if="showsFrame" v-media-fx="mediaFx" class="theater-iframe-visual-object__media-fx">
       <IFormEmbedFrame
-        v-if="internalIFormTarget && directIForm"
+        v-if="!props.replayMode && internalIFormTarget && directIForm"
         class="theater-iframe-visual-object__iform"
         :form="directIForm"
         :channel-id="internalIFormTarget.channelId"
@@ -236,24 +245,26 @@ const showsFrame = computed(() => (
         :title="props.title || '网页内容'"
         :data-stage-object-id="props.objectId"
         :style="frameStyle"
-        allow="autoplay; fullscreen; microphone; camera; clipboard-read; clipboard-write"
-        sandbox="allow-same-origin allow-scripts allow-forms allow-pointer-lock allow-popups allow-popups-to-escape-sandbox"
+        :allow="props.replayMode ? 'autoplay; fullscreen' : 'autoplay; fullscreen; microphone; camera; clipboard-read; clipboard-write'"
+        :sandbox="props.replayMode ? 'allow-scripts allow-same-origin' : 'allow-same-origin allow-scripts allow-forms allow-pointer-lock allow-popups allow-popups-to-escape-sandbox'"
         referrerpolicy="no-referrer"
         loading="lazy"
       ></iframe>
     </div>
     <span
-      v-else-if="internalIFormTarget"
+      v-else-if="internalSurfaceTarget"
       class="theater-iframe-visual-object__placeholder"
     >
       {{
-        !internalIFormContextMatches
-          ? 'IForm 链接与当前频道不匹配'
-          : directIFormState === 'loading'
-            ? '正在加载 IForm'
-            : directIFormState === 'error'
-              ? 'IForm 加载失败'
-              : 'IForm 不存在或当前用户不可见'
+        props.replayMode
+          ? (internalIFormTarget ? '回访模式不加载实时交互表单' : '回访模式不加载实时内部页面')
+          : !internalIFormContextMatches
+            ? 'IForm 链接与当前频道不匹配'
+            : directIFormState === 'loading'
+              ? '正在加载 IForm'
+              : directIFormState === 'error'
+                ? 'IForm 加载失败'
+                : 'IForm 不存在或当前用户不可见'
       }}
     </span>
     <span v-else class="theater-iframe-visual-object__placeholder">

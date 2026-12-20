@@ -17,6 +17,7 @@ const props = defineProps<{
   definition?: SceneOverlayEffectDefinition
   mediaAsset?: TheaterImageAsset
   canEdit: boolean
+  portal?: HTMLElement
 }>()
 
 const emit = defineEmits<{
@@ -48,7 +49,8 @@ const patchBinding = (patch: Partial<StageSceneOverlayBinding>) => {
 const numberControlValue = (control: Extract<SceneOverlayControl, { type: 'number' | 'angle' }>) => {
   const value = props.binding.params[control.key]
   const fallback = props.definition?.defaultParams[control.key]
-  return typeof value === 'number' ? value : typeof fallback === 'number' ? fallback : control.min
+  const numeric = typeof value === 'number' ? value : typeof fallback === 'number' ? fallback : control.min
+  return Math.min(control.max, Math.max(control.min, numeric))
 }
 
 const controlValue = (control: SceneOverlayControl) => {
@@ -111,10 +113,12 @@ const mediaTypeLabel = computed(() => props.binding.media?.animated === true || 
       </div>
 
       <label>混合模式</label>
-      <n-select :value="binding.blendMode" :options="blendModeOptions" size="small" :disabled="!canEdit" @update:value="patchBinding({ blendMode: $event })" />
+      <n-select :to="portal" :menu-props="portal ? { class: 'sc-particle-menu' } : undefined" :value="binding.blendMode" :options="blendModeOptions" size="small" :disabled="!canEdit" @update:value="patchBinding({ blendMode: $event })" />
 
-      <label>覆盖角色</label>
-      <n-switch :value="binding.layer === 'aboveCharacters'" size="small" :disabled="!canEdit" @update:value="patchBinding({ layer: $event ? 'aboveCharacters' : 'belowCharacters' })" />
+      <template v-if="!portal">
+        <label>覆盖角色</label>
+        <n-switch :value="binding.layer === 'aboveCharacters'" size="small" :disabled="!canEdit" @update:value="patchBinding({ layer: $event ? 'aboveCharacters' : 'belowCharacters' })" />
+      </template>
     </div>
 
     <div v-if="binding.media" class="scene-overlay-inspector__parameters">
@@ -172,6 +176,7 @@ const mediaTypeLabel = computed(() => props.binding.media?.animated === true || 
           </div>
           <n-color-picker
             v-else-if="control.type === 'color'"
+            :to="portal"
             :value="String(controlValue(control))"
             :show-alpha="false"
             :modes="['hex']"
@@ -188,6 +193,8 @@ const mediaTypeLabel = computed(() => props.binding.media?.animated === true || 
           />
           <n-select
             v-else
+            :to="portal"
+            :menu-props="portal ? { class: 'sc-particle-menu' } : undefined"
             :value="String(controlValue(control))"
             :options="control.options"
             :disabled="!canEdit"

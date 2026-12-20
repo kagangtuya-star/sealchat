@@ -7,9 +7,27 @@
       'has-inline-embed': isSingleIframeEmbed,
       'has-srcdoc-embed': isSrcDocEmbed,
       'has-url': !hasEmbed && !!form?.url,
+      'has-app': !!form?.app,
     }"
   >
-    <div v-if="isSingleIframeEmbed" class="iform-frame__html" v-html="sanitizedIframeEmbed"></div>
+    <template v-if="form?.app">
+      <!-- Managed Channel App: opaque origin, never allow-same-origin. -->
+      <iframe
+        v-if="appEntryUrl"
+        :key="form.app.generation || form.app.instanceId"
+        class="iform-frame__iframe"
+        :src="appEntryUrl"
+        allow="autoplay; fullscreen; clipboard-write"
+        sandbox="allow-scripts allow-forms allow-pointer-lock allow-popups allow-modals allow-downloads"
+        referrerpolicy="no-referrer"
+        loading="lazy"
+      ></iframe>
+      <div v-else class="iform-frame__empty">
+        <n-empty :description="appUnavailableText" size="small" />
+      </div>
+      <ChannelAppInstancePicker ref="instancePicker" :source-name="form.app.name" />
+    </template>
+    <div v-else-if="isSingleIframeEmbed" class="iform-frame__html" v-html="sanitizedIframeEmbed"></div>
     <iframe
       v-else-if="hasEmbed"
       class="iform-frame__iframe iform-frame__iframe--embed"
@@ -38,6 +56,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import DOMPurify from 'dompurify';
 import type { ChannelIForm } from '@/types/iform';
+import ChannelAppInstancePicker from '@/features/channel-app/ChannelAppInstancePicker.vue';
 import { chatEvent, useChatStore } from '@/stores/chat';
 import { useUserStore } from '@/stores/user';
 import { useCharacterCardStore } from '@/stores/characterCard';
@@ -46,6 +65,7 @@ import { urlBase } from '@/stores/_config';
 import { createChannelEmbedTheaterDialogue } from '@/bridge/channelEmbedTheaterDialogue';
 import { resolveAttachmentUrl } from '@/composables/useAttachmentResolver';
 import { createChannelEmbedHost, type ChannelEmbedTheaterCharacterSource, type ChannelEmbedTheaterEventSink, type ChannelEmbedTheaterContext } from '@/bridge/channelEmbedHost';
+import { channelEmbedPolicySignature } from '@/bridge/channelExtensionContext';
 
 const props = defineProps<{ form?: ChannelIForm | null; enableChannelEmbed?: boolean; channelId?: string | null; theaterCharacterSource?: ChannelEmbedTheaterCharacterSource; theaterEventSink?: ChannelEmbedTheaterEventSink; theaterContext?: ChannelEmbedTheaterContext }>();
 const frameRoot = ref<HTMLElement | null>(null);
@@ -54,8 +74,28 @@ const user = useUserStore();
 const characterCard = useCharacterCardStore();
 const characterSnapshot = useChannelCharacterSnapshotStore();
 let embedHost: ReturnType<typeof createChannelEmbedHost> | null = null;
+const instancePicker = ref<InstanceType<typeof ChannelAppInstancePicker> | null>(null);
+let embedSetupEpoch = 0;
 
-const embedCode = computed(() => props.form?.embedCode?.trim() || '');
+const embedCode = computed(() => (props.form?.app ? '' : props.form?.embedCode?.trim() || ''));
+
+const appEntryUrl = computed(() => {
+  const app = props.form?.app;
+  if (!app?.enabled || !app.available || !app.entryUrl?.startsWith('/api/v1/embed-runtime/')) return '';
+  try {
+    const base = new URL(urlBase || '/', window.location.href);
+    return `${base.origin}${base.pathname.replace(/\/+$/, '')}${app.entryUrl}`;
+  } catch {
+    return app.entryUrl;
+  }
+});
+
+const appUnavailableText = computed(() => {
+  const app = props.form?.app;
+  if (!app?.available) return '应用代码来源不可用，请联系世界管理员';
+  if (!app.enabled) return '世界应用尚未启用';
+  return '应用暂不可用';
+});
 const hasEmbed = computed(() => embedCode.value.length > 0);
 
 const getEmbedConfig = () => {
@@ -160,10 +200,13 @@ const embedSrcDoc = computed(() => {
 });
 
 const setupChannelEmbed = async () => {
+  const epoch = ++embedSetupEpoch;
+  instancePicker.value?.cancel();
   embedHost?.stop();
   embedHost = null;
   if (!props.enableChannelEmbed || !props.form?.id || !props.form.bridgePolicy?.enabled || !props.channelId) return;
   await nextTick();
+  if (epoch !== embedSetupEpoch) return;
   if (!user.info?.id || !props.enableChannelEmbed || !props.form?.id || !props.form.bridgePolicy?.enabled || !props.channelId) return;
   const iframe = frameRoot.value?.querySelector('iframe');
   if (!(iframe instanceof HTMLIFrameElement)) return;
@@ -180,11 +223,23 @@ const setupChannelEmbed = async () => {
     theaterDialogueSource: createChannelEmbedTheaterDialogue(chatEvent, resolveAttachmentUrl),
     theaterEventSink: props.theaterEventSink,
     theaterContext: props.theaterContext,
+    interopPicker: (request) => instancePicker.value?.pick(request) ?? Promise.resolve(null),
   });
 };
 
 onMounted(() => { void setupChannelEmbed(); });
-watch(() => [props.form?.id, props.form?.url, props.form?.embedCode, props.form?.bridgePolicy, props.channelId, props.theaterCharacterSource, props.theaterEventSink, props.theaterContext] as const, () => { void setupChannelEmbed(); });
+watch([
+  () => props.enableChannelEmbed,
+  () => props.form?.id,
+  () => props.form?.url,
+  () => props.form?.embedCode,
+  () => channelEmbedPolicySignature(props.form?.bridgePolicy),
+  () => props.form?.app?.generation,
+  () => props.channelId,
+  () => props.theaterCharacterSource,
+  () => props.theaterEventSink,
+  () => JSON.stringify(props.theaterContext),
+], () => { void setupChannelEmbed(); });
 watch(() => user.info.id, (userId, previousUserId) => {
   if (!userId) {
     embedHost?.stop();
@@ -197,7 +252,7 @@ watch(() => user.info.id, (userId, previousUserId) => {
     void setupChannelEmbed();
   }
 });
-onBeforeUnmount(() => { embedHost?.stop(); embedHost = null; });
+onBeforeUnmount(() => { embedSetupEpoch++; embedHost?.stop(); embedHost = null; });
 </script>
 
 <style scoped>

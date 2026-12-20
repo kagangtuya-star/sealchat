@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NDropdown, NIcon, NTooltip, type DropdownOption } from 'naive-ui'
 import {
   AlertTriangle,
@@ -13,6 +13,8 @@ import {
   Eye,
   EyeOff,
   Focus2,
+  GripHorizontal,
+  GripVertical,
   Link,
   Presentation,
   AppWindow,
@@ -20,6 +22,7 @@ import {
 import { AppsOutline } from '@vicons/ionicons5'
 import { WORKBENCH_WEB_SANDBOX, workbenchSourceTypeLabel, type WorkbenchResolvedSource } from './sources'
 import type { WorkbenchPanel } from './types'
+import type { WorkbenchMinimalToolbarOrientation, WorkbenchPanelToolbarPref } from './viewState'
 
 // 单个面板：内容 iframe + 个人操作。iframe 在折叠、展开、聚焦时保持同一元素不重载；
 // 弹出到浮窗时卸载，避免同一资源同时运行两个 SealChat 运行时。
@@ -38,6 +41,7 @@ const props = defineProps<{
   missingChannel: boolean
   /** 移动端标签模式中未激活的面板保持挂载但不显示；首次激活前不加载 iframe。 */
   mounted: boolean
+  toolbarPref?: WorkbenchPanelToolbarPref
 }>()
 
 const emit = defineEmits<{
@@ -48,14 +52,299 @@ const emit = defineEmits<{
   'open-window': []
   'toggle-visibility': []
   spotlight: []
+  'update-toolbar-pref': [pref: WorkbenchPanelToolbarPref]
 }>()
 
 const WEB_LOAD_TIMEOUT = 9000
+const TOOLBAR_HOVER_LEAVE_DELAY = 160
+const TOOLBAR_DRAG_MARGIN = 4
+const HOTZONE_WIDTH = 26
+const HOTZONE_HEIGHT = 22
+const panelRef = ref<HTMLElement | null>(null)
+const headerRef = ref<HTMLElement | null>(null)
 const frameRef = ref<HTMLIFrameElement | null>(null)
 const loaded = ref(false)
 const loadTimedOut = ref(false)
 const menuVisible = ref(false)
+const actionsHovered = ref(false)
+const dragEnabled = ref(false)
+const isDragging = ref(false)
+const dragPreviewPos = ref<{ left: number; top: number } | null>(null)
+const panelSize = ref({ width: 0, height: 0 })
+const headerSize = ref({ width: 0, height: 0 })
 let loadTimer: number | null = null
+let hoverLeaveTimer: number | null = null
+let resizeObserver: ResizeObserver | null = null
+
+type DragSession = {
+  pointerId: number
+  panelRect: DOMRect
+  headerWidth: number
+  headerHeight: number
+  offsetX: number
+  offsetY: number
+  startLeft: number
+  startTop: number
+  currentLeft: number
+  currentTop: number
+  moved: boolean
+}
+let dragSession: DragSession | null = null
+
+const isMinimal = computed(() => props.panel.chrome === 'minimal')
+const isMinimalFloating = computed(() => isMinimal.value && !props.collapsed)
+const toolbarOrientation = computed<WorkbenchMinimalToolbarOrientation>(() => (
+  props.toolbarPref?.orientation === 'vertical' ? 'vertical' : 'horizontal'
+))
+const isVerticalToolbar = computed(() => isMinimalFloating.value && toolbarOrientation.value === 'vertical')
+const customPosition = computed(() => (isMinimalFloating.value ? props.toolbarPref?.position : undefined))
+const hasCustomPosition = computed(() => !!customPosition.value)
+const headerFocused = ref(false)
+const actionsVisible = computed(() => {
+  if (!isMinimal.value) return true
+  return (
+    props.collapsed
+    || actionsHovered.value
+    || headerFocused.value
+    || menuVisible.value
+    || (isMinimalFloating.value && (dragEnabled.value || isDragging.value))
+  )
+})
+
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
+const clamp01 = (value: number) => Math.min(1, Math.max(0, value))
+
+const measureBoxes = () => {
+  if (panelRef.value) {
+    panelSize.value = {
+      width: panelRef.value.clientWidth,
+      height: panelRef.value.clientHeight,
+    }
+  }
+  if (headerRef.value) {
+    headerSize.value = {
+      width: headerRef.value.offsetWidth,
+      height: headerRef.value.offsetHeight,
+    }
+  }
+}
+
+const resolvedToolbarCoords = computed(() => {
+  if (!isMinimalFloating.value) return null
+  if (dragPreviewPos.value) return dragPreviewPos.value
+  const pos = customPosition.value
+  if (!pos || panelSize.value.width <= 0 || headerSize.value.width <= 0) return null
+  const travelX = Math.max(0, panelSize.value.width - headerSize.value.width - TOOLBAR_DRAG_MARGIN * 2)
+  const travelY = Math.max(0, panelSize.value.height - headerSize.value.height - TOOLBAR_DRAG_MARGIN * 2)
+  return {
+    left: Math.round(TOOLBAR_DRAG_MARGIN + pos.rx * travelX),
+    top: Math.round(TOOLBAR_DRAG_MARGIN + pos.ry * travelY),
+  }
+})
+
+const headerStyle = computed(() => {
+  const coords = resolvedToolbarCoords.value
+  if (!coords) return undefined
+  return {
+    left: `${coords.left}px`,
+    top: `${coords.top}px`,
+    right: 'auto',
+  }
+})
+
+const hotzoneStyle = computed(() => {
+  const coords = resolvedToolbarCoords.value
+  const pos = customPosition.value
+  if (!coords || !pos || panelSize.value.width <= 0 || headerSize.value.width <= 0) return undefined
+  const anchorRight = pos.rx >= 0.5
+  const anchorBottom = pos.ry >= 0.5
+  const left = anchorRight
+    ? Math.max(0, coords.left + headerSize.value.width - HOTZONE_WIDTH)
+    : coords.left
+  const top = anchorBottom
+    ? Math.max(0, coords.top + headerSize.value.height - HOTZONE_HEIGHT)
+    : coords.top
+  return {
+    left: `${left}px`,
+    top: `${top}px`,
+    right: 'auto',
+  }
+})
+
+const dropdownPlacement = computed(() => {
+  if (isMinimalFloating.value && customPosition.value) {
+    const { rx, ry } = customPosition.value
+    if (isVerticalToolbar.value) {
+      return rx < 0.5
+        ? (ry > 0.65 ? 'right-end' : 'right-start')
+        : (ry > 0.65 ? 'left-end' : 'left-start')
+    }
+    return ry > 0.65
+      ? (rx < 0.5 ? 'top-start' : 'top-end')
+      : (rx < 0.5 ? 'bottom-start' : 'bottom-end')
+  }
+  return isVerticalToolbar.value ? 'left-start' : 'bottom-end'
+})
+
+const clearHoverLeaveTimer = () => {
+  if (hoverLeaveTimer !== null) {
+    window.clearTimeout(hoverLeaveTimer)
+    hoverLeaveTimer = null
+  }
+}
+
+const handleHotzoneEnter = () => {
+  if (!isMinimalFloating.value) return
+  clearHoverLeaveTimer()
+  actionsHovered.value = true
+}
+
+const handleHotzoneLeave = () => {
+  if (!isMinimalFloating.value || isDragging.value) return
+  clearHoverLeaveTimer()
+  hoverLeaveTimer = window.setTimeout(() => {
+    actionsHovered.value = false
+    hoverLeaveTimer = null
+  }, TOOLBAR_HOVER_LEAVE_DELAY)
+}
+
+const handleHeaderFocusIn = () => {
+  headerFocused.value = true
+}
+
+const handleHeaderFocusOut = (event: FocusEvent) => {
+  const next = event.relatedTarget as Node | null
+  if (next && headerRef.value?.contains(next)) return
+  headerFocused.value = false
+}
+
+const emitToolbarPref = (patch: { orientation?: WorkbenchMinimalToolbarOrientation; position?: WorkbenchPanelToolbarPref['position'] }) => {
+  emit('update-toolbar-pref', {
+    ...(patch.orientation === 'vertical' ? { orientation: 'vertical' } : {}),
+    ...(patch.position ? { position: patch.position } : {}),
+  })
+}
+
+const detachDragListeners = () => {
+  window.removeEventListener('pointermove', handleDragMove)
+  window.removeEventListener('pointerup', handleDragEnd)
+  window.removeEventListener('pointercancel', handleDragCancel)
+}
+
+const finishDragSession = () => {
+  const active = dragSession
+  dragSession = null
+  isDragging.value = false
+  dragPreviewPos.value = null
+  detachDragListeners()
+  if (active) {
+    try {
+      if (headerRef.value?.hasPointerCapture?.(active.pointerId)) {
+        headerRef.value.releasePointerCapture(active.pointerId)
+      }
+    } catch {
+      // 忽略已释放或不可用的 pointer capture。
+    }
+  }
+}
+
+function handleDragMove(event: PointerEvent) {
+  const active = dragSession
+  if (!active || event.pointerId !== active.pointerId) return
+  const maxLeft = Math.max(TOOLBAR_DRAG_MARGIN, active.panelRect.width - active.headerWidth - TOOLBAR_DRAG_MARGIN)
+  const maxTop = Math.max(TOOLBAR_DRAG_MARGIN, active.panelRect.height - active.headerHeight - TOOLBAR_DRAG_MARGIN)
+  const nextLeft = Math.round(clamp(event.clientX - active.panelRect.left - active.offsetX, TOOLBAR_DRAG_MARGIN, maxLeft))
+  const nextTop = Math.round(clamp(event.clientY - active.panelRect.top - active.offsetY, TOOLBAR_DRAG_MARGIN, maxTop))
+  if (Math.abs(nextLeft - active.startLeft) >= 2 || Math.abs(nextTop - active.startTop) >= 2) {
+    active.moved = true
+  }
+  active.currentLeft = nextLeft
+  active.currentTop = nextTop
+  dragPreviewPos.value = { left: nextLeft, top: nextTop }
+}
+
+function handleDragEnd(event: PointerEvent) {
+  const active = dragSession
+  if (!active || event.pointerId !== active.pointerId) return
+  if (active.moved) {
+    const travelX = Math.max(0, active.panelRect.width - active.headerWidth - TOOLBAR_DRAG_MARGIN * 2)
+    const travelY = Math.max(0, active.panelRect.height - active.headerHeight - TOOLBAR_DRAG_MARGIN * 2)
+    const rx = travelX > 0 ? clamp01((active.currentLeft - TOOLBAR_DRAG_MARGIN) / travelX) : 1
+    const ry = travelY > 0 ? clamp01((active.currentTop - TOOLBAR_DRAG_MARGIN) / travelY) : 0
+    emitToolbarPref({
+      orientation: toolbarOrientation.value,
+      position: { rx, ry },
+    })
+  }
+  finishDragSession()
+}
+
+function handleDragCancel(event: PointerEvent) {
+  if (!dragSession || event.pointerId !== dragSession.pointerId) return
+  finishDragSession()
+}
+
+const startToolbarDrag = (event: PointerEvent) => {
+  if (!isMinimalFloating.value || !dragEnabled.value) return
+  if (event.pointerType === 'mouse' && event.button !== 0) return
+  const target = event.target as HTMLElement | null
+  if (target?.closest('button')) return
+  const panelEl = panelRef.value
+  const headerEl = headerRef.value
+  if (!panelEl || !headerEl) return
+  event.preventDefault()
+  clearHoverLeaveTimer()
+  const panelRect = panelEl.getBoundingClientRect()
+  const headerRect = headerEl.getBoundingClientRect()
+  const startLeft = headerRect.left - panelRect.left
+  const startTop = headerRect.top - panelRect.top
+  dragSession = {
+    pointerId: event.pointerId,
+    panelRect,
+    headerWidth: headerRect.width,
+    headerHeight: headerRect.height,
+    offsetX: event.clientX - headerRect.left,
+    offsetY: event.clientY - headerRect.top,
+    startLeft,
+    startTop,
+    currentLeft: startLeft,
+    currentTop: startTop,
+    moved: false,
+  }
+  isDragging.value = true
+  dragPreviewPos.value = { left: Math.round(startLeft), top: Math.round(startTop) }
+  try {
+    headerEl.setPointerCapture?.(event.pointerId)
+  } catch {
+    // 忽略不支持 pointer capture 的环境。
+  }
+  window.addEventListener('pointermove', handleDragMove)
+  window.addEventListener('pointerup', handleDragEnd)
+  window.addEventListener('pointercancel', handleDragCancel)
+}
+
+watch(isMinimalFloating, (floating) => {
+  if (!floating) {
+    clearHoverLeaveTimer()
+    actionsHovered.value = false
+    dragEnabled.value = false
+    finishDragSession()
+  }
+  void nextTick(measureBoxes)
+})
+
+watch([isVerticalToolbar, dragEnabled], () => {
+  void nextTick(measureBoxes)
+})
+
+onMounted(() => {
+  measureBoxes()
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(measureBoxes)
+    if (panelRef.value) resizeObserver.observe(panelRef.value)
+    if (headerRef.value) resizeObserver.observe(headerRef.value)
+  }
+})
 
 const frameUrl = computed(() => {
   const resolved = props.resolved
@@ -95,7 +384,13 @@ const handleLoad = () => {
   clearLoadTimer()
 }
 
-onBeforeUnmount(clearLoadTimer)
+onBeforeUnmount(() => {
+  clearLoadTimer()
+  clearHoverLeaveTimer()
+  finishDragSession()
+  resizeObserver?.disconnect()
+  resizeObserver = null
+})
 
 const toggleChatRibbon = () => {
   frameRef.value?.contentWindow?.postMessage({ type: 'sealchat.embed.toggleActionRibbon' }, window.location.origin)
@@ -109,6 +404,20 @@ const menuOptions = computed<DropdownOption[]>(() => {
   }
   if (props.poppedOut) options.push({ key: 'take-back', label: '收回到布局' })
   if (canOpenWindow.value) options.push({ key: 'open-window', label: '在新窗口打开' })
+  if (isMinimalFloating.value) {
+    if (options.length) options.push({ type: 'divider', key: 'toolbar-divider' })
+    options.push({
+      key: 'toggle-toolbar-orientation',
+      label: toolbarOrientation.value === 'vertical' ? '切换为横向显示' : '切换为竖向显示',
+    })
+    options.push({
+      key: 'toggle-toolbar-drag',
+      label: dragEnabled.value ? '锁定悬浮窗位置' : '允许拖动悬浮窗',
+    })
+    if (hasCustomPosition.value) {
+      options.push({ key: 'reset-toolbar-position', label: '重置悬浮窗位置' })
+    }
+  }
   if (props.canManage) {
     options.push({ type: 'divider', key: 'gm-divider' })
     options.push({ key: 'toggle-visibility', label: props.hiddenForPlayers ? '对玩家显示' : '对玩家隐藏' })
@@ -123,6 +432,21 @@ const handleMenu = (key: string) => {
     case 'popout-pinned': emit('popout', false); break
     case 'take-back': emit('take-back'); break
     case 'open-window': emit('open-window'); break
+    case 'toggle-toolbar-orientation':
+      emitToolbarPref({
+        orientation: toolbarOrientation.value === 'vertical' ? 'horizontal' : 'vertical',
+        position: customPosition.value,
+      })
+      break
+    case 'toggle-toolbar-drag':
+      dragEnabled.value = !dragEnabled.value
+      break
+    case 'reset-toolbar-position':
+      emitToolbarPref({
+        orientation: toolbarOrientation.value,
+        position: undefined,
+      })
+      break
     case 'toggle-visibility': emit('toggle-visibility'); break
     case 'spotlight': emit('spotlight'); break
   }
@@ -131,6 +455,7 @@ const handleMenu = (key: string) => {
 
 <template>
   <section
+    ref="panelRef"
     class="wb-panel"
     data-sc-ui="workbench-panel"
     :data-sc-panel-id="panel.id"
@@ -141,13 +466,47 @@ const handleMenu = (key: string) => {
       'is-collapsed': collapsed && !focused,
       'is-focused': focused,
       'is-spotlighted': spotlighted,
-      'is-minimal': panel.chrome === 'minimal',
+      'is-minimal': isMinimal,
       'is-actions-open': menuVisible,
+      'is-actions-visible': actionsVisible,
+      'is-dragging-toolbar': isDragging,
       'is-hidden-for-players': hiddenForPlayers,
     }"
     :aria-label="`${title}${hiddenForPlayers ? '（对玩家隐藏）' : ''}${spotlighted ? '（GM 聚焦中）' : ''}`"
   >
-    <header class="wb-panel__header" @dblclick="emit('toggle-focus')">
+    <div
+      v-if="isMinimalFloating"
+      class="wb-panel__hotzone"
+      :style="hotzoneStyle"
+      aria-hidden="true"
+      @pointerenter="handleHotzoneEnter"
+      @pointerleave="handleHotzoneLeave"
+    />
+    <header
+      ref="headerRef"
+      class="wb-panel__header"
+      :class="{
+        'is-vertical': isVerticalToolbar,
+        'is-draggable': isMinimalFloating && dragEnabled,
+        'is-dragging': isDragging,
+      }"
+      :style="headerStyle"
+      @dblclick="emit('toggle-focus')"
+      @pointerenter="handleHotzoneEnter"
+      @pointerleave="handleHotzoneLeave"
+      @focusin="handleHeaderFocusIn"
+      @focusout="handleHeaderFocusOut"
+      @pointerdown="startToolbarDrag"
+    >
+      <span
+        v-if="isMinimalFloating && dragEnabled"
+        class="wb-panel__drag-handle"
+        aria-label="拖动悬浮窗"
+        title="按住拖动悬浮窗"
+        @dblclick.stop
+      >
+        <NIcon><GripHorizontal v-if="isVerticalToolbar" /><GripVertical v-else /></NIcon>
+      </span>
       <span class="wb-panel__title" :title="title" role="heading" aria-level="2">
         <NIcon v-if="spotlighted" class="wb-panel__badge" aria-hidden="true"><Presentation /></NIcon>
         <NIcon v-if="hiddenForPlayers" class="wb-panel__badge is-muted" aria-hidden="true"><EyeOff /></NIcon>
@@ -204,7 +563,7 @@ const handleMenu = (key: string) => {
         >
           <NIcon><AppWindow /></NIcon>
         </button>
-        <NDropdown v-model:show="menuVisible" trigger="click" :options="menuOptions" placement="bottom-end" @select="handleMenu">
+        <NDropdown v-model:show="menuVisible" trigger="click" :options="menuOptions" :placement="dropdownPlacement" @select="handleMenu">
           <button type="button" class="wb-panel__action" aria-label="更多面板操作" title="更多">
             <NIcon><DotsVertical /></NIcon>
           </button>
@@ -268,24 +627,36 @@ const handleMenu = (key: string) => {
 </template>
 
 <style scoped>
-.wb-panel { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--sc-workbench-panel-border, var(--sc-border-mute, rgba(127, 127, 127, .2))); border-radius: var(--sc-workbench-panel-radius, 10px); color: var(--sc-text-primary, inherit); background: var(--sc-workbench-panel-bg, var(--sc-bg-surface, #fff)); box-shadow: var(--sc-workbench-panel-shadow, 0 1px 2px rgba(0, 0, 0, .06)); }
+.wb-panel { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--sc-workbench-panel-border, var(--sc-border-mute, rgba(127, 127, 127, .2))); border-radius: var(--sc-workbench-panel-radius, 6px); color: var(--sc-text-primary, inherit); background: var(--sc-workbench-panel-bg, var(--sc-bg-surface, #fff)); box-shadow: var(--sc-workbench-panel-shadow, 0 1px 2px rgba(0, 0, 0, .05)); }
 .wb-panel.is-collapsed { align-self: start; }
 .wb-panel.is-spotlighted { border-color: var(--sc-workbench-accent, var(--primary-color, #3b82f6)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--sc-workbench-accent, var(--primary-color, #3b82f6)) 45%, transparent); }
 .wb-panel.is-hidden-for-players { border-style: dashed; }
-.wb-panel__header { display: flex; flex: 0 0 34px; align-items: center; gap: 6px; min-width: 0; padding: 0 4px 0 10px; border-bottom: 1px solid var(--sc-border-mute, rgba(127, 127, 127, .16)); background: var(--sc-workbench-header-bg, var(--sc-bg-elevated, transparent)); user-select: none; }
+.wb-panel__header { display: flex; flex: 0 0 30px; align-items: center; gap: 6px; min-width: 0; padding: 0 4px 0 9px; border-bottom: 1px solid color-mix(in srgb, var(--sc-border-mute, rgba(127, 127, 127, .16)) 80%, transparent); background: var(--sc-workbench-header-bg, var(--sc-bg-elevated, transparent)); user-select: none; }
 .wb-panel.is-collapsed .wb-panel__header { border-bottom-color: transparent; }
 .wb-panel.is-minimal { overflow: visible; border: 0; background: transparent; box-shadow: none; }
 .wb-panel.is-minimal .wb-panel__body { width: 100%; overflow: hidden; border-radius: inherit; }
-.wb-panel.is-minimal.is-collapsed { min-height: 40px; }
-.wb-panel.is-minimal .wb-panel__header { position: absolute; z-index: 3; top: 6px; right: 6px; max-width: 100%; padding: 3px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--sc-workbench-header-bg, var(--sc-bg-elevated, #fff)) 88%, transparent); box-shadow: 0 2px 8px rgba(0, 0, 0, .12); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); opacity: 0; pointer-events: none; transform: translateY(-2px); transition: opacity .15s ease, transform .15s ease; }
+.wb-panel.is-minimal.is-collapsed { min-height: 36px; }
+.wb-panel.is-minimal .wb-panel__hotzone { position: absolute; z-index: 2; top: 0; right: 0; width: 26px; height: 22px; pointer-events: auto; }
+.wb-panel.is-minimal[data-sc-actions-placement='outside'] .wb-panel__hotzone { top: -6px; right: -6px; }
+.wb-panel.is-minimal .wb-panel__header { position: absolute; z-index: 3; top: 5px; right: 5px; flex: none; max-width: 100%; padding: 2px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--sc-workbench-header-bg, var(--sc-bg-elevated, #fff)) 84%, transparent); box-shadow: 0 2px 8px rgba(0, 0, 0, .14); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); opacity: 0; pointer-events: none; transform: translateY(-2px); transition: opacity .15s ease, transform .15s ease; }
+.wb-panel.is-minimal .wb-panel__header.is-vertical { flex-direction: column; align-items: center; gap: 2px; max-height: calc(100% - 10px); border-radius: 16px; }
+.wb-panel.is-minimal .wb-panel__header.is-vertical .wb-panel__actions { flex: 0 1 auto; flex-direction: column; flex-wrap: nowrap; align-items: center; justify-content: flex-start; min-height: 0; overflow-y: auto; }
+.wb-panel.is-minimal .wb-panel__header.is-vertical .wb-panel__action { flex-shrink: 0; }
+.wb-panel.is-minimal .wb-panel__header.is-draggable { cursor: grab; outline: 1px dashed color-mix(in srgb, var(--sc-workbench-accent, var(--primary-color, #3b82f6)) 55%, transparent); outline-offset: 1px; touch-action: none; }
+.wb-panel.is-minimal .wb-panel__header.is-dragging { cursor: grabbing; transition: none; }
+.wb-panel.is-minimal .wb-panel__drag-handle { display: inline-grid; width: 20px; height: 20px; place-items: center; color: var(--sc-text-secondary, #888); cursor: grab; opacity: .85; }
+.wb-panel.is-minimal .wb-panel__header.is-vertical .wb-panel__drag-handle { width: 24px; height: 16px; }
+.wb-panel.is-minimal .wb-panel__header.is-dragging .wb-panel__drag-handle { cursor: grabbing; }
 .wb-panel.is-minimal .wb-panel__title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .wb-panel.is-minimal.is-collapsed .wb-panel__header { opacity: 1; pointer-events: auto; transform: none; }
 .wb-panel.is-minimal.is-collapsed .wb-panel__title { position: static; width: auto; height: auto; max-width: min(180px, 45vw); clip: auto; }
 .wb-panel.is-minimal .wb-panel__actions { flex-wrap: wrap; justify-content: flex-end; }
 .wb-panel.is-minimal[data-sc-actions-placement='outside'] .wb-panel__header { top: -6px; right: -6px; }
-.wb-panel.is-minimal:hover, .wb-panel.is-minimal:focus-within, .wb-panel.is-minimal.is-actions-open { z-index: 6; }
-.wb-panel.is-minimal:hover .wb-panel__header, .wb-panel.is-minimal:focus-within .wb-panel__header, .wb-panel.is-minimal.is-actions-open .wb-panel__header { opacity: 1; pointer-events: auto; transform: translateY(0); }
+.wb-panel.is-minimal.is-actions-visible, .wb-panel.is-minimal.is-actions-open { z-index: 6; }
+.wb-panel.is-minimal.is-actions-visible .wb-panel__header, .wb-panel.is-minimal.is-actions-open .wb-panel__header { opacity: 1; pointer-events: auto; transform: translateY(0); }
+.wb-panel.is-dragging-toolbar .wb-panel__frame { pointer-events: none; }
 @media (hover: none), (max-width: 699px) {
+  .wb-panel.is-minimal .wb-panel__hotzone { display: none; }
   .wb-panel.is-minimal .wb-panel__header, .wb-panel.is-minimal[data-sc-actions-placement='outside'] .wb-panel__header { top: 6px; right: 6px; opacity: 1; pointer-events: auto; transform: none; }
 }
 @media (pointer: coarse) {
@@ -295,11 +666,11 @@ const handleMenu = (key: string) => {
 @media (prefers-reduced-motion: reduce) {
   .wb-panel.is-minimal .wb-panel__header { transition: none; }
 }
-.wb-panel__title { display: inline-flex; flex: 1; align-items: center; gap: 4px; min-width: 0; overflow: hidden; font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.wb-panel__title { display: inline-flex; flex: 1; align-items: center; gap: 4px; min-width: 0; overflow: hidden; font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .wb-panel__badge { flex: none; color: var(--sc-workbench-accent, var(--primary-color, #3b82f6)); }
 .wb-panel__badge.is-muted { color: var(--sc-text-secondary, #888); }
 .wb-panel__actions { display: inline-flex; flex: none; gap: 1px; }
-.wb-panel__action { display: inline-grid; width: 26px; height: 26px; padding: 0; place-items: center; border: 0; border-radius: 6px; color: var(--sc-text-secondary, inherit); background: transparent; cursor: pointer; }
+.wb-panel__action { display: inline-grid; width: 24px; height: 24px; padding: 0; place-items: center; border: 0; border-radius: 6px; color: var(--sc-text-secondary, inherit); background: transparent; cursor: pointer; }
 .wb-panel__action:hover, .wb-panel__action:focus-visible { color: var(--sc-text-primary, inherit); background: var(--sc-bg-hover, rgba(127, 127, 127, .12)); }
 .wb-panel__body { position: relative; flex: 1; min-height: 0; }
 .wb-panel__frame { display: block; width: 100%; height: 100%; border: 0; background: var(--sc-bg-surface, transparent); }

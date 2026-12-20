@@ -347,6 +347,10 @@ func theaterModels() []any {
 		&TheaterSourceArchiveModel{},
 		&TheaterMutationModel{},
 		&TheaterAuditLogModel{},
+		&TheaterReplayArchiveModel{},
+		&TheaterReplayTakeModel{},
+		&TheaterReplayEventModel{},
+		&TheaterReplayResourceRefModel{},
 	}
 }
 

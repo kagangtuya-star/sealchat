@@ -59,16 +59,16 @@ func serveAppWithOptionalCertificate(app *fiber.App, config *utils.AppConfig) er
 		httpListener, tlsListener := newCertificateProtocolMuxListeners(ln.Addr())
 		go serveCertificateProtocolMux(ln, httpListener, tlsListener)
 		go func() {
-			if err := app.Listener(tls.NewListener(tlsListener, tlsConfig)); err != nil {
+			if err := app.Listener(tls.NewListener(qosListener{tlsListener}, tlsConfig)); err != nil {
 				log.Printf("HTTPS listener stopped: %v", err)
 			}
 		}()
 		startCertificateMaintenance(manager)
-		return app.Listener(httpListener)
+		return app.Listener(qosListener{httpListener})
 	}
 
 	go func() {
-		if err := app.Listener(tls.NewListener(ln, tlsConfig)); err != nil {
+		if err := app.Listener(tls.NewListener(qosListener{ln}, tlsConfig)); err != nil {
 			log.Printf("HTTPS listener stopped: %v", err)
 		}
 	}()
@@ -186,7 +186,7 @@ func serveFiberHTTP(app *fiber.App, config *utils.AppConfig) error {
 			return err
 		}
 		log.Printf("IPv6 listening at %s", actualAddr)
-		return app.Listener(ln6)
+		return app.Listener(qosListener{ln6})
 	case listenDual:
 		listenAddr4 := utils.FormatListenHostPort(host, port)
 		actualAddr4, usedFallback := utils.FindAvailablePortWithNetwork("tcp4", listenAddr4)
@@ -211,16 +211,16 @@ func serveFiberHTTP(app *fiber.App, config *utils.AppConfig) error {
 		if ln4 != nil {
 			if ln6 != nil {
 				go func() {
-					if err := app.Listener(ln6); err != nil {
+					if err := app.Listener(qosListener{ln6}); err != nil {
 						log.Printf("IPv6 listener stopped: %v", err)
 					}
 				}()
 			}
 			log.Printf("IPv4 listening at %s", actualAddr4)
-			return app.Listener(ln4)
+			return app.Listener(qosListener{ln4})
 		}
 		if ln6 != nil {
-			return app.Listener(ln6)
+			return app.Listener(qosListener{ln6})
 		}
 		return err4
 	default:
@@ -233,7 +233,7 @@ func serveFiberHTTP(app *fiber.App, config *utils.AppConfig) error {
 			return err
 		}
 		log.Printf("IPv4 listening at %s", actualAddr)
-		return app.Listener(ln4)
+		return app.Listener(qosListener{ln4})
 	}
 }
 

@@ -220,6 +220,8 @@ func main() {
 				}
 			}
 			api.StopRuntimeCertificateManager()
+			// Channel app runtimes write through the database; stop them first.
+			service.ShutdownChannelAppRuntimes(5 * time.Second)
 			cleanUp()
 			releaseStartupLock()
 			os.Exit(0)
@@ -246,6 +248,9 @@ func main() {
 	}
 
 	pm.Init()
+	if err := model.RunSchemaMigration(model.GetDB(), "default_world_channel_repair_v1", service.RepairDefaultWorldChannel); err != nil {
+		log.Printf("修复系统默认世界频道失败: %v", err)
+	}
 
 	storageManager, err := service.InitStorageManager(config.Storage)
 	if err != nil {
@@ -288,6 +293,7 @@ func main() {
 	})
 	exportWorkerMu.Unlock()
 	service.StartTheaterPackageWorker(ctx, config.Export.StorageDir)
+	service.StartSoundboardCopyWorker(ctx)
 	service.StartTTSWorker(ctx)
 	if err := service.RegisterBuiltinLogStyles(); err != nil {
 		log.Fatalf("LOG builtin styles: %v", err)
@@ -312,6 +318,7 @@ func main() {
 			CurrentVersion: utils.BuildVersion,
 		})
 	}
+	service.StartChannelAppUpdateCheckWorker(config.ChannelApp)
 
 	// 启动 SQLite 备份 Worker
 	if config.Backup.Enabled {
@@ -375,7 +382,17 @@ func main() {
 	go autoSave()
 	service.SetTheaterEventPublisher(api.LocalTheaterEventPublisher{})
 	service.SetTheaterChatSender(api.LocalTheaterChatSender{})
+	if err := service.StartChannelAppRuntimes(ctx, service.ChannelAppRuntimeConfig{
+		MaxActiveRuntimes:   config.ChannelApp.MaxActiveRuntimes,
+		MaxRuntimesPerWorld: config.ChannelApp.MaxRuntimesPerWorld,
+		NetworkAllow:        config.ChannelApp.NetworkAllow,
+		PlatformBackends:    config.ChannelApp.PlatformBackends,
+		Limits:              config.ChannelApp.RuntimeLimits(),
+	}); err != nil {
+		log.Printf("频道应用后端运行时启动失败: %v", err)
+	}
 	service.StartTheaterOutboxWorker(ctx)
+	service.InitTheaterReplayRecorder()
 
 	service.SyncUpdateCurrentVersion(utils.BuildVersion)
 	api.SetAgentCrawlGuide(embeddedAgentCrawlGuide)

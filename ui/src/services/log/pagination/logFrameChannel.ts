@@ -147,6 +147,11 @@ export class LogFrameChannel {
     this.channel?.port1.postMessage({ type: 'relocate', state });
   }
 
+  /** 图例聚焦：淡化其他频道的消息；null 清除。 */
+  channelFocus(channel: string | null) {
+    this.channel?.port1.postMessage({ type: 'channelFocus', channel });
+  }
+
   multi(active: boolean) {
     this.channel?.port1.postMessage({ type: 'multi', active });
   }

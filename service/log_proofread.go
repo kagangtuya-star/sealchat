@@ -69,7 +69,7 @@ func validateLogProofreadInput(projectID, userID, input string, versions map[str
 		if err != nil {
 			return "", err
 		}
-		v, err := logSourceVersion(s.Source.ChannelID)
+		v, err := logSectionSourceVersion(s)
 		if err != nil {
 			return "", err
 		}
@@ -87,7 +87,7 @@ func validateLogProofreadInput(projectID, userID, input string, versions map[str
 		if count != int64(len(wanted)) {
 			return "", logError("PERMISSION_DENIED", "校对消息不在可读工程范围内")
 		}
-		if err := logVerifyWindow(p, s.Source.ChannelID, v); err != nil {
+		if err := logVerifyWindow(p, s, v); err != nil {
 			return "", err
 		}
 	}

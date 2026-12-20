@@ -76,6 +76,7 @@ func BindWorldTheaterRoutes(router fiber.Router) {
 	router.Get("/worlds/:worldId/theater/character-options", TheaterCharacterOptionsGet)
 	router.Post("/worlds/:worldId/theater/activate", TheaterActivate)
 	bindTheaterRoutes(router, "/worlds/:worldId/theater")
+	BindWorldTheaterReplayRoutes(router)
 }
 
 func bindTheaterRoutes(router fiber.Router, base string) {
@@ -111,6 +112,16 @@ func bindTheaterRoutes(router fiber.Router, base string) {
 	router.Post(base+"/resources/:resourceId/retry", TheaterResourceRetry)
 	router.Get(base+"/resources/:resourceId", TheaterResourceGet)
 	router.Delete(base+"/resources/:resourceId", TheaterResourceDelete)
+	router.Get(base+"/s3-library", TheaterS3LibrarySettingsGet)
+	router.Get(base+"/s3-library/list", TheaterS3LibraryList)
+	router.Get(base+"/s3-library/thumbnail", TheaterS3LibraryThumbnail)
+	router.Post(base+"/s3-library/preview-url", TheaterS3LibraryPreviewURL)
+	router.Post(base+"/s3-library/upload", TheaterS3LibraryUpload)
+	router.Post(base+"/s3-library/folders", TheaterS3LibraryFolderCreate)
+	router.Post(base+"/s3-library/rename", TheaterS3LibraryRename)
+	router.Post(base+"/s3-library/move", TheaterS3LibraryMove)
+	router.Post(base+"/s3-library/delete", TheaterS3LibraryDelete)
+	router.Post(base+"/s3-library/import", TheaterS3LibraryImport)
 	router.Get(base+"/admin/snapshots", TheaterAdminSnapshots)
 	router.Get(base+"/admin/audit", TheaterAdminAudit)
 	router.Post(base+"/admin/restore", TheaterAdminRestore)

@@ -28,6 +28,11 @@ const PANEL_Z_INDEX = 1800
 
 const chat = useChatStore()
 const channelSearch = useChannelSearchStore()
+const searchContextTitle = computed(() => {
+  const channels = channelSearch.contextChannels
+  if (channels === null) return chat.curChannel?.name || '未选择频道'
+  return channels.length === 1 ? channels[0].name : `布局内聊天（${channels.length} 个频道）`
+})
 
 const {
   panelVisible,
@@ -194,31 +199,31 @@ watch(
 )
 
 watch(
-  () => chat.curChannel?.id,
-  (channelId) => {
+  () => [chat.curChannel?.id, channelSearch.contextChannels] as const,
+  ([channelId, channels]) => {
     channelSearch.bindChannel(channelId || null)
-    if (panelVisible.value) {
+    if (panelVisible.value && channels?.length !== 0) {
       channelSearch.search(channelId || undefined)
     }
   },
 )
 
-const fetchMemberOptions = async (channelId?: string) => {
-  if (!channelId) {
+const fetchMemberOptions = async (channelIds: string[]) => {
+  if (!channelIds.length) {
     return
   }
   const seq = ++memberFetchSeq
   memberOptionsLoading.value = true
   try {
-    const payload = await chat.channelMemberOptions(channelId)
+    const payloads = await Promise.all(channelIds.map(id => chat.channelMemberOptions(id)))
     if (seq !== memberFetchSeq) {
       return
     }
     const remoteOptions =
-      payload?.items
-        ?.map((item) => normalizeOption({ id: item.id, label: item.label }))
-        .filter((option): option is { label: string; value: string } => !!option) || []
-    memberOptions.value = remoteOptions
+      payloads.flatMap(payload => payload?.items || [])
+        .map((item) => normalizeOption({ id: item.id, label: item.label }))
+        .filter((option): option is { label: string; value: string } => !!option)
+    memberOptions.value = [...new Map(remoteOptions.map(option => [option.value, option])).values()]
   } catch (error) {
     console.warn('加载频道成员失败', error)
     if (seq === memberFetchSeq) {
@@ -238,7 +243,7 @@ const openSpeakerSelector = () => {
   }
   speakerKeyword.value = ''
   speakerSelectorVisible.value = true
-  fetchMemberOptions(chat.curChannel?.id)
+  fetchMemberOptions(channelSearch.contextChannels?.map(channel => channel.id) || [chat.curChannel.id])
 }
 
 const closeSpeakerSelector = () => {
@@ -251,8 +256,10 @@ const clearSpeakerSelection = () => {
 }
 
 watch(
-  () => chat.curChannel?.id,
+  () => [chat.curChannel?.id, channelSearch.contextChannels],
   () => {
+    memberFetchSeq++
+    memberOptionsLoading.value = false
     memberOptions.value = []
     speakerSelectorVisible.value = false
     speakerKeyword.value = ''
@@ -348,7 +355,7 @@ onBeforeUnmount(() => {
 const hasSearched = computed(() => !!lastKeyword.value)
 const canSearchWithinResults = computed(() => channelSearch.canSearchWithinResults)
 const activeHighlightKeyword = computed(() => lastKeyword.value.trim())
-const showEmptyState = computed(() => hasSearched.value && !loading.value && results.value.length === 0)
+const showEmptyState = computed(() => hasSearched.value && !loading.value && !error.value && results.value.length === 0)
 const filterActive = computed(() => channelSearch.isFilterActive)
 const activeFilterCount = computed(() => {
   let count = 0
@@ -518,7 +525,7 @@ const shortContent = (text: string) => {
           <div>
             <div class="chat-search-panel__title">频道搜索</div>
             <div class="chat-search-panel__subtitle">
-              {{ chat.curChannel?.name || '未选择频道' }}
+              {{ searchContextTitle }}
             </div>
           </div>
           <div class="chat-search-panel__header-actions">
@@ -686,7 +693,7 @@ const shortContent = (text: string) => {
                       <div class="search-result__title">
                         <span class="search-result__author" :title="item.senderName">{{ item.senderName }}</span>
                         <div class="search-result__badges">
-                          <n-tag v-if="worldScopeEnabled && item.channelName" size="small" type="info" round>
+                          <n-tag v-if="(worldScopeEnabled || channelSearch.contextChannels !== null) && item.channelName" size="small" type="info" round>
                             {{ item.channelName }}
                           </n-tag>
                           <n-tag size="small" :type="item.icMode === 'ic' ? 'success' : 'default'" round>

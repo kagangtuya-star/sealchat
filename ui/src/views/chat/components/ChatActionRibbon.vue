@@ -13,8 +13,10 @@ import {
   Link as LinkIcon,
   LayoutBoardSplit as SplitIcon,
   Presentation as TheaterIcon,
+  ScreenShare as ScreenDrawIcon,
   MoodSmile as EmojiIcon,
   Palette,
+  Stack,
   Photo as PhotoIcon,
   Star as StarIcon,
   Stars as PresentationIcon,
@@ -63,6 +65,8 @@ interface Props {
   galleryActive?: boolean
   displayActive?: boolean
   glassBackgroundActive?: boolean
+  sceneOverlayActive?: boolean
+  sceneOverlayEnabled?: boolean
   shortcutCommandActive?: boolean
   favoriteActive?: boolean
   messageFavoritesEnabled?: boolean
@@ -89,6 +93,12 @@ interface Props {
   clueBoxAttention?: boolean
 	clueBoardEnabled?: boolean
 	clueBoardActive?: boolean
+  /** 仅主聊天页传入 true；省略时（嵌入、分屏等）不显示屏幕画板入口。 */
+  screenDrawVisible?: boolean
+  screenDrawEnabled?: boolean
+  screenDrawActive?: boolean
+  screenDrawLabel?: string
+  screenDrawDisabledReason?: string
 	dice3dEnabled?: boolean
 	dice3dActive?: boolean
   webhookEnabled?: boolean
@@ -115,6 +125,7 @@ interface Emits {
   (e: 'open-gallery'): void
   (e: 'open-display-settings'): void
   (e: 'open-glass-background'): void
+  (e: 'open-scene-overlay'): void
   (e: 'open-shortcut-command'): void
   (e: 'open-favorites'): void
   (e: 'open-message-favorites'): void
@@ -129,6 +140,7 @@ interface Emits {
   (e: 'toggle-sticky-note'): void
   (e: 'toggle-clue-box'): void
 	(e: 'open-clue-board'): void
+  (e: 'toggle-screen-draw'): void
 	(e: 'open-dice3d'): void
   (e: 'open-webhook'): void
   (e: 'open-bridge-status'): void
@@ -216,28 +228,7 @@ const defaultActionButtons = computed<ActionButton[]>(() => {
       emitEvent: 'open-discussions',
       activeKey: 'discussionActive' as const,
     }] : []),
-    { key: 'clue-box', label: props.clueBoxAttention ? '线索箱 ·' : '线索箱', icon: ClueBoxIcon, emitEvent: 'toggle-clue-box', activeKey: 'clueBoxActive', disabled: () => props.clueBoxEnabled === false },
-    { key: 'clue-board', label: '线索画板', icon: ClueBoardIcon, emitEvent: 'open-clue-board', activeKey: 'clueBoardActive', disabled: () => props.clueBoardEnabled === false || props.clueBoxEnabled === false },
-    { key: 'battle-summary', label: '战报总结', icon: DocumentTextOutline, emitEvent: 'open-battle-summary', activeKey: 'battleSummaryActive', disabled: () => props.battleSummaryEnabled === false },
-    { key: 'favorites', label: '频道收藏', icon: StarIcon, emitEvent: 'open-favorites', activeKey: 'favoriteActive' },
-    {
-      key: 'message-favorites',
-      label: '消息收藏',
-      icon: MessageFavoritesIcon,
-      emitEvent: 'open-message-favorites',
-      activeKey: 'messageFavoritesActive',
-      disabled: () => props.messageFavoritesEnabled === false,
-    },
-    { key: 'character-remark', label: '角色备注', icon: CharacterRemarkIcon, emitEvent: 'open-character-remark', activeKey: 'characterRemarkActive' },
   ]
-  
-  // Add import button if allowed (before 消息归档)
-  if (props.canImport) {
-    buttons.push({ key: 'import', label: '导入记录', icon: UploadIcon, emitEvent: 'open-import', activeKey: 'importActive' })
-  }
-  
-  // 消息归档 always at the end
-  buttons.push({ key: 'archive', label: '消息归档', icon: ArchiveIcon, emitEvent: 'open-archive', activeKey: 'archiveActive' })
 
   // 小剧场入口紧邻且位于分屏之前
   if (props.theaterEnabled !== undefined) {
@@ -268,6 +259,29 @@ const defaultActionButtons = computed<ActionButton[]>(() => {
     })
   }
 
+  if (props.worldPresentationEnabled) {
+    buttons.push({ key: 'world-presentation', label: '演出管理器', icon: PresentationIcon, emitEvent: 'open-world-presentation', activeKey: 'worldPresentationActive' })
+  }
+
+  buttons.push(
+    { key: 'battle-summary', label: '战报总结', icon: DocumentTextOutline, emitEvent: 'open-battle-summary', activeKey: 'battleSummaryActive', disabled: () => props.battleSummaryEnabled === false },
+    { key: 'clue-box', label: props.clueBoxAttention ? '线索箱 ·' : '线索箱', icon: ClueBoxIcon, emitEvent: 'toggle-clue-box', activeKey: 'clueBoxActive', disabled: () => props.clueBoxEnabled === false },
+    { key: 'clue-board', label: '线索画板', icon: ClueBoardIcon, emitEvent: 'open-clue-board', activeKey: 'clueBoardActive', disabled: () => props.clueBoardEnabled === false || props.clueBoxEnabled === false },
+    { key: 'favorites', label: '频道收藏', icon: StarIcon, emitEvent: 'open-favorites', activeKey: 'favoriteActive' },
+    {
+      key: 'message-favorites',
+      label: '消息收藏',
+      icon: MessageFavoritesIcon,
+      emitEvent: 'open-message-favorites',
+      activeKey: 'messageFavoritesActive',
+      disabled: () => props.messageFavoritesEnabled === false,
+    },
+    { key: 'character-remark', label: '角色备注', icon: CharacterRemarkIcon, emitEvent: 'open-character-remark', activeKey: 'characterRemarkActive' },
+  )
+  if (props.canImport) {
+    buttons.push({ key: 'import', label: '导入记录', icon: UploadIcon, emitEvent: 'open-import', activeKey: 'importActive' })
+  }
+  buttons.push({ key: 'archive', label: '消息归档', icon: ArchiveIcon, emitEvent: 'open-archive', activeKey: 'archiveActive' })
   buttons.push({ key: 'speech', label: '语音朗读', icon: SpeechIcon, emitEvent: 'open-speech', activeKey: 'speechActive' })
 
   // 便签入口（置于“分屏”之后）
@@ -284,15 +298,26 @@ const defaultActionButtons = computed<ActionButton[]>(() => {
     buttons.push({ key: 'webhook', label: 'Webhook', icon: LinkIcon, emitEvent: 'open-webhook', activeKey: 'webhookActive' })
   }
 
+  if (props.screenDrawVisible) {
+    buttons.push({
+      key: 'screen-draw',
+      label: props.screenDrawLabel || '屏幕画板',
+      icon: ScreenDrawIcon,
+      emitEvent: 'toggle-screen-draw',
+      activeKey: 'screenDrawActive',
+      disabled: () => props.screenDrawEnabled === false,
+      disabledReason: props.screenDrawDisabledReason || '主持人开始共享后可用',
+    })
+  }
   buttons.push({ key: 'glass-background', label: '玻璃背景', icon: Palette, emitEvent: 'open-glass-background', activeKey: 'glassBackgroundActive' })
+  if (props.sceneOverlayEnabled) {
+    buttons.push({ key: 'scene-overlay', label: '场景叠加', icon: Stack, emitEvent: 'open-scene-overlay', activeKey: 'sceneOverlayActive' })
+  }
   buttons.push({ key: 'shortcut-command', label: '快捷命令', icon: ShortcutCommandIcon, emitEvent: 'open-shortcut-command', activeKey: 'shortcutCommandActive' })
   buttons.push({ key: 'log-layout-management', label: 'LOG 排版', icon: LogLayoutIcon, emitEvent: 'open-log-layout-management', activeKey: 'worldManagementActive' })
   buttons.push({ key: 'observer-link-management', label: '旁观链接', icon: ObserverLinkIcon, emitEvent: 'open-observer-link-management', activeKey: 'worldManagementActive' })
   buttons.push({ key: 'custom-ui-management', label: '定制界面', icon: CustomUiIcon, emitEvent: 'open-custom-ui-management', activeKey: 'worldManagementActive' })
   buttons.push({ key: 'input-stats', label: '输入统计', icon: DocumentTextOutline, emitEvent: 'open-input-stats', activeKey: 'accountUtilityActive' })
-  if (props.worldPresentationEnabled) {
-    buttons.push({ key: 'world-presentation', label: '演出与特效', icon: PresentationIcon, emitEvent: 'open-world-presentation', activeKey: 'worldPresentationActive' })
-  }
   buttons.push({ key: 'app-notification-settings', label: 'APP 推送', icon: NotificationsOutline, emitEvent: 'open-app-notification-settings', activeKey: 'accountUtilityActive' })
 
   // 诊断与提醒入口固定收在最后。

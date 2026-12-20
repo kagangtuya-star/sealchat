@@ -61,6 +61,9 @@ func TriggerTheaterAction(ctx context.Context, actorID string, command TheaterAc
 	if err != nil {
 		return nil, err
 	}
+	if command.SceneSequence != nil {
+		return triggerTheaterSequenceScene(ctx, actorID, room, command, meta)
+	}
 	object, err := loadTheaterObject(model.GetDB(), room.ID, command.ObjectID)
 	if err != nil {
 		return nil, err
@@ -140,7 +143,7 @@ func TriggerTheaterAction(ctx context.Context, actorID string, command TheaterAc
 			return nil, theaterPayloadError(err.Error())
 		}
 		raw, _ := json.Marshal(payload)
-		result, err := applyTheaterActionMutation(ctx, actorID, TheaterMutationCommand{MutationID: mutationID, WorldID: command.WorldID, ChannelID: command.ChannelID, ExpectedRevision: command.ExpectedRevision, Type: TheaterMutationSceneApply, Payload: raw}, meta)
+		result, err := applyTheaterActionMutation(ctx, actorID, TheaterMutationCommand{MutationID: mutationID, WorldID: command.WorldID, ChannelID: command.ChannelID, InputChannelID: command.InputChannelID, ExpectedRevision: command.ExpectedRevision, Type: TheaterMutationSceneApply, Payload: raw}, meta)
 		if err != nil {
 			return nil, err
 		}
@@ -169,9 +172,11 @@ func TriggerTheaterAction(ctx context.Context, actorID string, command TheaterAc
 		if !target.Visible {
 			return nil, newTheaterError(TheaterErrorNotFound, "特效未启用", 404, nil)
 		}
-		return &TheaterActionResult{Kind: "effect", Effect: &TheaterEffectActionResult{
+		fx := &TheaterEffectActionResult{
 			TriggerID: mutationID, EffectID: target.ID, SceneID: target.SceneID, RoomID: room.ID, Revision: room.Revision,
-		}}, nil
+		}
+		RecordTheaterReplayFX(command.WorldID, command.ChannelID, fx)
+		return &TheaterActionResult{Kind: "effect", Effect: fx}, nil
 	case TheaterMutationObjectToggle:
 		var payload theaterObjectTogglePayload
 		if len(selected.Payload) > 0 {
@@ -208,7 +213,7 @@ func TriggerTheaterAction(ctx context.Context, actorID string, command TheaterAc
 		if inputChannelID == "" {
 			inputChannelID = strings.TrimSpace(command.ChannelID)
 		}
-		chat, err := sendTheaterChat(ctx, actorID, command.WorldID, inputChannelID, mutationID, selected.Payload)
+		chat, err := sendTheaterChat(ctx, actorID, command, inputChannelID, mutationID, selected.Payload)
 		if err != nil {
 			return nil, err
 		}
@@ -218,7 +223,7 @@ func TriggerTheaterAction(ctx context.Context, actorID string, command TheaterAc
 		if inputChannelID == "" {
 			inputChannelID = strings.TrimSpace(command.ChannelID)
 		}
-		chat, err := sendTheaterRandomTable(ctx, actorID, command.WorldID, inputChannelID, mutationID, selected.Payload)
+		chat, err := sendTheaterRandomTable(ctx, actorID, command, inputChannelID, mutationID, selected.Payload)
 		if err != nil {
 			return nil, err
 		}

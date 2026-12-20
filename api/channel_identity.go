@@ -67,6 +67,13 @@ func ChannelIdentityList(c *fiber.Ctx) error {
 			"error": err.Error(),
 		})
 	}
+	presentations := make([]*protocol.TheaterPresentation, 0, len(result.Items))
+	for _, item := range result.Items {
+		presentations = append(presentations, item.TheaterPresentation)
+	}
+	if err := service.FillTheaterAppearanceLoopCounts(c.Context(), presentations...); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "演出资源元数据读取失败"})
+	}
 	if result.Repaired {
 		broadcastChannelIdentityRefresh(channelIdentityRefreshPayload{
 			ChannelID: ctx.ResourceChannelID, TargetUserID: ctx.TargetUserID, OperatorUserID: ctx.OperatorUserID, Reason: "identity-repair",
@@ -103,6 +110,9 @@ func ChannelIdentityGet(c *fiber.Ctx) error {
 	}
 	if err := service.ApplyTemporaryIdentityActivateModes(ctx.TargetUserID, []*model.ChannelIdentityModel{item}); err != nil {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	if err := service.FillTheaterAppearanceLoopCounts(c.Context(), item.TheaterPresentation); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "演出资源元数据读取失败"})
 	}
 	return c.JSON(fiber.Map{"item": item})
 }

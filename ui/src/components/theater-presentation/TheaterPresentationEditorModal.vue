@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowBackUp, ArrowForwardUp, Photo, Plus, Template, User, Users, X } from '@vicons/tabler'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ArrowBackUp, ArrowForwardUp, Cloud, Photo, Plus, Template, User, Users, X } from '@vicons/tabler'
 import { compressImage } from '@/composables/useImageCompressor'
 import { compactMediaFxSpec, mediaFxSpecsEqual } from '@/features/media-fx/media-fx'
 import { useTheaterPresentationEditor } from '@/composables/useTheaterPresentationEditor'
 import {
   getTheaterAssetErrorCode,
+  getTheaterAppearanceS3Settings,
+  importTheaterAppearanceAssetFromS3,
   uploadTheaterAppearanceAsset,
   waitForTheaterAppearanceAsset,
   type TheaterAppearanceAsset,
@@ -34,6 +36,9 @@ import TheaterPresentationPreview from './TheaterPresentationPreview.vue'
 import { canUploadTheaterAppearancePurpose } from './theaterAppearanceAssetState'
 import { resolveMultiplayerPortraitMediaFx } from './theaterPresentationMedia'
 import type { DialogueControllerTemplate } from '@/views/theater/dialogue/theater-dialogue-controller'
+import type { TheaterS3LibraryEntry, TheaterS3LibrarySettings } from '@/views/theater/stage/theater-s3-library'
+
+const TheaterS3LibraryPanel = defineAsyncComponent(() => import('@/views/theater/stage/TheaterS3LibraryPanel.vue'))
 
 const props = withDefaults(defineProps<{
   show: boolean
@@ -42,6 +47,7 @@ const props = withDefaults(defineProps<{
   presentation?: TheaterPresentation | null
   base?: TheaterPresentation | null
   patch?: TheaterPresentationPatch | null
+  worldId?: string
   channelId: string
   identityId: string
   variantId?: string
@@ -237,6 +243,9 @@ const externalPreview = typeof window !== 'undefined'
   && window.parent !== window
   && new URLSearchParams(window.location.hash.split('?')[1] || '').get('mode') === 'theater'
 const fileInput = ref<HTMLInputElement | null>(null)
+const s3Settings = ref<TheaterS3LibrarySettings | null>(null)
+const s3PickerOpen = ref(false)
+let s3SettingsGeneration = 0
 const uploadPurpose = ref<TheaterAppearanceAsset['purpose']>('portrait')
 const uploadAsset = ref<TheaterAppearanceAsset | null>(null)
 const uploadPending = ref(false)
@@ -343,6 +352,7 @@ const handlePreviewCommand = (event: MessageEvent) => {
 
 onMounted(() => window.addEventListener('message', handlePreviewCommand))
 onBeforeUnmount(() => {
+  s3SettingsGeneration++
   commitEditTransaction()
   stopExternalPreview()
   window.removeEventListener('message', handlePreviewCommand)
@@ -429,24 +439,12 @@ const applyReadyMedia = (asset: TheaterAppearanceAsset) => {
   editor.dispatch({ type: 'add-decoration', layer })
 }
 
-const handleFile = async (event: Event) => {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
-  if (!file || !canUpload.value || uploading.value || props.applying) return
+const runAppearanceAssetUpload = async (start: () => Promise<TheaterAppearanceAsset>) => {
   uploadErrorCode.value = ''
   const generation = uploadGeneration
   uploadPending.value = true
   try {
-    const preparedFile = await prepareAppearanceFile(file)
-    const initial = await uploadTheaterAppearanceAsset({
-      channelId: props.channelId,
-      identityId: props.identityId,
-      variantId: props.variantId || undefined,
-      targetUserId: props.targetUserId || undefined,
-      purpose: uploadPurpose.value,
-      file: preparedFile,
-    })
+    const initial = await start()
     const ready = await waitForTheaterAppearanceAsset(props.channelId, initial, (asset) => {
       if (generation === uploadGeneration && props.show) uploadAsset.value = asset
     })
@@ -461,6 +459,71 @@ const handleFile = async (event: Event) => {
     if (generation === uploadGeneration) uploadPending.value = false
   }
 }
+
+const handleFile = async (event: Event) => {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || !canUpload.value || uploading.value || props.applying) return
+  await runAppearanceAssetUpload(async () => uploadTheaterAppearanceAsset({
+    channelId: props.channelId,
+    identityId: props.identityId,
+    variantId: props.variantId || undefined,
+    targetUserId: props.targetUserId || undefined,
+    purpose: uploadPurpose.value,
+    file: await prepareAppearanceFile(file),
+  }))
+}
+
+// S3 素材源与本地文件一样只是来源：服务端读取对象流，再走外观资源的权限与归属校验。
+const s3Scope = computed(() => ({ worldId: props.worldId || '', channelId: props.channelId }))
+const s3PickerSettings = computed(() => (s3Settings.value ? { ...s3Settings.value, canWrite: false, canDelete: false } : null))
+const canPickFromS3 = computed(() => Boolean(canUpload.value && s3Settings.value?.enabled && s3Settings.value.canBrowse))
+const s3PickPurpose = computed<TheaterAppearanceAsset['purpose'] | null>(() => {
+  if (activeTab.value === 'portrait') return canUploadTheaterAppearancePurpose(props.mode, 'portrait') ? 'portrait' : null
+  if (activeTab.value === 'decorations') return editor.draft.value.portraitDecorations.length < MAX_THEATER_PORTRAIT_DECORATIONS ? 'portrait-decoration' : null
+  if (activeTab.value === 'dialogue') return 'dialogue-frame'
+  return null
+})
+
+const fetchS3Settings = async () => {
+  const generation = ++s3SettingsGeneration
+  const scope = s3Scope.value
+  s3Settings.value = null
+  if (!props.show || !canUpload.value || !scope.worldId || !scope.channelId) return
+  try {
+    const settings = await getTheaterAppearanceS3Settings(scope)
+    if (generation === s3SettingsGeneration) s3Settings.value = settings
+  } catch {
+    if (generation === s3SettingsGeneration) s3Settings.value = null
+  }
+}
+
+const openS3Picker = () => {
+  const purpose = s3PickPurpose.value
+  if (!purpose || !canPickFromS3.value || uploading.value || props.applying) return
+  uploadPurpose.value = purpose
+  s3PickerOpen.value = true
+}
+
+const handleS3Pick = async (entry: TheaterS3LibraryEntry) => {
+  s3PickerOpen.value = false
+  if (!canUpload.value || uploading.value || props.applying) return
+  await runAppearanceAssetUpload(() => importTheaterAppearanceAssetFromS3({
+    channelId: props.channelId,
+    identityId: props.identityId,
+    variantId: props.variantId || undefined,
+    targetUserId: props.targetUserId || undefined,
+    purpose: uploadPurpose.value,
+    path: entry.path,
+  }))
+}
+
+watch(() => [props.show, props.channelId, props.identityId, props.worldId, props.variantId, props.targetUserId] as const, () => {
+  s3PickerOpen.value = false
+  void fetchS3Settings()
+}, { immediate: true })
+watch(activeTab, () => { s3PickerOpen.value = false })
 
 const dispatch = (command: TheaterEditorCommand, options?: { transient?: boolean }) => {
   if (command.type === 'select') {
@@ -576,6 +639,13 @@ const setWorldTemplate = () => {
 
       <div class="theater-editor-modal__workspace">
         <main class="theater-editor-modal__preview">
+          <section v-if="s3PickerOpen && s3PickerSettings" class="theater-editor-modal__s3" aria-label="从 S3 素材源选择">
+            <header>
+              <span>S3 素材源 · 双击选择图片或 WebM</span>
+              <n-button text size="tiny" aria-label="关闭 S3 素材源" @click="s3PickerOpen = false"><n-icon><X /></n-icon></n-button>
+            </header>
+            <TheaterS3LibraryPanel :scope="s3Scope" :settings="s3PickerSettings" pick-label="使用此素材" menu-class="theater-editor-s3-menu" @pick="handleS3Pick" />
+          </section>
           <TheaterPresentationPreview
             :draft="previewDraft"
             :selection="editor.selection.value"
@@ -594,6 +664,7 @@ const setWorldTemplate = () => {
             <span v-if="mode === 'multiplayer'" class="theater-editor-modal__hint">角色视觉效果共用，多人布局独立保存</span>
             <n-button v-if="activeTab === 'decorations'" size="small" :disabled="!canUpload || uploading || editor.draft.value.portraitDecorations.length >= MAX_THEATER_PORTRAIT_DECORATIONS" @click="triggerUpload('portrait-decoration')"><template #icon><n-icon><Plus /></n-icon></template>添加装饰</n-button>
             <n-button v-if="activeTab === 'dialogue'" size="small" :disabled="!canUpload || uploading" @click="triggerUpload('dialogue-frame')"><template #icon><n-icon><Photo /></n-icon></template>上传对话框</n-button>
+            <n-button v-if="canPickFromS3 && s3PickPurpose" size="small" :disabled="uploading || applying" :type="s3PickerOpen ? 'primary' : 'default'" secondary @click="s3PickerOpen ? (s3PickerOpen = false) : openS3Picker()"><template #icon><n-icon><Cloud /></n-icon></template>从 S3 选择</n-button>
             <span v-if="!canUpload" class="theater-editor-modal__hint">先保存频道角色，才能上传演出资源</span>
             <span v-else-if="uploading" class="theater-editor-modal__progress">处理中 {{ Math.round((uploadAsset?.progress || 0) * 100) }}%</span>
             <span v-else-if="uploadErrorCode" class="theater-editor-modal__error">{{ uploadErrorCode }}</span>
@@ -645,7 +716,17 @@ const setWorldTemplate = () => {
 .theater-editor-modal.is-external-preview .theater-editor-modal__preview { min-height: auto; }
 .theater-editor-modal.is-external-preview .theater-editor-modal__preview :deep(.theater-preview-wrap) { display: none; }
 .theater-editor-modal.is-external-preview .theater-editor-modal__inspector { border-left: 0; border-top: 1px solid var(--sc-border-mute, rgba(148,163,184,.24)); overflow: visible; }
-.theater-editor-modal__preview { min-width: 0; min-height: 0; overflow: hidden; background: #15171b; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+.theater-editor-modal__preview { position: relative; min-width: 0; min-height: 0; overflow: hidden; background: #15171b; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+.theater-editor-modal__s3 {
+  --theater-accent: var(--sc-primary-color, #3b82f6);
+  --theater-panel: var(--sc-bg-elevated, #fff);
+  --theater-panel-muted: color-mix(in srgb, var(--sc-text-primary, #0f172a) 6%, transparent);
+  --theater-border: var(--sc-border-mute, rgba(148, 163, 184, .24));
+  position: absolute; inset: 8px 8px 56px; z-index: 3; display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+  border: 1px solid var(--sc-border-strong, rgba(15, 23, 42, .15)); border-radius: 6px;
+  color: var(--sc-text-primary, #0f172a); background: var(--sc-bg-elevated, #fff); box-shadow: 0 12px 32px rgba(0, 0, 0, .28);
+}
+.theater-editor-modal__s3 > header { flex: 0 0 30px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 8px; color: var(--sc-text-secondary, #64748b); font-size: 11px; font-weight: 600; }
 .theater-editor-modal__preview :deep(.theater-preview-wrap) { min-height: 0; }
 .theater-editor-modal__preview :deep(.theater-preview) { min-height: 0; }
 .theater-editor-modal__inspector { min-width: 0; overflow-y: auto; padding: 14px; border-left: 1px solid var(--sc-border-mute, rgba(148,163,184,.24)); }
@@ -660,6 +741,7 @@ const setWorldTemplate = () => {
   .theater-editor-modal__toolbar :deep(.n-tabs) { width: 100%; }
   .theater-editor-modal__workspace { grid-template-columns: 1fr; overflow-y: auto; }
   .theater-editor-modal__preview { overflow: visible; }
+  .theater-editor-modal__s3 { position: fixed; inset: 8px; z-index: 20; }
   .theater-editor-modal__inspector { border-left: 0; border-top: 1px solid var(--sc-border-mute, rgba(148,163,184,.24)); overflow: visible; }
 }
 </style>

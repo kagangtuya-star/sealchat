@@ -57,11 +57,14 @@ const props = withDefaults(defineProps<{
   channelId: string
   /** workbench：布局频道的个人浮窗层，内部窗口按世界校验，支持临时（不持久化）窗口。 */
   hostMode?: 'stage' | 'viewport' | 'workbench'
+  workbenchScope?: string
   dockMinimizedCharacters?: boolean
+  visible?: boolean
 }>(), {
   chatFrame: null,
   hostMode: 'stage',
   dockMinimizedCharacters: false,
+  visible: true,
 })
 
 const hostMode = computed(() => props.hostMode)
@@ -765,7 +768,8 @@ watch(windows, () => {
   schedulePersist()
   publishWindowSummaries()
 }, { deep: true })
-watch(() => [props.worldId, props.channelId, hostMode.value, currentUserId.value] as const, ([worldId, channelId, , userId]) => {
+const storageScope = computed(() => hostMode.value === 'workbench' && props.workbenchScope || props.channelId)
+watch(() => [props.worldId, storageScope.value, hostMode.value, currentUserId.value] as const, ([worldId, channelId, , userId]) => {
   if (!mounted) return
   flushPersist()
   void restoreWindows(worldId, channelId, userId)
@@ -777,7 +781,7 @@ onMounted(() => {
   mounted = true
   if (hostMode.value === 'stage') window.addEventListener('message', handleTakeoverMessage)
   if (hostMode.value === 'viewport') chatEvent.on('internal-surface-floating-open' as any, handleInternalSurfaceFloatingOpen as any)
-  void restoreWindows(props.worldId, props.channelId, currentUserId.value)
+  void restoreWindows(props.worldId, storageScope.value, currentUserId.value)
 })
 onBeforeUnmount(() => {
   flushPersist()
@@ -792,7 +796,7 @@ defineExpose({ openResource, openCustomWindow, updateCustomWindow, setWindowHidd
 
 <template>
   <Teleport to="body" :disabled="hostMode === 'stage'">
-    <div ref="hostRef" class="theater-floating-host" :class="`theater-floating-host--${hostMode}`" aria-label="小剧场浮窗层">
+    <div v-show="visible" ref="hostRef" class="theater-floating-host" :class="`theater-floating-host--${hostMode}`" aria-label="小剧场浮窗层">
     <section
       v-for="item in windows"
       v-show="!item.hidden"

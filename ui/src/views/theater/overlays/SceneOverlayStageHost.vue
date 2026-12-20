@@ -51,18 +51,25 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/*
+ * The layer containers must not create stacking contexts (no z-index / opacity /
+ * transform / isolation here): a stacking context is an isolated blend group, which would
+ * make every binding's mix-blend-mode blend only with the empty layer instead of the
+ * scene. The z-index therefore sits on each effect host, keeping the same order
+ * relative to characters while blending with the background beneath.
+ */
 .scene-overlay-layer {
   position: absolute;
   inset: 0;
   overflow: hidden;
   pointer-events: none;
 }
-.scene-overlay-below-characters { z-index: 5; }
-.scene-overlay-above-characters { z-index: 8980; }
 .scene-overlay-layer :deep(.scene-overlay-effect-host) {
   position: absolute;
   inset: 0;
   overflow: hidden;
   pointer-events: none;
 }
+.scene-overlay-below-characters :deep(.scene-overlay-effect-host) { z-index: 5; }
+.scene-overlay-above-characters :deep(.scene-overlay-effect-host) { z-index: 8980; }
 </style>

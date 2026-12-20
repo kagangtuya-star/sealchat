@@ -2,6 +2,7 @@
   "extends": "@tsconfig/node18/tsconfig.json",
   "include": [
     "vite.config.*",
+    "build/**/*.ts",
     "vitest.config.*",
     "cypress.config.*",
     "nightwatch.conf.*",

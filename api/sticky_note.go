@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -93,26 +92,6 @@ func ensureStickyNoteChannelMembership(userID, channelID string) error {
 		return errors.New("仅频道成员可操作便签")
 	}
 	return err
-}
-
-func parseStickyNoteUserIDs(raw string) map[string]struct{} {
-	return service.ParseStickyNoteUserIDs(raw)
-}
-
-func buildStickyNoteUserIDs(ids map[string]struct{}) string {
-	if len(ids) == 0 {
-		return "[]"
-	}
-	list := make([]string, 0, len(ids))
-	for id := range ids {
-		list = append(list, id)
-	}
-	sort.Strings(list)
-	encoded, err := json.Marshal(list)
-	if err != nil {
-		return "[]"
-	}
-	return string(encoded)
 }
 
 func canViewStickyNote(note *model.StickyNoteModel, userID string) bool {
@@ -985,28 +964,19 @@ func apiStickyNotePushRest(c *fiber.Ctx) error {
 		return c.Status(404).JSON(fiber.Map{"error": "note not found"})
 	}
 
-	if note.Visibility != model.StickyNoteVisibilityAll {
-		viewerSet := parseStickyNoteUserIDs(note.ViewerIDs)
-		for _, id := range req.TargetUserIDs {
-			id = strings.TrimSpace(id)
-			if id == "" {
-				continue
-			}
-			viewerSet[id] = struct{}{}
-		}
-		visibility := note.Visibility
-		if visibility != model.StickyNoteVisibilityViewers {
-			visibility = model.StickyNoteVisibilityViewers
-		}
-		updates := map[string]interface{}{
-			"visibility": visibility,
-			"viewer_ids": buildStickyNoteUserIDs(viewerSet),
-			"updated_at": time.Now(),
-		}
-		if err := model.StickyNoteUpdate(note.ID, updates); err != nil {
-			return c.Status(500).JSON(fiber.Map{"error": err.Error()})
-		}
-		note, _ = model.StickyNoteGet(noteID)
+	user := getStickyNoteUser(c)
+	if user == nil {
+		return c.SendStatus(401)
+	}
+	req.TargetUserIDs, err = service.PrepareStickyNotePush(note, user.ID, req.TargetUserIDs, true)
+	if errors.Is(err, service.ErrWorldPermission) {
+		return c.SendStatus(403)
+	}
+	if errors.Is(err, service.ErrStickyNoteConflict) {
+		return c.SendStatus(409)
+	}
+	if err != nil {
+		return c.SendStatus(500)
 	}
 
 	note.LoadCreator()
@@ -1109,6 +1079,13 @@ func apiStickyNotePushWs(ctx *ChatContext, data *struct {
 		return nil, fmt.Errorf("note not found")
 	}
 
+	if ctx.IsReadOnly() || ctx.User == nil || ctx.ConnInfo == nil || ctx.ConnInfo.ChannelId != note.ChannelID {
+		return nil, errors.New("PERMISSION_DENIED")
+	}
+	data.TargetUserIDs, err = service.PrepareStickyNotePush(note, ctx.User.ID, data.TargetUserIDs, false)
+	if err != nil {
+		return nil, errors.New("PERMISSION_DENIED")
+	}
 	note.LoadCreator()
 
 	// 推送到指定用户

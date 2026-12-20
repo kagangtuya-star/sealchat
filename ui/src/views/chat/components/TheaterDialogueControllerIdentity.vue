@@ -53,7 +53,7 @@ defineExpose({ open })
   <div v-if="state?.controller.enabled && state.controller.sharedIdentityId" class="controller-identity">
     <div><strong>全局对话框</strong><small>世界级系统角色</small></div>
     <n-button size="small" :disabled="!state.canManage" @click="open">小剧场演出设定</n-button>
-    <TheaterPresentationEditorModal v-if="state.template" v-model:show="show" mode="controller" :presentation="state.template.presentation" :controller-template="state.template" :world-template="null" :channel-id="channelId" :identity-id="state.controller.sharedIdentityId" preview-name="实际发言角色" :applying="saving" @apply-controller="save" />
+    <TheaterPresentationEditorModal v-if="state.template" v-model:show="show" mode="controller" :presentation="state.template.presentation" :controller-template="state.template" :world-template="null" :world-id="worldId" :channel-id="channelId" :identity-id="state.controller.sharedIdentityId" preview-name="实际发言角色" :applying="saving" @apply-controller="save" />
   </div>
   <div v-if="failed" role="alert">全局对话框读取失败 <n-button text @click="load">重试</n-button></div>
 </template>

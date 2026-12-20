@@ -435,9 +435,7 @@ func AdminUserCreate(c *fiber.Ctx) error {
 	user.RoleIds = roleIds
 
 	// 加入默认公共世界
-	if world, err := service.GetOrCreateDefaultWorld(); err == nil {
-		_, _ = service.WorldJoin(world.ID, user.ID, model.WorldRoleMember)
-	}
+	_ = service.JoinDefaultWorld(user.ID)
 
 	return c.JSON(fiber.Map{
 		"message": "用户创建成功",
@@ -652,8 +650,6 @@ func AdminUserBatchCreate(c *fiber.Ctx) error {
 	}
 
 	createdCount := 0
-	// 预先获取默认世界
-	defaultWorld, _ := service.GetOrCreateDefaultWorld()
 	for _, r := range toCreate {
 		user, err := model.UserCreate(r.Username, r.Password, r.Nickname)
 		if err != nil {
@@ -673,15 +669,13 @@ func AdminUserBatchCreate(c *fiber.Ctx) error {
 			continue
 		}
 		// 加入默认公共世界
-		if defaultWorld != nil {
-			if _, err := service.WorldJoin(defaultWorld.ID, user.ID, model.WorldRoleMember); err != nil {
-				importErrors = append(importErrors, BatchImportError{
-					Row:      r.Row,
-					Username: r.Username,
-					Error:    "创建后加入默认世界失败: " + err.Error(),
-				})
-				continue
-			}
+		if err := service.JoinDefaultWorld(user.ID); err != nil {
+			importErrors = append(importErrors, BatchImportError{
+				Row:      r.Row,
+				Username: r.Username,
+				Error:    "创建后加入默认世界失败: " + err.Error(),
+			})
+			continue
 		}
 		createdCount++
 	}

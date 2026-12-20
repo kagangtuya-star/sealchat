@@ -291,7 +291,8 @@ async function run() {
     assert.deepEqual(both(), [false, false], 'global disable overrides viewer surfaces')
 
     const surface = readSfc('StageSurfaceIframe.vue')
-    assert.match(surface.template.content, /:interactive="interactive"[\s\S]*:block-focus="!interactive"/, 'non-interactive surfaces also block focus/inert')
+    assert.match(surface.template.content, /:interactive="!replayMode && interactive"/, 'replay never enables surface interaction')
+    assert.match(surface.template.content, /:block-focus="replayMode \|\| !interactive"/, 'replay and non-interactive surfaces also block focus')
     const styles = app.styles.map(style => style.content).join('\n')
     assert.match(styles, /\.is-iframe-interaction-disabled :deep\(\.theater-iframe-visual-object\)/, 'normal webpages stay disabled by the viewport rule')
     assert.match(styles, /\.is-iframe-interaction-disabled :deep\(\.theater-iframe-visual-object \*\) \{ pointer-events: none !important; \}/)

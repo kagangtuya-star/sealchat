@@ -28,7 +28,7 @@ export function resolveCustomizationContext(route: RouteContext, chat: Customiza
   const routeWorld = text(route.params.worldId)
   const routeChannel = text(route.params.channelId)
   const slug = text(route.params.slug)
-  if (route.meta.internalSurface === true) return { ...ctx, surface: 'internal' }
+  if (route.meta.internalSurface === true || route.meta.replayPublic === true) return { ...ctx, surface: 'internal' }
   switch (route.name) {
     case 'user-signin': case 'user-signup': case 'user-password-reset': case 'password-recovery': case 'mcp-oauth-consent': case 'connect-authorize':
       ctx.surface = 'auth'; break

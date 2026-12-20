@@ -7,6 +7,7 @@ import (
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"golang.org/x/image/draw"
 	"golang.org/x/image/webp"
+	"golang.org/x/sync/singleflight"
 
 	"sealchat/model"
 	"sealchat/service"
@@ -28,6 +30,8 @@ const (
 	// WebP quality for thumbnails
 	thumbWebpQuality = 65
 )
+
+var thumbGeneration singleflight.Group
 
 // AttachmentThumb returns a thumbnail version of an image attachment
 // GET /api/v1/attachment/:id/thumb?size=150
@@ -51,8 +55,13 @@ func AttachmentThumb(c *fiber.Ctx) error {
 			"message": "附件不存在",
 		})
 	}
-	if att.IsTTSManaged() {
+	if att.IsTTSManaged() || att.IsScreenManaged() {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"message": "附件不存在"})
+	}
+
+	managed := att.IsChannelManaged()
+	if managed && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(att.MimeType)), "image/") {
+		return AttachmentGet(c)
 	}
 
 	// If original is small enough, just serve it directly
@@ -65,30 +74,86 @@ func AttachmentThumb(c *fiber.Ctx) error {
 		return AttachmentGet(c)
 	}
 
-	// Check if thumbnail is already cached
-	thumbPath := getThumbCachePath(attachmentID, size)
-	if _, err := os.Stat(thumbPath); err == nil {
-		// Thumbnail exists, serve it
-		setThumbCacheHeaders(c)
-		return c.SendFile(thumbPath)
+	cacheKey := attachmentID
+	if managed {
+		cacheKey = channelManagedThumbCacheKey(&att)
 	}
 
-	// Need to generate thumbnail
-	originalPath, err := getAttachmentPath(&att)
+	thumbPath := getThumbCachePath(cacheKey, size)
+	_, err, _ := thumbGeneration.Do(thumbPath, func() (any, error) {
+		if info, err := os.Stat(thumbPath); err == nil && info.Size() > 0 {
+			return nil, nil
+		}
+		originalPath, cleanup, err := resolveAttachmentThumbSource(c, &att)
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		// Older managed PNGs were stored without an animation flag.
+		if managed && att.MimeType == "image/png" {
+			f, err := os.Open(originalPath)
+			if err != nil {
+				return nil, err
+			}
+			animated := hasAPNGControl(f)
+			f.Close()
+			if animated {
+				return nil, fmt.Errorf("preserve animated PNG")
+			}
+		}
+		return nil, generateThumbnail(originalPath, thumbPath, size)
+	})
+	if err != nil || sendThumbFile(c, thumbPath, managed) != nil {
+		return AttachmentGet(c)
+	}
+	return nil
+}
+
+func sendThumbFile(c *fiber.Ctx, thumbPath string, managed bool) error {
+	data, err := os.ReadFile(thumbPath)
 	if err != nil {
-		// Can't access original, fall back to serving it directly
-		return AttachmentGet(c)
+		return err
+	}
+	setAttachmentThumbHeaders(c, managed)
+	return c.Send(data)
+}
+
+func channelManagedThumbCacheKey(att *model.AttachmentModel) string {
+	if len(att.Hash) > 0 {
+		return fmt.Sprintf("cm_%s_%s", att.ID, hex.EncodeToString(att.Hash))
+	}
+	return fmt.Sprintf("cm_%s_%d", att.ID, att.UpdatedAt.UnixNano())
+}
+
+func resolveAttachmentThumbSource(c *fiber.Ctx, att *model.AttachmentModel) (string, func(), error) {
+	if path, err := getAttachmentPath(att); err == nil {
+		return path, func() {}, nil
+	} else if !att.IsChannelManaged() || att.StorageType != model.StorageS3 {
+		return "", func() {}, err
 	}
 
-	// Generate thumbnail
-	if err := generateThumbnail(originalPath, thumbPath, size); err != nil {
-		// Generation failed, serve original
-		return AttachmentGet(c)
+	reader, err := service.OpenAttachmentRead(c.Context(), att)
+	if err != nil {
+		return "", func() {}, err
 	}
+	defer reader.Close()
 
-	// Serve the generated thumbnail
-	setThumbCacheHeaders(c)
-	return c.SendFile(thumbPath)
+	temp, err := os.CreateTemp("", "sealchat-thumb-src-*")
+	if err != nil {
+		return "", func() {}, err
+	}
+	tempPath := temp.Name()
+	cleanup := func() { _ = os.Remove(tempPath) }
+	if _, err := io.Copy(temp, reader); err != nil {
+		_ = temp.Close()
+		cleanup()
+		return "", func() {}, err
+	}
+	if err := temp.Close(); err != nil {
+		cleanup()
+		return "", func() {}, err
+	}
+	return tempPath, cleanup, nil
 }
 
 // thumbnailSizeFromQuery parses the size parameter (default 150, clamped to 50..400).
@@ -223,12 +288,33 @@ func generateThumbnail(srcPath, dstPath string, maxSize int) error {
 		return fmt.Errorf("unable to encode WebP: %w", encodeErr)
 	}
 
-	// Write to file
-	return os.WriteFile(dstPath, webpData, 0644)
+	// Publish only complete files, including to readers in other processes.
+	tmp, err := os.CreateTemp(filepath.Dir(dstPath), ".thumb-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(webpData)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), dstPath)
 }
 
 // setThumbCacheHeaders sets appropriate cache headers for thumbnails
 func setThumbCacheHeaders(c *fiber.Ctx) {
-	c.Set("Cache-Control", "public, max-age=31536000, immutable")
+	setAttachmentThumbHeaders(c, false)
+}
+
+func setAttachmentThumbHeaders(c *fiber.Ctx, managed bool) {
+	if managed {
+		c.Set("Cache-Control", "no-store")
+	} else {
+		c.Set("Cache-Control", "public, max-age=31536000, immutable")
+	}
 	c.Set("Content-Type", "image/webp")
+	c.Set("X-Content-Type-Options", "nosniff")
 }

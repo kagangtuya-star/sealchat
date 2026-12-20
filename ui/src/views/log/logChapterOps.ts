@@ -201,10 +201,3 @@ export const sourceFlags = (source: LogSourceSpec): LogSourceFlag[] => [
   { key: 'archived', text: source.includeArchived ? '含归档' : '不含归档', notable: source.includeArchived },
   { key: 'quote', text: source.showQuoteContent ? '显示引用' : '隐藏引用', notable: !!source.showQuoteContent },
 ];
-
-/** 频道的稳定色相，用于区分同一章节中来自不同频道的片段。 */
-export const channelHue = (channelId: string) => {
-  let h = 0;
-  for (let i = 0; i < channelId.length; i++) h = (h * 31 + channelId.charCodeAt(i)) % 360;
-  return h;
-};

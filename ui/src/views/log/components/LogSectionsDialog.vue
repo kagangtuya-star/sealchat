@@ -8,10 +8,9 @@ import { useMediaQuery } from '@vueuse/core';
 import { GripVertical, Plus, Stack2, X } from '@vicons/tabler';
 import { describeLogError, fetchChannelIdentitiesForLog, type LogIdentityOption, type LogSourceRangeCheck } from '@/services/log/logApi';
 import { listWorldChannels, type LogWorldChannel } from '@/services/log/logMessageCommands';
-import type { LogDraft, LogSection, LogSourceSpec } from '@/types/log';
+import type { LogChannelMark, LogDraft, LogSection, LogSourceSpec } from '@/types/log';
 import { newSection, uuid } from '../logDraftOps';
 import {
-  channelHue,
   chapterTitle,
   chapterViews,
   continuationSourceRange,
@@ -31,6 +30,8 @@ import {
 } from '../logChapterOps';
 import { useOutlineDrag, type OutlineDragKind, type OutlineDropTarget } from '../composables/useOutlineDrag';
 import LogSourceInspector from './LogSourceInspector.vue';
+import LogChannelDots from './LogChannelDots.vue';
+import { isMultiChannel, sectionChannels, setChannelMark } from '../logChannels';
 
 const props = defineProps<{
   show: boolean;
@@ -40,6 +41,11 @@ const props = defineProps<{
   worldId: string;
   canManage: boolean;
   currentSectionId?: string | null;
+  /** 服务端支持多频道合并来源（capabilities.supportsMultiChannelSources）。 */
+  multiChannelSupported?: boolean;
+  channelSequenceSupported?: boolean;
+  /** 可编辑草稿；频道标识（channelMarks）属于草稿外观。 */
+  canEditDraft?: boolean;
 }>();
 const emit = defineEmits<{
   (e: 'update:show', v: boolean): void;
@@ -107,7 +113,8 @@ const loadIdentities = async (channelId: string) => {
   }
 };
 const identityOptions = (s: LogSection) => {
-  const known = identityCache.value[s.source.channelId] || [];
+  // 合并多频道：角色筛选在所有来源频道的角色中选择。
+  const known = sectionChannels(s.source).flatMap((id) => identityCache.value[id] || []);
   const opts = known.map((i) => ({ label: i.displayName || i.id, value: i.id }));
   for (const id of s.source.identityIds) if (!opts.some((o) => o.value === id)) opts.push({ label: id, value: id });
   return opts;
@@ -139,7 +146,7 @@ const selectedChapterKey = computed(() => resolved.value?.chapter.key || null);
 const selectSection = (id: string) => {
   selection.value = { kind: 'section', id };
   const s = props.draft.sections.find((x) => x.id === id);
-  if (s) void loadIdentities(s.source.channelId);
+  if (s) sectionChannels(s.source).forEach((id) => void loadIdentities(id));
 };
 const selectChapter = (v: LogChapterView) => {
   if (v.sections.length === 1) selectSection(v.sections[0].id);
@@ -227,8 +234,17 @@ const continueSection = (id: string) => {
 const onRenameChapter = (key: string, title: string) => commit(renameChapter(layout.value, key, title.slice(0, 200)), `chapter:${key}:title`);
 const onRenameSection = (id: string, title: string) => mutateSection(id, (x) => (x.title = title.slice(0, 200)), 'title');
 const onPatchSource = (id: string, patch: Partial<LogSourceSpec>) => {
-  mutateSection(id, (x) => Object.assign(x.source, patch));
+  mutateSection(id, (x) => {
+    Object.assign(x.source, patch);
+    // 回到单个频道时恢复旧格式，不留下 channelIds 键。
+    if (!x.source.channelIds) delete x.source.channelIds;
+    if (!isMultiChannel(x.source) || x.source.mergeMode !== 'channel') delete x.source.mergeMode;
+  });
   if (patch.channelId) void loadIdentities(patch.channelId);
+  patch.channelIds?.forEach((ch) => void loadIdentities(ch));
+};
+const onSetChannelMark = (channelId: string, mark: LogChannelMark | null, mergeKey?: string) => {
+  props.update((d) => setChannelMark(d, channelId, mark), mergeKey ? { mergeKey } : undefined);
 };
 const onDetach = (id: string) => {
   const s = props.draft.sections.find((x) => x.id === id);
@@ -421,7 +437,6 @@ const dropHint = computed(() => drag.dragging.value?.kind === 'section');
                       'is-dragged': isDragging('section', s.id),
                       'is-single': v.sections.length === 1,
                     }"
-                    :style="{ '--hue': channelHue(s.source.channelId) }"
                     @click="selectSection(s.id)"
                   >
                     <button
@@ -436,11 +451,11 @@ const dropHint = computed(() => drag.dragging.value?.kind === 'section');
                     >
                       <n-icon :component="GripVertical" size="14" />
                     </button>
-                    <i class="log-arr__dot" aria-hidden="true" />
+                    <LogChannelDots :channels="sectionChannels(s.source)" :channel-name="channelName" :marks="draft.channelMarks" />
                     <span class="log-arr__frag-main">
                       <span v-if="v.sections.length > 1" class="log-arr__frag-name">{{ label(s) }}</span>
                       <span class="log-arr__frag-meta">
-                        <span class="log-arr__channel">{{ channelName(s.source.channelId) }}</span>
+                        <span class="log-arr__channel" :title="sectionChannels(s.source).map(channelName).join('、')">{{ isMultiChannel(s.source) ? `${s.source.mergeMode === 'channel' ? '串联' : '合并'} ${sectionChannels(s.source).length} 个频道` : channelName(s.source.channelId) }}</span>
                         <span class="log-arr__range">{{ formatSourceRange(s.source) }}</span>
                       </span>
                     </span>
@@ -489,6 +504,10 @@ const dropHint = computed(() => drag.dragging.value?.kind === 'section');
             :channel-name="channelName"
             :channel-known="channelKnown"
             :identity-options="identityOptions"
+            :multi-channel-supported="multiChannelSupported"
+            :channel-sequence-supported="channelSequenceSupported"
+            :channel-marks="draft.channelMarks"
+            :can-edit-draft="canEditDraft ?? canManage"
             :element-count="elementCount"
             :check-source-range="checkSourceRange"
             @back="selection = null"
@@ -498,6 +517,7 @@ const dropHint = computed(() => drag.dragging.value?.kind === 'section');
             @rename-chapter="onRenameChapter"
             @rename-section="onRenameSection"
             @patch-source="onPatchSource"
+            @set-channel-mark="onSetChannelMark"
             @add-source="addSource"
             @continue-section="continueSection"
             @detach-section="onDetach"
@@ -841,15 +861,6 @@ const dropHint = computed(() => drag.dragging.value?.kind === 'section');
 .log-arr__frag.is-single {
   min-height: 26px;
   padding-top: 0;
-}
-
-.log-arr__dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: hsl(var(--hue) 62% 52%);
-  box-shadow: 0 0 0 2px color-mix(in srgb, hsl(var(--hue) 62% 52%) 22%, transparent);
 }
 
 .log-arr__frag-main {

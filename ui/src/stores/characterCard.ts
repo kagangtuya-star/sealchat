@@ -192,7 +192,7 @@ export const useCharacterCardStore = defineStore('characterCard', () => {
   const cardListRequests = new Map<string, number>();
   const cardListLoading = ref<Record<string, boolean>>({});
   const activeCardRequests = new Map<string, number>();
-  const activeCardIdentities = new Map<string, string | undefined>();
+  const activeCardIdentities = new Map<string, { identityId?: string; confirmedCardId: string }>();
   const activeCardLoadState = ref<Record<string, 'idle' | 'loading' | 'ready' | 'error'>>({});
   let cardSession = 0;
   // Active card data per channel (from character.get)
@@ -1056,7 +1056,7 @@ export const useCharacterCardStore = defineStore('characterCard', () => {
         if (hasCard) activeCards.value[channelId] = cardData;
         else delete activeCards.value[channelId];
         activeCardLoadState.value[channelId] = 'ready';
-        activeCardIdentities.set(channelId, identityId);
+        activeCardIdentities.set(channelId, { identityId, confirmedCardId: String(resp.data.id || '').trim() });
         void broadcastOnlineActiveCard(channelId).catch((error) => {
           console.warn('[CharacterCard] Failed to update online active card', error);
         });
@@ -1910,7 +1910,7 @@ export const useCharacterCardStore = defineStore('characterCard', () => {
     const session = cardSession;
     const needsCard = () => displayStore.settings.onlineCharacterCardsEnabled || displayStore.settings.characterCardBadgeEnabled;
     const isReady = () => activeCardLoadState.value[channelId] === 'ready'
-      && activeCardIdentities.get(channelId) === chatStore.getActiveIdentity(channelId)?.id;
+      && activeCardIdentities.get(channelId)?.identityId === chatStore.getActiveIdentity(channelId)?.id;
     if (needsCard() && !isReady()) {
       if (activeCardLoadState.value[channelId] !== 'loading') void getActiveCard(channelId);
       return undefined;
@@ -1931,19 +1931,20 @@ export const useCharacterCardStore = defineStore('characterCard', () => {
     if (needsCard() && !isReady()) return undefined;
     const identity = chatStore.getActiveIdentity(channelId);
     if (!identity?.id) return undefined;
-    const isOocIdentity = chatStore.getIdentityIcOocMode(channelId, identity.id) === 'ooc';
+    // OOC keeps the entire last IC snapshot, not just its name and identity ID.
+    if (chatStore.getIdentityIcOocMode(channelId, identity.id) === 'ooc') return undefined;
     const ownUserId = String(identity.userId || getUserId());
-    const retainedIdentity = isOocIdentity
-      ? snapshotStore.getChannelItems(channelId).find((item) => (
-        item.userId === ownUserId && chatStore.getIdentityIcOocMode(channelId, item.identityId) !== 'ooc'
-      ))
-      : null;
-    if (isOocIdentity && !retainedIdentity) return undefined;
-    const snapshotIdentityId = retainedIdentity?.identityId || identity.id;
-    const snapshotIdentity = retainedIdentity?.data.identity;
     const active = activeCards.value[channelId];
     const variant = chatStore.getActiveIdentityVariant(channelId, identity.id);
     const cardId = getActiveCardId(channelId);
+    if (needsCard()) {
+      const bound = getBoundCardId(identity.id, identity.sharedIdentityId);
+      // A name match is useful in the editor, but cannot prove a binding.
+      if (bound && (bound !== activeCardIdentities.get(channelId)?.confirmedCardId || bound !== cardId)) return undefined;
+      if (!bound && cardId && chatStore.getScopedChannelIdentities?.(channelId).some(other =>
+        other.id !== identity.id && getBoundCardId(other.id, other.sharedIdentityId) === cardId,
+      )) return undefined;
+    }
     const templateBinding = cardId ? templateStore.getBinding(channelId, cardId) : null;
     const templateText = cardId && active
       ? templateStore.resolveCardTemplate(channelId, cardId, active.type, active.templateText || '')
@@ -1959,26 +1960,22 @@ export const useCharacterCardStore = defineStore('characterCard', () => {
     const sourceUpdatedAt = rawSourceUpdatedAt > 0 && rawSourceUpdatedAt < 1_000_000_000_000
       ? rawSourceUpdatedAt * 1000
       : rawSourceUpdatedAt;
-    const displayName = String(snapshotIdentity?.displayName || variant?.displayName || identity.displayName || '').trim();
-    const color = String(snapshotIdentity?.color || variant?.color || identity.color || '').trim();
-    const avatarAttachmentId = String(snapshotIdentity?.avatarAttachmentId || variant?.avatarAttachmentId || identity.avatarAttachmentId || '').trim();
-    const avatarDecorations = Array.isArray(snapshotIdentity?.avatarDecorations)
-      ? snapshotIdentity.avatarDecorations
-      : Array.isArray((variant as any)?.appearance?.avatarDecorations)
-        ? (variant as any).appearance.avatarDecorations
-        : Array.isArray(identity.avatarDecorations)
-          ? identity.avatarDecorations
-          : [];
+    const displayName = String(variant?.displayName || identity.displayName || '').trim();
+    const color = String(variant?.color || identity.color || '').trim();
+    const avatarAttachmentId = String(variant?.avatarAttachmentId || identity.avatarAttachmentId || '').trim();
+    const avatarDecorations = Array.isArray((variant as any)?.appearance?.avatarDecorations)
+      ? (variant as any).appearance.avatarDecorations
+      : Array.isArray(identity.avatarDecorations) ? identity.avatarDecorations : [];
     const includeCard = displayStore.settings.onlineCharacterCardsEnabled && !!active;
-    const includeBadge = displayStore.settings.characterCardBadgeEnabled && !!active && !isNarratorIdentity(channelId, snapshotIdentityId);
+    const includeBadge = displayStore.settings.characterCardBadgeEnabled && !!active && !isNarratorIdentity(channelId, identity.id);
     return {
-      identityId: snapshotIdentityId,
+      identityId: identity.id,
       sourceType: 'client',
       sourceCardId: cardId,
       sourceUpdatedAt,
       data: {
         identity: {
-          id: snapshotIdentityId,
+          id: identity.id,
           userId: ownUserId,
           displayName,
           color,

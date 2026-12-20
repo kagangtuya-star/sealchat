@@ -1,0 +1,95 @@
+{
+  "comment": "Shared Channel App v1 contract fixture. Read by CLI tests/contract.test.ts and SealChat Go tests via ui/channel-sdk; change both sides together.",
+  "errorCodes": [
+    "ORIGIN_DENIED", "HANDSHAKE_FAILED", "SESSION_EXPIRED", "CONTEXT_CHANGED",
+    "CAPABILITY_DENIED", "PERMISSION_DENIED", "INVALID_PARAMS", "NOT_FOUND",
+    "REVISION_CONFLICT", "QUOTA_EXCEEDED", "PAYLOAD_TOO_LARGE", "RATE_LIMITED",
+    "WS_OFFLINE", "TIMEOUT", "INTERNAL_ERROR", "NOT_SUPPORTED",
+    "USER_CONTEXT_REQUIRED", "CHANNEL_CONTEXT_REQUIRED", "RUNTIME_BUSY", "CONFIG_REQUIRED", "APP_ERROR",
+    "READ_ONLY", "CALL_DEPTH_EXCEEDED", "CALL_CYCLE_DETECTED", "APP_NOT_FOUND", "APP_AMBIGUOUS", "APP_DISABLED",
+    "APP_NOT_READY", "INSTANCE_NOT_FOUND", "INSTANCE_MISMATCH", "APP_BINDING_STALE", "APP_DEPENDENCY_MISSING",
+    "APP_VERSION_INCOMPATIBLE", "APP_METHOD_NOT_FOUND", "APP_METHOD_NOT_EXPORTED", "APP_STORAGE_DENIED", "APP_EVENT_DENIED",
+    "IDEMPOTENCY_CONFLICT", "RESULT_UNKNOWN"
+  ],
+  "frontendCapabilities": [
+    "context.read", "user.read", "members.read", "world.admins.read", "characters.read", "characterCard.read", "characterCard.write",
+    "permissions.read", "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send", "attachments.upload",
+    "attachments.read", "attachments.replace", "attachments.delete", "attachments.manage",
+    "theater.dialogue.subscribe", "theater.character.read",
+    "notes.read", "notes.write", "notes.push", "clues.read", "clues.write", "clues.publish",
+    "notifications.read", "notifications.show", "notifications.push", "backend.call"
+  ],
+  "backendCapabilities": [
+    "realtime", "state", "permissions.read", "members.read", "storage.read", "storage.write", "events.subscribe", "events.publish", "messages.send",
+    "secrets.read", "net.fetch", "net.websocket", "external.rest", "external.ws", "platform.reverse"
+  ],
+  "threeVersion": "0.185.1",
+  "manifests": {
+    "valid": [
+      { "name": "minimal", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "hello", "name": "Hello", "frontend": { "entry": "frontend/index.html" } } },
+      { "name": "full", "manifest": {
+        "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "com.example.board_1", "name": "Board", "version": "1.2.3",
+        "frontend": { "entry": "frontend/index.html", "capabilities": ["context.read", "storage.read", "storage.write", "events.publish", "events.subscribe", "backend.call"] },
+        "backend": { "entry": "backend/worker.js", "defaultScope": "world", "activation": "on-demand", "subscriptions": ["turn:end"], "capabilities": ["storage.read", "secrets.read"] },
+        "configSchema": { "apiBase": { "type": "string", "default": "https://example.com" }, "token": { "type": "string", "secret": true, "required": true }, "rounds": { "type": "number", "default": 3 }, "debug": { "type": "boolean" } },
+        "network": { "origins": ["https://api.example.com", "http://127.0.0.1:8080"] },
+        "builtins": { "three": "0.185.1" }
+      } },
+      { "name": "interop exports and imports", "manifest": {
+        "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "demo.character", "name": "Character",
+        "frontend": { "entry": "frontend/index.html" },
+        "backend": { "entry": "backend/worker.js", "capabilities": ["storage.read", "storage.write"] },
+        "interop": {
+          "apiVersion": "1.2.0",
+          "exports": {
+            "rpc": {
+              "character.get": { "access": "read", "description": "查询角色", "inputSchema": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string", "maxLength": 64 } }, "additionalProperties": false } },
+              "character.damage": { "access": "write" }
+            },
+            "storage": [{ "prefix": "public/", "access": "read" }, { "prefix": "shared/inventory/", "access": "readwrite" }],
+            "events": ["character.changed"]
+          },
+          "imports": { "demo.inventory": { "apiVersion": "^1.0.0", "storage": [{ "prefix": "public/", "access": "read" }] } }
+        }
+      } },
+      { "name": "interop imports only", "manifest": {
+        "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "demo.battle", "name": "Battle", "frontend": { "entry": "frontend/index.html" },
+        "interop": { "imports": { "demo.character": { "required": true, "apiVersion": "~1.2.0", "rpc": ["character.get"], "events": ["character.changed"] } } }
+      } }
+    ],
+    "invalid": [
+      { "name": "unknown top-level field", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "permissions": [] } },
+      { "name": "schema version", "manifest": { "schemaVersion": 2, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" } } },
+      { "name": "kind", "manifest": { "schemaVersion": 1, "kind": "iform", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" } } },
+      { "name": "id characters", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "a/b", "name": "X", "frontend": { "entry": "frontend/index.html" } } },
+      { "name": "empty name", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "  ", "frontend": { "entry": "frontend/index.html" } } },
+      { "name": "missing frontend", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X" } },
+      { "name": "unknown frontend capability", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html", "capabilities": ["root.shell"] } } },
+      { "name": "duplicate capability", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html", "capabilities": ["storage.read", "storage.read"] } } },
+      { "name": "state with raw frontend access", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html", "capabilities": ["storage.read"] }, "backend": { "entry": "backend/worker.js", "capabilities": ["state"] } } },
+      { "name": "backend-only capability on frontend", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html", "capabilities": ["secrets.read"] } } },
+      { "name": "backend entry", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "backend": { "entry": "backend/main.js" } } },
+      { "name": "backend scope", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "backend": { "entry": "backend/worker.js", "defaultScope": "user" } } },
+      { "name": "backend topic", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "backend": { "entry": "backend/worker.js", "subscriptions": ["bad topic"] } } },
+      { "name": "config type", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "configSchema": { "a": { "type": "object" } } } },
+      { "name": "secret default", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "configSchema": { "token": { "type": "string", "secret": true, "default": "leak" } } } },
+      { "name": "config default mismatch", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "configSchema": { "n": { "type": "number", "default": "3" } } } },
+      { "name": "network origin path", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "network": { "origins": ["https://api.example.com/v1"] } } },
+      { "name": "builtin version", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "builtins": { "three": "0.150.0" } } },
+      { "name": "unknown builtin", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "builtins": { "react": "18" } } },
+      { "name": "interop exports without apiVersion", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "interop": { "exports": { "events": ["a"] } } } },
+      { "name": "interop prerelease version", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "interop": { "apiVersion": "1.0.0-beta" } } },
+      { "name": "interop rpc access", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "backend": { "entry": "backend/worker.js" }, "interop": { "apiVersion": "1.0.0", "exports": { "rpc": { "m": { "access": "admin" } } } } } },
+      { "name": "interop rpc export without backend", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "interop": { "apiVersion": "1.0.0", "exports": { "rpc": { "m": { "access": "read" } } } } } },
+      { "name": "interop storage prefix without slash", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "interop": { "apiVersion": "1.0.0", "exports": { "storage": [{ "prefix": "public", "access": "read" }] } } } },
+      { "name": "interop storage wildcard prefix", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "interop": { "apiVersion": "1.0.0", "exports": { "storage": [{ "prefix": "pub*/", "access": "read" }] } } } },
+      { "name": "interop storage empty prefix", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "interop": { "apiVersion": "1.0.0", "exports": { "storage": [{ "prefix": "", "access": "read" }] } } } },
+      { "name": "interop schema ref", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "backend": { "entry": "backend/worker.js" }, "interop": { "apiVersion": "1.0.0", "exports": { "rpc": { "m": { "access": "read", "inputSchema": { "$ref": "https://example.com/s.json" } } } } } } },
+      { "name": "interop schema unknown keyword", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "backend": { "entry": "backend/worker.js" }, "interop": { "apiVersion": "1.0.0", "exports": { "rpc": { "m": { "access": "read", "inputSchema": { "type": "object", "x-magic": true } } } } } } },
+      { "name": "interop self import", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "interop": { "imports": { "x": { "rpc": ["a"] } } } } },
+      { "name": "interop empty import", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "interop": { "imports": { "y": { "required": true } } } } },
+      { "name": "interop version range", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "interop": { "imports": { "y": { "apiVersion": ">=1.0.0", "rpc": ["a"] } } } } },
+      { "name": "interop unknown import field", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "interop": { "imports": { "y": { "rpc": ["a"], "admin": true } } } } }
+    ]
+  }
+}

@@ -3,7 +3,7 @@ import {
   normalizeTheaterEffectConfig,
   type TheaterEffectKind,
 } from '@/views/theater/effects/theater-effect-types'
-import { normalizeTheaterSequences, type TheaterSequence } from '@/views/theater/sequences/theater-sequence-types'
+import { composition, uniqueItems, worldSequence, type Composition, type WorldSequence } from './composition'
 import { isSafeStageImageUrl, setStageObjectMediaFx, type StageImageRef, type StageObject } from '@/views/theater/shared/stage-types'
 
 export const WORLD_PRESENTATION_MAX_EFFECTS = 64
@@ -11,7 +11,8 @@ export const WORLD_PRESENTATION_MAX_EFFECTS = 64
 export interface WorldPresentationConfig {
   version: 1
   effects: StageObject[]
-  sequences: TheaterSequence[]
+  sequences: WorldSequence[]
+  templates?: Composition[]
 }
 
 const record = (value: unknown): Record<string, unknown> => (
@@ -82,5 +83,6 @@ export const normalizeWorldPresentationConfig = (input: unknown): WorldPresentat
     seen.add(id)
     if (effects.length >= WORLD_PRESENTATION_MAX_EFFECTS) break
   }
-  return { version: 1, effects, sequences: normalizeTheaterSequences(config.sequences) }
+  const templates = uniqueItems(config.templates, composition)
+  return { version: 1, effects, sequences: uniqueItems(config.sequences, worldSequence), ...(templates.length ? { templates } : {}) }
 }

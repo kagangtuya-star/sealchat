@@ -11,6 +11,7 @@ import (
 
 	"github.com/samber/lo"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"sealchat/model"
 	"sealchat/pm"
@@ -710,14 +711,36 @@ func ChannelArchive(channelIDs []string, userID string, includeChildren bool) er
 		return errors.New("没有可归档的频道")
 	}
 
-	return model.GetDB().Transaction(func(tx *gorm.DB) error {
+	err := model.GetDB().Transaction(func(tx *gorm.DB) error {
+		var world model.WorldModel
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", worldID).Take(&world).Error; err != nil {
+			return err
+		}
+		var foreignCount int64
+		if err := tx.Model(&model.ChannelModel{}).Where("id IN ? AND (world_id <> ? OR world_id IS NULL)", targetIDs, worldID).Count(&foreignCount).Error; err != nil {
+			return err
+		}
+		if foreignCount != 0 {
+			return errors.New("仅支持归档同一世界的频道")
+		}
 		if err := tx.Model(&model.ChannelModel{}).
-			Where("id IN ? AND status = ?", targetIDs, model.ChannelStatusActive).
+			Where("id IN ? AND world_id = ? AND status = ?", targetIDs, worldID, model.ChannelStatusActive).
 			Update("status", model.ChannelStatusArchived).Error; err != nil {
 			return err
 		}
+		if world.IsSystemDefault {
+			if found, err := model.RepairWorldDefaultChannel(tx, &world); err != nil {
+				return err
+			} else if !found {
+				return errors.New("系统默认世界需保留至少一个可用的公开频道")
+			}
+		}
 		return setTheaterRoomsStatus(tx, targetIDs, "archived")
 	})
+	if err == nil {
+		RevokeChannelAppExternalChannels(targetIDs)
+	}
+	return err
 }
 
 // ChannelUnarchive 恢复归档频道，世界管理员/拥有者可操作
@@ -823,14 +846,28 @@ func ChannelPermanentDelete(channelIDs []string, userID string) error {
 		}
 	}
 
-	return model.GetDB().Transaction(func(tx *gorm.DB) error {
+	var appInstanceIDs []string
+	err = model.GetDB().Transaction(func(tx *gorm.DB) error {
 		if err := cleanupTheaterChannels(tx, targetIDs); err != nil {
 			return err
+		}
+		// Channel app instances owned by these channels go with their storage;
+		// world instances are not channel-owned and stay.
+		if err := tx.Model(&model.ChannelIFormModel{}).Where("channel_id IN ? AND world_app_id <> ?", targetIDs, "").Pluck("id", &appInstanceIDs).Error; err != nil {
+			return err
+		}
+		if len(appInstanceIDs) > 0 {
+			if err := tx.Unscoped().Where("id IN ?", appInstanceIDs).Delete(&model.ChannelIFormModel{}).Error; err != nil {
+				return err
+			}
 		}
 		if err := model.ChannelIFormStorageDeleteByChannelIDsTx(tx, targetIDs); err != nil {
 			return err
 		}
 		if err := tx.Where("channel_id IN ?", targetIDs).Delete(&model.ChannelCharacterRemarkModel{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("channel_id IN ?", targetIDs).Delete(&model.ChannelWorkbenchDesign{}).Error; err != nil {
 			return err
 		}
 		if err := tx.Where("channel_id IN ?", targetIDs).Delete(&model.ChannelWorkbenchModel{}).Error; err != nil {
@@ -853,6 +890,13 @@ func ChannelPermanentDelete(channelIDs []string, userID string) error {
 		}
 		return nil
 	})
+	if err == nil {
+		for _, instanceID := range appInstanceIDs {
+			StopChannelAppInstance(instanceID)
+		}
+		RevokeChannelAppExternalChannels(targetIDs)
+	}
+	return err
 }
 
 // ArchivedChannelListResult 归档频道列表结果

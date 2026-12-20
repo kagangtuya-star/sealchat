@@ -86,5 +86,5 @@ export const useWorldPresentationPlayback = (getConfig: () => WorldPresentationC
     playbacks.value = []
   })
 
-  return { playbacks, play, stop, previewEffect: runtime.preview }
+  return { playbacks, play, stop, stopEffect: runtime.stop, previewEffect: runtime.preview }
 }

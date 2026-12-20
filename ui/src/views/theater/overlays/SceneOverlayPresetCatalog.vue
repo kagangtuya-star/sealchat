@@ -16,6 +16,7 @@ import type { TheaterSceneOverlayPreset } from './scene-overlay-preset-api'
 
 const props = withDefaults(defineProps<{
   currentOverlayCount: number
+  builtInOnly?: boolean
   maximumOverlayCount?: number
   customPresets?: TheaterSceneOverlayPreset[]
 }>(), {
@@ -142,7 +143,7 @@ const capacityAllows = (overlayCount: number) => (
       @pointercancel="cancelCategoryDrag"
       @lostpointercapture="cancelCategoryDrag"
     >
-      <n-button size="tiny" :type="selectedCategory === 'custom' ? 'primary' : 'default'" :secondary="selectedCategory === 'custom'" @click="selectCategory('custom')">自制</n-button>
+      <n-button v-if="!builtInOnly" size="tiny" :type="selectedCategory === 'custom' ? 'primary' : 'default'" :secondary="selectedCategory === 'custom'" @click="selectCategory('custom')">自制</n-button>
       <n-button size="tiny" :type="selectedCategory === 'all' ? 'primary' : 'default'" :secondary="selectedCategory === 'all'" @click="selectCategory('all')">全部</n-button>
       <n-button
         v-for="category in sceneOverlayPresetCategories"

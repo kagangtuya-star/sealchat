@@ -12,6 +12,7 @@ import { compareStageLayersBottomToTop } from '@/views/theater/stage/stage-layer
 import { readWorldPresentation, saveWorldPresentation } from './world-presentation-api'
 import { createWorldEffect, normalizeWorldPresentationConfig, WORLD_PRESENTATION_MAX_EFFECTS, type WorldPresentationConfig } from './world-presentation-config'
 import { useWorldPresentationPlayback } from './useWorldPresentationPlayback'
+import { choiceOf } from './composition'
 import { deleteWorldPresentationMedia, uploadWorldPresentationMedia } from './world-presentation-media'
 
 /**
@@ -160,6 +161,14 @@ export const useWorldPresentationEditor = (worldId: string) => {
     },
     select(id) { selectedId.value = id },
     remove(ids) {
+      const refs = [
+        ...(draft.value.templates || []).filter(t => t.entryEffects.some(e => ids.includes(e.effectId))).map(t => t.name),
+        ...draft.value.sequences.filter(s => s.steps.some(step => {
+          const choice = choiceOf(step)
+          return choice?.kind === 'effect' && ids.includes(choice.targetId)
+        })).map(s => s.name),
+      ]
+      if (refs.length) { message.warning(`仍被引用：${refs.join('、')}`); return }
       const effects = draft.value.effects.filter((effect) => !ids.includes(effect.id))
       update({ effects })
       if (selectedId.value && ids.includes(selectedId.value)) selectedId.value = effects[0]?.id ?? null
@@ -222,8 +231,6 @@ export const useWorldPresentationEditor = (worldId: string) => {
     }
   }
 
-  const testSequence = (id: string) => { void preview.play('sequence', id, nanoid()) }
-
   const onConfigChanged = (event: { argv?: { Options?: { worldId?: string, revision?: string } } }) => {
     const change = event.argv?.Options
     if (change?.worldId === worldId && change.revision) receiveRemoteRevision(change.revision)
@@ -262,7 +269,8 @@ export const useWorldPresentationEditor = (worldId: string) => {
     update,
     setMedia,
     uploadMedia,
-    testSequence,
+    previewEffect: preview.previewEffect,
+    stopPreviewEffect: preview.stopEffect,
   }
 }
 

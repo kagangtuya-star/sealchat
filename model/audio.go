@@ -222,3 +222,10 @@ type AudioPlaybackState struct {
 }
 
 func (*AudioPlaybackState) TableName() string { return "audio_playback_states" }
+
+// NetworkMusicState is isolated from track snapshots and their revision clock.
+type NetworkMusicState struct {
+	WorldID  string `gorm:"primaryKey;size:128"`
+	Revision int64  `gorm:"not null"`
+	Document string `gorm:"type:json;not null"`
+}

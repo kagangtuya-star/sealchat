@@ -46,6 +46,7 @@ func (m *Manager) Status() Status {
 		Modules: map[string]BackendType{
 			"attachments": BackendLocal, "audio": BackendLocal, "tts": BackendLocal,
 			"theaterAttachments": BackendLocal, "theaterAudio": BackendLocal, "fonts": BackendLocal,
+			"embedAssets": BackendLocal,
 		},
 	}
 	if m == nil {
@@ -74,6 +75,7 @@ func (m *Manager) Status() Status {
 	status.Modules["theaterAttachments"] = m.ActiveBackendForTheaterAttachment()
 	status.Modules["theaterAudio"] = m.ActiveBackendForTheaterAudio()
 	status.Modules["fonts"] = m.ActiveBackendForFont()
+	status.Modules["embedAssets"] = m.ActiveBackendForEmbedAssets()
 	if m.RemoteInitError() != nil {
 		// SDK errors may contain URLs or credentials; never serialize the raw error.
 		status.LastError = "S3 初始化失败，当前回退到本地；请检查配置并测试连接"
@@ -178,6 +180,22 @@ func (m *Manager) ActiveBackendForFont() BackendType {
 	})
 }
 
+// ActiveBackendForEmbedAssets is opt-in: a missing toggle keeps channel app
+// public trees local, so existing buckets receive no new objects unasked.
+func (m *Manager) ActiveBackendForEmbedAssets() BackendType {
+	return m.activeBackendWithToggle(func(s3 utils.S3StorageConfig) bool {
+		return s3.EmbedAssetsEnabled != nil && *s3.EmbedAssetsEnabled
+	})
+}
+
+// EmbedPackagePrivateRoot is the non-public directory for original app ZIPs.
+func (m *Manager) EmbedPackagePrivateRoot() (string, error) {
+	if m == nil || m.local == nil {
+		return "", fmt.Errorf("本地存储未初始化")
+	}
+	return m.local.embedPackageRoot(), nil
+}
+
 func (m *Manager) ActiveBackendForTheaterAttachment() BackendType {
 	if m == nil || m.cfg.S3.TheaterEnabled == nil {
 		return m.ActiveBackendForAttachment()
@@ -212,6 +230,15 @@ func (m *Manager) activeBackendWithToggle(enabled func(utils.S3StorageConfig) bo
 
 func (m *Manager) HasRemote() bool {
 	return m.remote != nil
+}
+
+// RemoteObjectStore identifies the actual object namespace, not its public CDN URL.
+func (m *Manager) RemoteObjectStore() string {
+	if m == nil || !m.HasRemote() {
+		return ""
+	}
+	endpoint := m.remote.client.EndpointURL()
+	return endpoint.Scheme + "://" + endpoint.Host + "/" + m.remote.bucket
 }
 
 func (m *Manager) RemoteInitError() error {
@@ -385,19 +412,26 @@ func (m *Manager) PublicURL(backend BackendType, objectKey string) string {
 }
 
 func (m *Manager) PresignedURL(ctx context.Context, backend BackendType, objectKey string) string {
+	return m.PresignedURLWithTTL(ctx, backend, objectKey, 0)
+}
+
+func (m *Manager) PresignedURLWithTTL(ctx context.Context, backend BackendType, objectKey string, ttl time.Duration) string {
 	switch backend {
 	case BackendS3:
 		if m == nil || m.remote == nil {
 			return ""
 		}
-		ttlSeconds := m.cfg.S3.PresignTTL
-		if ttlSeconds <= 0 {
-			ttlSeconds = m.cfg.PresignTTL
+		if ttl <= 0 {
+			ttlSeconds := m.cfg.S3.PresignTTL
+			if ttlSeconds <= 0 {
+				ttlSeconds = m.cfg.PresignTTL
+			}
+			if ttlSeconds <= 0 {
+				ttlSeconds = 900
+			}
+			ttl = time.Duration(ttlSeconds) * time.Second
 		}
-		if ttlSeconds <= 0 {
-			ttlSeconds = 900
-		}
-		return m.remote.presignedURL(ctx, objectKey, time.Duration(ttlSeconds)*time.Second)
+		return m.remote.presignedURL(ctx, objectKey, ttl)
 	default:
 		return ""
 	}
@@ -411,6 +445,10 @@ func (m *Manager) ResolveAttachmentExportURL(ctx context.Context, backend Backen
 }
 
 func (m *Manager) ResolveReadURL(ctx context.Context, backend BackendType, objectKey string) string {
+	return m.ResolveReadURLWithTTL(ctx, backend, objectKey, 0)
+}
+
+func (m *Manager) ResolveReadURLWithTTL(ctx context.Context, backend BackendType, objectKey string, ttl time.Duration) string {
 	if m == nil {
 		return ""
 	}
@@ -420,7 +458,7 @@ func (m *Manager) ResolveReadURL(ctx context.Context, backend BackendType, objec
 	if m.remote.publicExplicit {
 		return m.remote.publicURL(objectKey)
 	}
-	if target := m.PresignedURL(ctx, backend, objectKey); target != "" {
+	if target := m.PresignedURLWithTTL(ctx, backend, objectKey, ttl); target != "" {
 		return target
 	}
 	return m.remote.publicURL(objectKey)

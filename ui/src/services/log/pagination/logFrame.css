@@ -337,6 +337,56 @@ body.log-printing .log-collab { display: none; }
   .log-design.log-multi .log-node::before { display: none !important; }
 }
 
+/* ---- 频道标识：多频道合并片段的来源提示 ----
+ * 根属性 data-log-channelmarker 来自 token channelMarker（auto | sidebar | tint | tag | none），
+ * --log-channeltint 来自 channelTint（0–30）。auto 只在合并多频道的片段显示侧边条。
+ * 节点属性 data-log-channel（公开页为频道表下标）、data-log-channel-multi、data-log-channel-start，
+ * 节点变量 --log-channel-color。频道名总是真实文本（.log-channel-label），不只依赖颜色。 */
+.log-channel-label { display: none; }
+html[data-log-channelmarker="auto"] .log-node[data-log-channel-multi],
+html[data-log-channelmarker="sidebar"] .log-node[data-log-channel] {
+  padding-left: 8px;
+  background-image: linear-gradient(var(--log-channel-color, transparent), var(--log-channel-color, transparent));
+  background-size: 3px 100%;
+  background-repeat: no-repeat;
+  background-position: left top;
+}
+html[data-log-channelmarker="tint"] .log-node[data-log-channel] {
+  background-color: color-mix(in srgb, var(--log-channel-color, transparent) calc(var(--log-channeltint, 12) * 1%), transparent);
+}
+html[data-log-channelmarker="tag"] .log-node[data-log-channel-start] > .log-channel-label {
+  display: inline-block; position: static; margin: 0 0 0.25em; padding: 0 0.6em; border-radius: 999px;
+  font-size: 0.75em; line-height: 1.6; font-weight: 600; letter-spacing: 0.02em;
+  /* 浅底 + 同色相深色文字；与 currentColor 混合，深色纸张上自动变为同色相浅色文字。 */
+  background: color-mix(in srgb, var(--log-channel-color, currentColor) 16%, transparent);
+  color: color-mix(in srgb, var(--log-channel-color, currentColor) 58%, currentColor);
+}
+/* 设计态：合并片段始终显示 3px 频道条（不改变布局），频道切换处浮出小频道名。 */
+.log-design .log-node[data-log-channel-multi] {
+  background-image: linear-gradient(var(--log-channel-color, transparent), var(--log-channel-color, transparent));
+  background-size: 3px 100%;
+  background-repeat: no-repeat;
+  background-position: left top;
+}
+.log-design .log-node[data-log-channel-multi][data-log-channel-start] > .log-channel-label {
+  display: block; position: absolute; top: 1px; right: 6px; z-index: 3; max-width: 40%;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; pointer-events: none;
+  padding: 0 6px; border-radius: 999px; font: 600 10px/16px sans-serif;
+  background: color-mix(in srgb, var(--log-channel-color, #888) 18%, var(--log-page-bg, #fff));
+  color: color-mix(in srgb, var(--log-channel-color, #888) 58%, currentColor);
+}
+.log-design .log-node:hover > .log-channel-label, .log-design .log-node.log-selected > .log-channel-label { opacity: 0; }
+html[data-log-channelmarker="tag"] .log-design .log-node[data-log-channel-start] > .log-channel-label,
+html[data-log-channelmarker="tag"] .log-design .log-node:hover > .log-channel-label { position: static; display: inline-block; opacity: 1; max-width: none; }
+/* 图例聚焦/拖放时淡化其他频道；淡化只是提示，不阻止阅读。 */
+.log-design .log-node.log-channel-dim { opacity: 0.35; transition: opacity 0.15s ease; }
+.log-design .log-node.log-channel-dim:hover { opacity: 0.6; }
+@media print {
+  .log-design .log-node.log-channel-dim { opacity: 1; }
+  .log-design .log-node[data-log-channel-multi][data-log-channel-start] > .log-channel-label { display: none; }
+  html[data-log-channelmarker="tag"] .log-node[data-log-channel-start] > .log-channel-label { display: inline-block; }
+}
+
 /* ---- 校对审阅层：编辑器辅助 UI，只在设计态预览出现；不参与测量与分页，打印时整体隐藏 ---- */
 .log-design.log-review-gutter #log-root { padding-right: calc(24px + var(--log-review-gutter, 0px)); }
 .log-proof-pointer .log-node { cursor: pointer; }

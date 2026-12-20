@@ -600,6 +600,7 @@ func exportTheaterPackageAppearanceAsset(stagingDir string, asset model.TheaterA
 		SourceMimeType: asset.SourceMimeType, OriginalFilename: asset.OriginalFilename,
 		SizeBytes: asset.SizeBytes, ContentHash: asset.ContentHash, Width: asset.Width,
 		Height: asset.Height, DurationMS: asset.DurationMS, SourceAttachmentID: asset.SourceAttachmentID,
+		LoopCount:           asset.LoopCount,
 		DisplayAttachmentID: asset.DisplayAttachmentID, FallbackAttachmentID: asset.FallbackAttachmentID,
 	}
 	var err error

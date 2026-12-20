@@ -253,6 +253,19 @@ bridgedObjects[0].viewportX = 0.5
 bridgedObjects[0].coordinateSpace = 'screen'
 assert.equal(stageSceneReadResultSchema.safeParse({ ok: true, state: bridged }).success, false)
 
+// Workspace transitions are strict, but snapshots before the opt-out retain morphs.
+const morphState = store.getSnapshot()
+const readMorphState = () => stageSceneReadResultSchema.parse({ ok: true, state: morphState }).state
+morphState.liveState.transition.disableObjectMorph = true
+morphState.scenes[morphState.activeSceneId].state.transition.disableObjectMorph = false
+const parsedMorph = readMorphState()
+assert.equal(parsedMorph.liveState.transition.disableObjectMorph, true)
+assert.equal(parsedMorph.scenes[morphState.activeSceneId].state.transition.disableObjectMorph, false)
+delete morphState.liveState.transition.disableObjectMorph
+assert.equal(readMorphState().liveState.transition.disableObjectMorph, false)
+morphState.liveState.transition.disableObjectMorph = 'true'
+assert.throws(readMorphState, /disableObjectMorph/)
+
 assert.equal(negotiateTheaterBridgeVersion(['1.0']), '1.0')
 assert.equal(negotiateTheaterBridgeVersion(['1.0', '1.1']), '1.1')
 assert.equal(negotiateTheaterBridgeVersion(['2.0']), undefined)
@@ -261,6 +274,10 @@ const legacyMessage = projectTheaterBridgeMessage(createTheaterBridgeMessage(con
   kind: 'result', source: 'stage', target: 'chat', correlationId: 'read', name: 'stage.scene.read.result',
   payload: { ok: true, state: store.getSnapshot() },
 }), '1.0')
+const legacyState = legacyMessage.payload.state
+for (const state of [legacyState.liveState, ...Object.values(legacyState.scenes).map(scene => scene.state)]) {
+  assert.equal('disableObjectMorph' in state.transition, false, 'strict 1.0 peers do not know the morph flag')
+}
 for (const item of workspaceObjects(legacyMessage.payload.state)) {
   for (const key of ['coordinateSpace', 'viewportX', 'viewportY']) assert.equal(key in item, false, `legacy projection excludes ${key}`)
 }

@@ -4,8 +4,8 @@ import type { TheaterDialogueMessage } from '../bridge/theater-dialogue-queue'
 import type { TheaterSequence, TheaterSequenceTrigger } from './theater-sequence-types'
 
 interface TheaterSequenceRuntimeOptions {
-  messageSource: PresentationMessageSource
-  getSequences: () => readonly TheaterSequence[]
+  messageSource?: PresentationMessageSource
+  getSequences: () => readonly Pick<TheaterSequence, 'id' | 'enabled' | 'triggers'>[]
   onTrigger: (sequenceId: string, triggerId: string, messageId?: string) => void
   now?: () => number
 }
@@ -31,7 +31,7 @@ export class TheaterSequenceRuntime {
   private disposed = false
 
   constructor(private readonly options: TheaterSequenceRuntimeOptions) {
-    this.unsubscribeMessages = options.messageSource.subscribe(this.handleMessage)
+    this.unsubscribeMessages = options.messageSource?.subscribe(this.handleMessage) ?? null
   }
 
   notifyComponentClick = (objectId: string) => {

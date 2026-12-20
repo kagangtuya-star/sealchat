@@ -14,6 +14,7 @@ const props = defineProps<{
   worldId?: string
   channelId?: string
   scopeType?: 'world' | 'channel'
+  replayMode?: boolean
 }>()
 const emit = defineEmits<{ embedEventPublished: [event: StageEmbedEventPublished] }>()
 // Bind each event to the object instance that rendered this host; the stage
@@ -39,7 +40,8 @@ const mediaFxBinding = computed<MediaFxDirectiveValue>(() => ({
   <StageIframeFrame
     class="theater-iframe-visual-object"
     :iframe="iframeContent"
-    :interactive="props.object.interactive"
+    :interactive="!props.replayMode && props.object.interactive"
+    :replay-mode="props.replayMode"
     :title="props.object.name"
     :object-id="props.object.id"
     :world-id="props.worldId"
@@ -47,6 +49,6 @@ const mediaFxBinding = computed<MediaFxDirectiveValue>(() => ({
     :scope-type="props.scopeType"
     :character-snapshot="props.characterSnapshot"
     :media-fx="mediaFxBinding"
-    :embed-event-sink="embedEventSink"
+    :embed-event-sink="props.replayMode ? undefined : embedEventSink"
   />
 </template>

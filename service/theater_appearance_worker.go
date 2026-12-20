@@ -79,6 +79,7 @@ func (service *theaterMediaService) processAppearanceAsset(ctx context.Context, 
 	if err := model.GetDB().Model(&model.TheaterAppearanceAssetModel{}).Where("id = ? AND deleted_at IS NULL", asset.ID).Updates(map[string]any{
 		"display_attachment_id": displayAttachmentID, "fallback_attachment_id": fallbackAttachmentID,
 		"kind": processed.Metadata.Kind, "mime_type": displayMIME, "width": displayWidth, "height": displayHeight,
+		"loop_count":  normalizedTheaterLoopCount(processed.Metadata),
 		"duration_ms": displayDurationMS, "status": "ready", "progress": 1, "failure_code": "", "failure_message": "", "ready_at": &readyAt,
 	}).Error; err != nil {
 		theaterAppearanceFailure(asset.ID, TheaterMediaErrorTranscodeFailed, err)

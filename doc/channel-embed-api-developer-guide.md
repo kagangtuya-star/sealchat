@@ -38,12 +38,16 @@ const offCreated = sealchat.theater.dialogue.onCreated(message => { /* 入队播
 const offUpdated = sealchat.theater.dialogue.onUpdated(message => { /* 更新或移除失效消息 */ })
 const offRemoved = sealchat.theater.dialogue.onRemoved(({ messageId }) => { /* 移除 */ })
 await sealchat.theater.dialogue.subscribe({ identityId: '频道角色 ID' })
+// 同一会话改为订阅多个角色，返回去重后的 { identityIds }。
+await sealchat.theater.dialogue.subscribeMany({ identityIds: ['角色 A', '角色 B'] })
 // 切换角色前清空本地播放队列；重复 subscribe 会替换旧订阅。
 await sealchat.theater.dialogue.unsubscribe()
 offCreated(); offUpdated(); offRemoved()
 ```
 
-事件为 `theater.dialogue.created`、`theater.dialogue.updated`、`theater.dialogue.removed`。前两者复用现有 `TheaterDialogueMessagePayload`，removed 仅含 `{ messageId }`。created 只包含可进入小剧场队列的公开、未归档、未删除 IC 角色消息；updated 若变成 whisper、OOC、归档、删除或空正文，接收方应从 runtime 移除。created/updated 只定向发送给匹配频道与 identity 的 session；removed 在当前频道的 dialogue 订阅内分发。每个 session 同时最多订阅一个 identity，session 关闭或策略变化会释放订阅，重新握手后需重新订阅。
+事件为 `theater.dialogue.created`、`theater.dialogue.updated`、`theater.dialogue.removed`。前两者复用 `TheaterDialogueMessagePayload`，仅向匹配频道和 `actor.identityId` 的订阅发送公开、未归档、未删除且有正文的 IC 角色消息。编辑后不再符合条件时只发送 removed，不发送新正文。撤回在频道内分发，removed 仅含 `{ messageId }`，请忽略不在本地队列的 ID。
+
+`subscribe` 和 `subscribeMany` 共用一个订阅，校验成功后整体替换。`identityIds` 最多 256 项，每项为不超过 100 字符的非空字符串，去除首尾空白后去重。空数组等同于取消订阅；非法参数返回 `INVALID_PARAMS` 并保留原订阅。重新握手后需重新订阅。Dev Runtime 支持通过模拟发言触发 created，不模拟编辑、撤回。
 
 此能力复用宿主已经存在的聊天连接，不建立额外 WebSocket、不轮询、不读取消息历史。仅在实际订阅后监听宿主聊天事件，多实例共享一次消息序列化；最后一个订阅释放后解绑监听。
 
@@ -54,7 +58,7 @@ offCreated(); offUpdated(); offRemoved()
 | API / 事件 | Capability | 说明 |
 | --- | --- | --- |
 | `theater.character.get({ identityId })` | `theater.character.read` | 读取指定 identity 的当前 Theater character snapshot |
-| `theater.character.subscribe({ identityId })` | `theater.character.read` | 订阅指定 identity，并返回当前 snapshot；identity 不存在时返回 `NOT_FOUND` |
+| `theater.character.subscribe({ identityId })` | `theater.character.read` | 订阅指定 identity，并返回当前 snapshot；当前用户角色列表中没有该身份时 `character` 为 `null` |
 | `theater.character.unsubscribe()` | `theater.character.read` | 清除当前 Session 的角色订阅 |
 | `theater.character.onChanged(handler)` / `theater.character.changed` | `theater.character.read` | 订阅角色快照变化；返回取消事件监听的函数 |
 
@@ -71,6 +75,8 @@ interface EmbedTheaterCharacterSnapshot {
 返回值直接复用小剧场的 `ChatCharacterSnapshot`。其中 `character.resolvedAppearance.theaterPresentation` 是指定角色已应用当前差分后的演出外观；角色在订阅后被删除时，`theater.character.changed` 仍会定向发送，且 `character` 为 `null`。每个 Session 同时只订阅一个 identity，重复 `subscribe` 会替换旧订阅，Session 关闭或宿主卸载时订阅会释放。
 
 外部组件可以用 `theater.character` 获取角色立绘、装饰与播放配置，但不能假定自己拥有舞台 `StageObject` 的坐标、尺寸、旋转或 `z-index`；这些由宿主舞台管理。此能力复用 `TheaterView` 已有角色快照，不建立新的 Store、WebSocket 或角色事件通道。
+
+内置 `builtin:theater-character-portrait` 的共享展示与上述个人角色接口分离。`theater-character-portrait.settings.v1` 仍保存 `{version: 1, identityId, variantId?}`。仅该模板的 `storage.get` 在具备 `theater.character.read` 和世界小剧场查看权时附加 `sharedPortrait`，只含绑定写入者在该频道拥有的角色已启用的立绘与装饰；无效绑定返回 `null`。旧配置未指定差分时使用基础外观。存储变更、重连和宿主的 `theater.portrait.invalidated` 通知均以重新读取为准，不从频道人物卡或当前发言角色推断绑定。
 
 ### 2.1 内部接入
 
@@ -249,6 +255,7 @@ interface EmbedContext {
 | `members.list({ scope: 'world-admins' })` | `members.read` + `world.admins.read` | 当前 World 的 Owner/Admin 安全摘要 |
 | `members.onChanged(handler)` | `members.read` | 在线成员变化；返回取消订阅函数 |
 | `characters.list()` | `characters.read` | 当前频道可用角色数组 |
+| `characters.listRoster()` | `characters.read` + `members.read` | 本人可用角色与当前频道可见角色快照，按 `identityId` 去重，本人列表优先。仅含 `identityId, displayName, isMine, color?, avatar?`，不含角色卡或其他成员未共享的角色。按需重新获取；`isMine` 不可作为授权依据。Dev Runtime 用同频道在线成员的首个角色模拟共享快照。 |
 | `characters.getCurrent()` | `characters.read` | 当前激活角色；无法确定时返回 `null` |
 | `characters.onChanged(handler)` | `characters.read` | 角色列表、激活角色或变体变化 |
 
@@ -474,6 +481,46 @@ Embed API v1 没有在本契约中定义用 `null` 表示“仅当 key 不存在
 
 当前限制：key 最长 128 字符，单个 JSON 值最大 64 KiB；具体 namespace 配额和限流由服务端决定。
 
+### 宿主事件、便签、线索箱与在线通知
+
+适用于 iForm 和 Channel App 前端。通过已保存的 BridgePolicy 或 manifest 及世界审批显式授权；旧授权不自动扩展。宿主使用当前登录用户、当前频道及所属世界，不能传入操作者、频道或世界覆盖。只对有效成员开放，旁观连接不可用。所有写入仍需通过业务权限检查。
+
+| 方法 | 所需能力 | 行为 |
+|---|---|---|
+| `notes.list()`、`notes.get({noteId})` | `notes.read` | 当前频道可见便签数组、详情 |
+| `notes.create({title,content,visibility})`、`notes.update({noteId,...patch})`、`notes.delete({noteId})` | `notes.read` + `notes.write` | 创建文本便签；可修改 `title/content/color/isPinned`，尊重编辑锁；删除限创建者或频道管理员 |
+| `notes.push({noteId,targetUserIds})` | `notes.read` + `notes.push` | 向频道成员推送；扩展可见范围限创建者或频道管理员 |
+| `clues.list()`、`clues.get({clueId})` | `clues.read` | 当前世界可见线索摘要数组、详情 |
+| `clues.create({title,content})`、`clues.update({clueId,expectedRevision,...patch})`、`clues.delete({clueId,expectedRevision})` | `clues.read` + `clues.write` | 创建和删除限世界管理员；修改要求编辑权限。可传 `title/content/contentFormat/kind/imageAttachmentId/imageUrl/embedUrl` |
+| `clues.publish({clueId,expectedPublishSeq})`、`clues.reveal({clueId,expectedPublishSeq,targetUserIds})`、`clues.unpublish({clueId,expectedPublishSeq})` | `clues.read` + `clues.publish` | 世界管理员向有权成员展示、向指定世界成员授权并展示、撤回发布 |
+| `notifications.show({title,content})` | `notifications.show` | 只在当前客户端提示 |
+| `notifications.push({title,content,target})` | `notifications.push` | 需要频道发言权限；世界广播还需世界管理员权限 |
+
+新便签 `visibility` 默认 `owner`，可选 `all`。新线索为草稿，默认不授予其他人访问权，首次定向展示请用 `reveal`。创建、更新、线索发布操作返回资源详情；版本冲突返回 `REVISION_CONFLICT`，请重新读取并核对后再操作。便签推送和线索揭示会改变可见性，不等价于临时通知。
+
+通知 `target` 可为 `{type:'users',userIds:[...]}`（当前频道成员）、`{type:'channel'}` 或 `{type:'world'}`。仅发往当前世界的在线连接，不要求接收端打开应用。不记聊天、不增加未读、不走浏览器通知、不离线补发。原生弹窗遵守世界内提醒开关。标题、正文为非空纯文本，最多 64、120 个字符，每用户每种通知操作每秒最多 3 次。
+
+`client.hostEvents.on(pattern, [filter], handler)` 返回取消函数；`await off.ready` 等待订阅建立或处理授权失败。支持精确名称、域通配符和可选 `{resourceId}` 过滤。没有宿主事件发布接口，`events.publish` 不能伪造这些事件。
+
+```ts
+const off = client.hostEvents.on('clues.*', async event => {
+  if (event.type === 'clues.deleted') return removeFromView(event.resourceId)
+  refreshClue(await client.clues.get({ clueId: event.resourceId! }))
+})
+await off.ready
+const resync = client.hostEvents.on('system.resync', async () => refreshList(await client.clues.list()))
+// 页面卸载时调用 off() 和 resync()
+```
+
+| 事件域 | 事件后缀 | 权限 |
+|---|---|---|
+| `notes.*` | `created`、`updated`、`deleted`、`pushed` | `notes.read` |
+| `clues.*` | `created`、`updated`、`deleted`、`published`、`revealed`、`unpublished` | `clues.read` |
+| `notifications.received` | 收到的应用通知，`data` 为 `{title,content,source}` | `notifications.read`，可读取其他应用发送给当前用户的通知 |
+| `system.resync` | 重连后重新拉取资源 | 无 |
+
+事件含 `id/type/timestamp/scope/data` 及可选 `resourceId/revision`。便签 revision 为更新时间（毫秒），线索为正文版本。资源事件是当前可见状态的失效提示，不是操作日志；短时间连续操作可能合并。失去可见性时只对已知资源发送 `deleted`。断线不回放，重新连接后按 `system.resync` 刷新。底层 `channel.extension.host` 使用当前连接及 `{channel_id,scope,method,params}`，与原有应用自定义事件隔离。
+
 ### 瞬时事件
 
 | API | Capability | 说明 |
@@ -555,19 +602,28 @@ await sealchat.messages.send({
 
 未指定 `identityId` 时使用当前激活角色。指定角色或变体时，必须属于当前频道且当前用户有权使用。
 
-### 图片附件上传
+### 受管附件
 
 | API | Capability | 说明 |
 | --- | --- | --- |
 | `attachments.uploadImage(file, options?)` | `attachments.upload` | 通过 Host 代理上传当前 Embed Session 用户的图片附件 |
+| `attachments.uploadFile(file, options?)` | `attachments.upload` | 原样上传图片、UTF-8 纯文本或 JSON |
+| `attachments.get(attachmentId)` | `attachments.read` | 查询本实例的附件和最新 URL |
+| `attachments.list({ cursor?, limit? }?)` | `attachments.read` | 按 ID 升序分页，默认 50，最多 100；返回 `{ items, nextCursor }`，游标为空时结束 |
+| `attachments.replace(attachmentId, file, options?)` | `attachments.replace` | 保留附件 ID，原样写入新文件，返回新版本 |
+| `attachments.delete(attachmentId, options?)` | `attachments.delete` | 返回 `{ attachmentId, cleanupPending }` |
 
 ```ts
-interface EmbedUploadedImage {
+interface EmbedAttachment {
   attachmentId: string
   url: string
   filename: string
   mimeType: string
   size: number
+  revision: number
+  createdAt: number // Unix 毫秒
+  updatedAt: number
+  cleanupPending?: boolean
 }
 
 const input = document.querySelector('input[type=file]')!
@@ -581,11 +637,20 @@ const blob = await new Promise<Blob | null>(resolve =>
 const mapImage = await sealchat.attachments.uploadImage(blob!, {
   filename: 'battle-map.png',
 })
+const latest = await sealchat.attachments.replace(mapImage.attachmentId, blob!, {
+  ifRevision: mapImage.revision, filename: 'battle-map-v2.png',
+})
+// 确认不再使用后再删除；删除不会改写聊天记录或应用文档。
+await sealchat.attachments.delete(latest.attachmentId, { ifRevision: latest.revision })
 ```
 
-该 API 仅接受 `File | Blob`，且 MIME 必须是 `image/*`。请求由 ChannelEmbedHost 代理，iframe 不会获得 SealChat token、cookie、Authorization header 或原始 WebSocket，也不能指定任意 `channelId`、`userId`、`ownerUserId`、`rootId`、`parentId` 或其他附件内部关系。Host 使用当前登录态调用标准 `POST /api/v1/attachment-upload`，随后立即调用 `POST /api/v1/attachment-confirm` 并设置 `isTemp: false`；上传附件归当前 Embed Session 的已认证用户。
+文件为非空 `File | Blob`，可指定 `filename`。存储格式为 PNG、JPEG、WebP、GIF、`text/plain`、`application/json`，上限 16 MiB，实例配置可能更低。正式 Host 的 `uploadImage` 复用 `compressImage()`（GIF 除外），`uploadFile` 和 `replace` 不重新压缩。写入超时 60 秒。`ifRevision` 是可选正整数；版本过期返回 `REVISION_CONFLICT`，请重新查询后处理冲突。替换应切换到返回的 `url`，不要自行拼接路径。
 
-Host 复用现有 `compressImage()`：非 GIF 图片沿用 `imageCompressQuality`、默认 2048 尺寸和 WebP 策略，GIF 按现有逻辑保留原文件。普通 Embed RPC 默认超时为 10 秒，图片上传单独使用 60 秒。返回的 `url` 是兼容 SealChat `WebUrl`/base path 的 absolute URL，可直接用于 `<img src>`；附件接口可能进一步重定向至 S3。Session 用户变化、退出登录或频道上下文失效时沿用 `SESSION_EXPIRED` / `CONTEXT_CHANGED`；缺少 capability 返回 `CAPABILITY_DENIED`，参数错误返回 `INVALID_PARAMS`，图片或上传大小超限尽量返回 `PAYLOAD_TOO_LARGE`。
+正式 Host 和 CLI DevRuntime 的频道附件首版 URL 为 `/api/v1/attachment/:id`，替换后附加 `?v=版本号`。不带版本参数时读取最新内容；旧链接中的 `?v=1` 仍可用。`v` 只用于刷新缓存，不提供历史版本读取。CLI 也继续支持原有 `/__attachments/:id` 地址。
+
+Host 使用已登录会话代理 `POST /api/v1/channel-extension/attachments/:action`；不把凭据交给 iframe。作用域与共享存储一致。默认仅创建者可改删，操作他人资源还需 `attachments.manage` 和世界管理员身份。只读会话禁止写入。普通附件及旧版上传不会自动获得受管归属。附件内容 URL 仍为公开读取，不要存放秘密数据。权限不足返回 `CAPABILITY_DENIED` 或 `PERMISSION_DENIED`；无效文件返回 `INVALID_PARAMS`，超限返回 `PAYLOAD_TOO_LARGE`。
+
+替换和删除在数据库提交后同步清理旧存储对象。`cleanupPending: true` 表示操作已提交但物理清理待重试，不应重发写请求。正式服务器定期重试，本地可使用 `assets verify` 和 `assets gc`。
 
 ### Client 通用方法
 

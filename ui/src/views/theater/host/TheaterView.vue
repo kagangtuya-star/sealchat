@@ -61,11 +61,13 @@ import { defaultDialogueController, dialogueControllerStates, type DialogueContr
 import type { DialoguePosition } from '../dialogue/theater-dialogue-layout'
 import type { InternalSurfaceLinkParams } from '@/utils/internalSurfaceLink'
 import TheaterSurfaceLinkModal from './TheaterSurfaceLinkModal.vue'
+import TheaterDialogueOverlay from '../dialogue/TheaterDialogueOverlay.vue'
 
 const props = defineProps<{
   surfaceContext?: Pick<InternalSurfaceLinkParams, 'worldId' | 'channelId'>
   transparentBackground?: boolean
   fullMode?: boolean
+  dialogueOnly?: boolean
 }>()
 const emit = defineEmits<{ ready: []; error: [message: string] }>()
 const isSurface = computed(() => Boolean(props.surfaceContext))
@@ -744,7 +746,8 @@ const applySceneMusic = async (sceneId: string) => {
 }
 
 const runSceneSwitchSideEffects = async (sceneId: string) => {
-  if (presentationOnly.value) return
+  // Member switches apply their saved music on the server, without chat controls.
+  if (presentationOnly.value || !theaterPermissions.value.includes('stage.scene.switch')) return
   await Promise.all([
     sendSceneDialogue(sceneId),
     broadcastSceneAudio(sceneId),
@@ -780,8 +783,18 @@ const clearSceneMusic = async (sceneId: string) => {
   }
 }
 
-const requestSceneSwitch = (sceneId: string) => {
+const requestSceneSwitch = async (sceneId: string) => {
   if (constructionSceneId.value && !isWorldAdmin.value && sceneId !== constructionSceneId.value) return
+  if (theaterPermissions.value.includes('stage.scene.switch.published')) {
+    const client = theaterSync
+    if (!client || !stageStore.state.scenes[sceneId]?.published) return
+    try {
+      await client.switchPublishedScene(sceneId)
+    } catch (error) {
+      if (client === theaterSync) message.warning(theaterActionErrorMessage(error, '场景切换失败'))
+    }
+    return
+  }
   if (!stageStore.applyScene(sceneId)) return
   if (theaterPermissions.value.includes('stage.scene.switch')) void runSceneSwitchSideEffects(sceneId)
 }
@@ -1000,7 +1013,8 @@ const disposeAllDialogueSurfaceRuntimes = () => {
 }
 
 const reconcileDialogueSurfaceRuntimes = () => {
-  if (dialogueController.value.enabled) return
+  // No per-character iframe is mounted in the dialogue-only surface.
+  if (props.dialogueOnly || dialogueController.value.enabled) return
   const configuredIdentityIds = getConfiguredDialogueSurfaceIdentityIds()
   const nextSurfaceMode = configuredIdentityIds.size > 0
 
@@ -1184,7 +1198,7 @@ watch(
   { flush: 'post' },
 )
 watch(
-  () => stageStore.activeObjects.value,
+  () => props.dialogueOnly ? null : stageStore.activeObjects.value,
   () => {
     reconcileDialogueSurfaceRuntimes()
     forEachDialogueSurface(() => undefined)
@@ -1276,6 +1290,15 @@ const startTheaterBridge = () => {
         void runSceneSwitchSideEffects(sceneId)
       }
     },
+    triggerSequenceScene: async (payload, sceneId, stepId, loop) => {
+      if (!theaterSync || !canFollowSceneSwitch()) throw new Error('当前无法切换场景')
+      try {
+        await theaterSync.triggerSequenceScene(payload, sceneId, stepId, loop)
+      } catch (error) {
+        message.warning(theaterActionErrorMessage(error, '场景序列切换失败'))
+        throw error
+      }
+    },
     triggerStageAction: async (payload) => {
       if (!theaterSync) return false
       try {
@@ -1362,6 +1385,11 @@ const startTheaterSync = async () => {
     worldId: targetWorldId,
     channelId: '',
     inputChannelId: channelId.value,
+    getChatIdentity: () => {
+      const { activeIdentityId, characters } = characterSnapshot.value
+      const active = characters.find(character => character.identityId === activeIdentityId)
+      return active && { identityId: active.identityId, identityVariantId: active.activeVariantId ?? undefined }
+    },
     scopeType: 'world',
     store: stageStore,
     readOnly: presentationOnly.value,
@@ -1585,7 +1613,7 @@ onMounted(async () => {
     startTheaterBridge()
     window.addEventListener('message', handleTheaterContext)
     window.addEventListener('message', handleDialogueSurfaceMessage)
-	window.addEventListener('message', handleDice3DMessage)
+	if (!props.dialogueOnly) window.addEventListener('message', handleDice3DMessage)
     await startTheaterSync()
   } catch (error) {
     if (disposed) return
@@ -1676,7 +1704,19 @@ function handleDice3DMessage(event: MessageEvent) {
         :class="{ 'is-sync-pending': !theaterSyncReady }"
         :style="stageSurfaceStyle"
       >
+        <TheaterDialogueOverlay
+          v-if="props.dialogueOnly"
+          :runtime="dialogueRuntime"
+          :character-snapshot="characterSnapshot"
+          :world-id="worldId"
+          :channel-id="channelId"
+          :controller="dialogueController"
+          :controller-template="dialogueControllerTemplate"
+          :can-drag-portraits="canDragPortraits"
+          :save-portrait-position="savePortraitPosition"
+        />
         <StageApp
+          v-else
           ref="stageAppRef"
           :store="stageStore"
           :transparent-backdrop="theaterPipActive || props.transparentBackground"
@@ -1737,9 +1777,9 @@ function handleDice3DMessage(event: MessageEvent) {
           @appearance-preview-command="sendAppearancePreviewCommand"
           @appearance-preview-phase="sendAppearancePreviewPhase"
         />
-        <div v-if="!theaterSyncReady" class="theater-sync-loading">正在加载后端舞台……</div>
+        <div v-if="!props.dialogueOnly && !theaterSyncReady" class="theater-sync-loading">正在加载后端舞台……</div>
 		<DiceOverlayLoader
-          v-if="display.settings.dice3dEnabled"
+          v-if="!props.dialogueOnly && display.settings.dice3dEnabled"
           :surface-element="stageSurfaceRef"
           :chat-surface-element="iframeRef"
         />

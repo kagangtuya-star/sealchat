@@ -22,7 +22,7 @@
 | `version` | string | 是 | 三段数字 SemVer；保存须大于当前最新版本，同 id+version 冲突返回 409 |
 | `name` | string | 是 | 显示名，不可为空 |
 | `license` | string | 是 | 非所有者 fork/导出要求 MIT、Apache-2.0、CC0-1.0、CC-BY-4.0 等已支持许可 |
-| `minRendererVersion` | string | 是 | 当前渲染器为 `1.3.0`（1.1.0 起有悄悄话/引用字段，1.2.0 起有 `clue.*` 字段与 `data-log-clue-kind`，1.3.0 起有连续分页标记）；高于当前版本时导入预检给出警告 |
+| `minRendererVersion` | string | 是 | 当前渲染器为 `1.4.0`（1.1.0 起有悄悄话/引用字段，1.2.0 起有 `clue.*` 字段与 `data-log-clue-kind`，1.3.0 起有连续分页标记，1.4.0 起有频道标识）；高于当前版本时导入预检给出警告 |
 | `tokens` | `Record<string, string\|number\|boolean>` | 是 | 可为 `{}`；键 `^[a-zA-Z][a-zA-Z0-9_-]{0,63}$`；字符串≤200 且不得含 `; { } \ < > @ ( )`；数字须有限 |
 | `templates` | `Record<string, string>` | 是 | 模板 ID → 受限 HTML 片段，≤64 个 |
 | `css` | string | 是 | 可为空串；≤512KB；见第 6 节 |
@@ -39,14 +39,14 @@
 ```ts
 displayRules?: Array<{
   id: string // UUID
-  match: { messageType?: string; identityId?: string; userId?: string; variantId?: string }
+  match: { messageType?: string; identityId?: string; userId?: string; variantId?: string; channelId?: string }
   templateId: string
 }>
 messageTemplateOverrides?: Record<string, string> // 原消息 ID → 模板 ID
 messageContentOverrides?: Record<string, string> // 原消息 ID → 旧版工程正文，仅用于兼容已有数据
 ```
 
-- `displayRules` 是当前工程覆盖规则，按数组顺序取第一条有效匹配；一个规则里所有已填条件必须同时满足，禁止保存空 match。`messageType` 精确匹配解析后的 LOG 消息类型，其他三项分别精确匹配 `message.identity.id`、`message.user.id`、`message.identity.variantId`，不按显示名匹配。
+- `displayRules` 是当前工程覆盖规则，按数组顺序取第一条有效匹配；一个规则里所有已填条件必须同时满足，禁止保存空 match。`messageType` 精确匹配解析后的 LOG 消息类型，其他三项分别精确匹配 `message.identity.id`、`message.user.id`、`message.identity.variantId`，不按显示名匹配。可选的 `channelId` 精确匹配消息的来源频道，用于合并多频道的片段；发布时投影为频道表下标键 `channel:<下标>`，不公开频道 ID。
 - `userId` 表示发送用户，与 `identityId`（角色身份）独立。用户切换角色或未使用角色时，同一条用户规则仍可命中；角色改名不影响 ID 规则。
 - `messageTemplateOverrides` 是 messageId 精确覆盖。“自动”会删除对应 key；多选最多 200 条，通过一次 `draftCtl.update()` 整批修改。
 - 优先级固定为 **消息精确覆盖 → 工程覆盖规则 → 样式默认 rules → 通用消息 fallback**。每层遇到失效模板都会继续尝试后续规则/层。可用于消息的模板必须通过现有模板校验，片段展开后恰好包含一个 body slot。
@@ -195,6 +195,7 @@ messageContentOverrides?: Record<string, string> // 原消息 ID → 旧版工�
 - 正文槽位得到 `.log-body`；正文中的链接改写为不可跳转的 `.log-link`；资源失败显示 `.log-img-missing` 占位。
 - 完整线索、便签嵌入由后端展开后进入正文槽位，分别有 `.log-embed--world-clue`、`.log-embed--sticky-note` 包装类；正文中夹带的普通链接不会自动展开。线索本体仍受公开展示边界约束，LOG 归档投影可附带授权的成员专属区。线索内部结构见上文“线索”小节。
 - 嵌入消息的 `.log-node` 带 `data-log-embed`（`worldClue` / `stickyNote`）；线索消息另带 `data-log-clue-kind`（如 `image iframe`）；悄悄话带 `data-log-whisper`，有引用带 `data-log-quote`。
+- 频道标识（renderer 1.4.0）：有频道信息的消息带 `data-log-channel`（设计态为频道 ID，公开页为频道表下标），合并多频道片段的消息另带 `data-log-channel-multi`，频道切换后的第一条带 `data-log-channel-start`，并在节点开头插入 `span.log-channel-label`（频道显示名的真实文本，默认隐藏）。节点变量 `--log-channel-color` 为 `#RRGGBB`。频道不同的相邻消息不会合并。旧发布快照没有频道表，不输出这些属性。
 - 跨页拆分的节点：前半 `.log-continues`，后半 `.log-continued`；无法拆分的超高节点 `.log-oversize`。
 - 页面：`.log-page` > `.log-page-header` / `.log-page-content` / `.log-page-footer`；双栏时 `.log-page-content.log-columns-2`。目录列表：`ol.log-toc-list` > `li.log-toc-item[data-level]` > `.log-toc-text` + `.log-toc-page`。
 - 模板不得自行写入 `data-log-node` 等源映射属性；选择、定位、拖动都依赖渲染器注入的结构。
@@ -202,6 +203,15 @@ messageContentOverrides?: Record<string, string> // 原消息 ID → 旧版工�
 ## 4. 设计变量与元素参数
 
 **tokens → 根节点**：字符串和数字写成 `:root` 上的 `--log-<键>`（大小写保留，例如 `ink` → `--log-ink`）；布尔值写成根属性 `data-log-<小写键>="true|false"`，在 CSS 中用 `:root[data-log-showtime="false"] .m-time { display: none; }` 一类选择器使用。工程可在“样式”面板覆盖 tokens（`draft.themeTokens`），未覆盖时使用包内默认值。
+
+**渲染器 token**：`channelMarker` 与 `channelTint` 对所有样式包可用，不必在包的 `tokens` 中声明；包可以声明它们以提供自己的默认值。`channelMarker` 写成根属性 `data-log-channelmarker`，取值 `auto`（默认，只在合并多频道的片段显示侧边条）、`sidebar`、`tint`、`tag`、`none`；`channelTint`（0～30，默认 12）写成 `--log-channeltint`，用于 `tint` 模式的底色百分比。非法值回落默认。内置 CSS 已实现这五种模式：侧边条为 3px 频道色，底色为 `color-mix(in srgb, var(--log-channel-color) calc(var(--log-channeltint) * 1%), transparent)`，标签为浅色底、同色相深色文字的胶囊。样式包可以覆盖，例如：
+
+```css
+:root[data-log-channelmarker="tag"] .log-channel-label { font-size: 0.7em; letter-spacing: 0.05em; }
+.log-node[data-log-channel-start]:not(:first-child) { margin-top: 0.8em; }
+```
+
+不要只用颜色区分频道：保留 `.log-channel-label` 或其他文字线索，并确认浅色和深色页面背景下都清晰。
 
 页面设置另外提供：`--log-page-bg`、`--log-font-family`、`--log-font-size`、`--log-line-height`、`--log-content-height`（版心高度，封面等整页元素可用）。
 

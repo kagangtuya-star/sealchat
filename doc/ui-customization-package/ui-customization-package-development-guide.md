@@ -236,6 +236,7 @@ SealChat 仍保留 `data-display-palette`、`data-display-layout` 和 `data-cust
 | `color-popup` | 富文本颜色候选内容。 |
 | `floating-panel` | 聊天搜索等独立工具面板。 |
 | `message-favorite-inspector` | 消息收藏窗口内的收藏详情栏；`data-sc-layout` 为 `split`（并排）或 `overlay`（覆盖列表）。 |
+| `soundboard` | 音效板悬浮窗（Teleport 到 `body`，同时带 `.sc-overlay`）。`data-sc-soundboard-mode` 为 `perform` 或 `edit`，`data-sc-soundboard-bus` 为 `sb`（广播）或 `cue`（本机试听），`data-sc-layout` 为 `regular`、`compact` 或 `shade`（收起为标题栏）。单个 Pad 带 `data-sc-soundboard-pad-state`（`idle`、`loading`、`playing`、`blocked`、`error`，仅试听时为 `cue-<state>`）；声部列表带 `data-sc-soundboard-part="voices"`。颜色默认取 `--primary-color` 与 Naive 成功、警示、错误色，可在 `[data-sc-ui="soundboard"]` 或 `:root` 上用 `--sc-soundboard-accent`、`--sc-soundboard-accent-text`、`--sc-soundboard-live`、`--sc-soundboard-cue`、`--sc-soundboard-danger`、`--sc-soundboard-radius`、`--sc-soundboard-window-radius`、`--sc-soundboard-well`、`--sc-soundboard-pad-surface`、`--sc-soundboard-pad-height` 覆盖。Pad 自身颜色由用户设置，只用于色条、状态底色和进度条，文字始终使用 `--sc-text-*`。 |
 | `typing-heroes` | 输入统计中的打字英雄榜子视图；`data-sc-typing-heroes-period` 为 `day`、`week` 或 `month`，`data-sc-typing-heroes-scope` 为 `all` 或 `ic`。“我的成绩”卡片带 `data-sc-typing-heroes-status`（`ranked`、`no_data`、`not_eligible`），排名行带 `data-sc-typing-heroes-kind`（`self`、`anonymous`、`public`），前三名带 `data-sc-typing-heroes-podium`（`1`–`3`）。颜色默认取 `--primary-color` 与 Naive 警示色，可用 `--sc-typing-heroes-accent`、`--sc-typing-heroes-podium`、`--sc-typing-heroes-card`、`--sc-typing-heroes-row`、`--sc-typing-heroes-self` 覆盖。 |
 | `typing-heroes-calendar` | 打字英雄榜的日/周/月选择面板，随 Naive UI 主题，可用 `[data-sc-ui="typing-heroes-calendar"]` 单独定制。浮层不在榜单 DOM 内，统一强调色需在共同祖先（如 `:root`）设置 `--sc-typing-heroes-accent`。日榜有效输入日期使用公共 `.sc-calendar-active-day` / `data-sc-calendar-active-day="true"` hook。默认叠层跟随强调色，也可覆盖 `--sc-typing-heroes-active-day-accent`，或在面板上设置公共 `--sc-calendar-active-day-background`、`--sc-calendar-active-day-border`、`--sc-calendar-active-day-dot`、`--sc-calendar-active-day-dot-shadow`。 |
 | `workbench` | 布局频道工作台根元素。 |
@@ -244,6 +245,14 @@ SealChat 仍保留 `data-display-palette`、`data-display-layout` 和 `data-cust
 | `workbench-design-canvas` | 布局设计画布。 |
 | `workbench-inspector` | 布局设计属性面板。 |
 | `workbench-panel` | 单个工作台面板。 |
+| `screen-overlay` | 屏幕叠加层根元素，位于浏览器顶层（top layer）、覆盖整个视口，本身透明且不接收输入。`data-sc-screen-overlay-input` 为 `interactive`（有应用接收输入）或 `passthrough`。 |
+| `screen-overlay-layer` | 单个叠加层应用的图层；`data-sc-screen-overlay-app` 为应用 id（如 `screen-draw`），`data-sc-screen-overlay-input` 为该层的输入模式。 |
+| `screen-overlay-tray` | 叠加层被本地隐藏时页面顶部的恢复按钮条（同时带 `.sc-overlay`）。 |
+| `screen-draw` | 共享屏幕画板根元素；`data-sc-screen-draw-mode` 为 `draw` 或 `view`。画布永远透明，笔迹颜色固定、不随主题变化，请勿给画布设置背景。 |
+| `screen-draw-toolbar` | 屏幕画板工具栏（工具栏条带 `.sc-overlay`）；`data-sc-screen-draw-dock` 为 `top` 或 `bottom`。工具按钮带 `data-sc-screen-draw-tool`，主要操作带 `data-sc-screen-draw-action`。强调色默认取 `--primary-color`，可在 `:root` 或 `[data-sc-ui="screen-draw"]` 上用 `--sc-screen-draw-accent`、`--sc-screen-draw-accent-text`、`--sc-screen-draw-radius`、`--sc-screen-draw-shadow`、`--sc-screen-draw-live`、`--sc-screen-draw-warning`、`--sc-screen-draw-danger` 覆盖。 |
+| `screen-draw-menu` | 屏幕画板“更多选项”菜单（带 `.sc-overlay`）；管理区带 `data-sc-screen-draw-part="manage"`。 |
+| `screen-draw-notice` | 屏幕画板的短暂提示气泡。 |
+| `screen-draw-frame` | 绘制中的全视口边界提示。 |
 
 消息收藏备注帖沿用细分 hook：备注区 `[data-sc-favorite-note='panel']`（也带 `data-sc-favorite-part='notes'`）、帖子列表 `list`、单帖 `item`、底部新增输入区 `composer`、帖内编辑器 `editor`、编辑锁提示 `lock`、收藏卡片中的备注数量与最新帖子摘要 `summary`、发布入口 `add`。单帖 `item` 带 `data-sc-state`（`idle`、`acquiring`、`editing`、`saving`、`locked`、`lost`），编辑态与锁只作用于该帖，新增输入区独立。它们位于收藏窗口的 `.sc-overlay` surface 内，默认颜色沿用 `--sc-bg-*`、`--sc-text-*`、`--sc-border-*` 和 `--mf-accent`；错误提示允许通过 `--sc-color-error` 覆盖。
 

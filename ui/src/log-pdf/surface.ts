@@ -14,6 +14,7 @@ import {
 import { createLogAssetLoader, type LogAssetLoader } from '@/services/log/logAssetLoader';
 import type { FrameAsset, FrameDocument, FrameLayoutResult } from '@/services/log/pagination/logFrameHost';
 import { chapterViews } from '@/views/log/logChapterOps';
+import { draftChannels, isMultiChannel, resolveChannelMark } from '@/views/log/logChannels';
 
 export const READY_GLOBAL = '__SEALCHAT_LOG_PDF__';
 
@@ -102,6 +103,16 @@ export const buildPartDocuments = (payload: LogPdfPayload): LogPdfPartBuild[] =>
   const chapterKeys = new Map(views.flatMap((v) => v.sections.map((s) => [s.id, v.key] as const)));
   const viewsByKey = new Map(views.map((v) => [v.key, v] as const));
   const chapterMessageIds = new Map((payload.chapterSections || []).map((s) => [s.sectionId, s.messageIds] as const));
+  // 频道标识：名称取自消息携带的频道协议数据，颜色与自定义名称来自 channelMarks。
+  const multiSections = new Set(draft.sections.filter((s) => isMultiChannel(s.source)).map((s) => s.id));
+  const channelNames = new Map<string, string>();
+  for (const part of payload.parts) {
+    for (const m of part.messages) if (m.message.channel?.id && m.message.channel.name) channelNames.set(m.message.channel.id, m.message.channel.name);
+  }
+  const channels = Object.fromEntries(draftChannels(draft).map((id) => {
+    const mark = resolveChannelMark(draft, id, (x) => channelNames.get(x) || '');
+    return [id, { label: mark.label, color: mark.color }];
+  }));
   const groups: LogPdfPart[][] = [];
   for (const part of payload.parts) {
     const prev = groups.at(-1)?.at(-1);
@@ -113,7 +124,7 @@ export const buildPartDocuments = (payload: LogPdfPayload): LogPdfPartBuild[] =>
     const title = titles.get(parts[0].sectionId) || '';
     const compositions = parts.map((part) => {
       const elements = partElements(part, draft.elements);
-      const comp = composeDesignSection(part.sectionId, title, part.messages, elements, part.slice === part.sliceCount - 1, new Map(), draft.messageContentOverrides);
+      const comp = composeDesignSection(part.sectionId, title, part.messages, elements, part.slice === part.sliceCount - 1, new Map(), draft.messageContentOverrides, multiSections.has(part.sectionId));
       const toc = part.sliceCount > 1 && part.sectionMessageIds
         ? designSectionToc(part.sectionId, title, part.sectionMessageIds, draft.elements)
         : comp.toc;
@@ -138,6 +149,7 @@ export const buildPartDocuments = (payload: LogPdfPayload): LogPdfPartBuild[] =>
       imageWidths: draft.imageWidths,
       messageImageLayout: draft.messageImageLayout,
       templateSelection: draft,
+      channels,
     });
     return { ...result, tocTargets: toc.map((e) => e.targetId) };
   });

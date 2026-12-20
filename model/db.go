@@ -142,11 +142,20 @@ func DBInit(cfg *utils.AppConfig) {
 	logPhase("迁移记录与前置修复")
 
 	db.AutoMigrate(&ChannelModel{})
+	if err := db.AutoMigrate(&ChannelPresentation{}); err != nil {
+		panic(fmt.Sprintf("初始化频道演出数据表失败: %v", err))
+	}
 	if err := db.AutoMigrate(&ChannelDiscussionModel{}, &ChannelDiscussionFollowModel{}); err != nil {
 		panic(fmt.Sprintf("初始化讨论区数据表失败: %v", err))
 	}
 	db.AutoMigrate(&GuildModel{})
 	db.AutoMigrate(&WorldGlassPresetModel{}, &WorldGlassStateModel{}, &WorldGlassTriggerModel{})
+	if err := db.AutoMigrate(&WorldForegroundPreset{}, &WorldForegroundState{}, &WorldForegroundTrigger{}, &ForegroundMedia{}); err != nil {
+		panic(fmt.Sprintf("初始化玻璃前景数据表失败: %v", err))
+	}
+	if err := db.AutoMigrate(&WorldParticlePreset{}, &WorldParticleState{}, &WorldParticleTrigger{}, &ParticleAsset{}); err != nil {
+		panic(fmt.Sprintf("初始化粒子特效数据表失败: %v", err))
+	}
 	db.AutoMigrate(&MessageModel{})
 	if err := db.AutoMigrate(&LogProjectModel{}, &LogRouteAliasModel{}, &LogMessageExclusionModel{}, &LogBookmarkModel{}); err != nil {
 		panic(fmt.Sprintf("初始化 LOG 工程数据表失败: %v", err))
@@ -181,6 +190,9 @@ func DBInit(cfg *utils.AppConfig) {
 	db.AutoMigrate(&AppNotificationInstanceModel{}, &AppNotificationDeviceModel{}, &AppNotificationPreferenceModel{})
 	db.AutoMigrate(&MemberModel{})
 	db.AutoMigrate(&AttachmentModel{})
+	if err := db.AutoMigrate(&ChannelAttachment{}, &ChannelAttachmentCleanup{}); err != nil {
+		panic(fmt.Sprintf("初始化频道附件数据表失败: %v", err))
+	}
 	if err := autoMigrateTheaterModels(db); err != nil {
 		panic(fmt.Sprintf("初始化 Theater 数据表失败: %v", err))
 	}
@@ -210,7 +222,14 @@ func DBInit(cfg *utils.AppConfig) {
 		log.Printf("cleanup unsupported theater presentations failed: %v", err)
 	}
 	db.AutoMigrate(&ChannelIdentityModeConfigModel{})
-	db.AutoMigrate(&ChannelWorkbenchModel{})
+	if err := db.AutoMigrate(&ChannelWorkbenchModel{}, &ChannelWorkbenchDesign{}); err != nil {
+		panic(fmt.Sprintf("migrate workbench tables: %v", err))
+	}
+	if err := RunSchemaMigration(db, "channel_workbench_designs_v1", func() error {
+		return BackfillWorkbenchDesigns(db)
+	}); err != nil {
+		panic(fmt.Sprintf("backfill workbench designs: %v", err))
+	}
 	db.AutoMigrate(&CharacterCardModel{})
 	db.AutoMigrate(&CharacterCardTemplateModel{})
 	db.AutoMigrate(&PlatformCharacterCardTemplateModel{})
@@ -221,7 +240,8 @@ func DBInit(cfg *utils.AppConfig) {
 	db.AutoMigrate(&ChannelAvatarCardSettingsModel{}, &WorldCharacterStateModel{})
 	db.AutoMigrate(&ChannelIdentityFolderModel{}, &ChannelIdentityFolderMemberModel{}, &ChannelIdentityFolderFavoriteModel{})
 	db.AutoMigrate(&GalleryCollection{}, &GalleryItem{})
-	db.AutoMigrate(&AudioAsset{}, &AudioFolder{}, &AudioImportJobModel{}, &AudioScene{}, &AudioPlaybackState{}, &AudioUserQuotaOverride{})
+	db.AutoMigrate(&AudioAsset{}, &AudioFolder{}, &AudioImportJobModel{}, &AudioScene{}, &AudioPlaybackState{}, &AudioUserQuotaOverride{}, &NetworkMusicState{})
+	db.AutoMigrate(&SoundboardCopyJob{})
 	if err := MigrateTTS(db); err != nil {
 		panic(fmt.Sprintf("初始化语音与 AI 用量数据表失败: %v", err))
 	}
@@ -238,6 +258,8 @@ func DBInit(cfg *utils.AppConfig) {
 	db.AutoMigrate(&ChannelIFormTemplateModel{})
 	db.AutoMigrate(&WorldIFormBindingModel{})
 	db.AutoMigrate(&ChannelIFormStorageNamespaceModel{}, &ChannelIFormStorageDocumentModel{})
+	db.AutoMigrate(&EmbedPackageModel{}, &WorldChannelAppModel{}, &ChannelAppUpdateStateModel{})
+	db.AutoMigrate(&ChannelAppInteropBindingModel{})
 	db.AutoMigrate(&WorldModel{}, &WorldMemberModel{}, &WorldMemberDice3DProfileModel{}, &WorldInviteModel{}, &WorldFavoriteModel{}, &WorldArchiveModel{}, &WorldKeywordModel{}, &WorldKeywordCategoryModel{})
 	db.AutoMigrate(&ExternalGlossaryLibraryModel{}, &ExternalGlossaryTermModel{}, &ExternalGlossaryCategoryModel{}, &WorldExternalGlossaryBindingModel{})
 	db.AutoMigrate(&AnnouncementModel{}, &AnnouncementUserStateModel{})

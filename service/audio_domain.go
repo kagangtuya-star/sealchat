@@ -57,6 +57,7 @@ type AudioAssetUpdateInput struct {
 type AudioAssetUsageSummary struct {
 	SceneRefCount         int      `json:"sceneRefCount"`
 	PlaybackStateRefCount int      `json:"playbackStateRefCount"`
+	ReplayRefCount        int      `json:"replayRefCount,omitempty"`
 	SceneNames            []string `json:"sceneNames,omitempty"`
 	PlaybackScopeLabels   []string `json:"playbackScopeLabels,omitempty"`
 	Referenced            bool     `json:"referenced"`
@@ -1178,9 +1179,12 @@ func decodeAudioImportResultItems(raw string) ([]AudioImportResultItem, error) {
 	return items, nil
 }
 
-func normalizeTrackStates(items []AudioTrackState) []AudioTrackState {
+func normalizeTrackStates(items []AudioTrackState, defaultRate float64) []AudioTrackState {
 	if items == nil {
 		return nil
+	}
+	if defaultRate <= 0 {
+		defaultRate = 1
 	}
 	result := make([]AudioTrackState, 0, len(items))
 	for _, item := range items {
@@ -1199,7 +1203,7 @@ func normalizeTrackStates(items []AudioTrackState) []AudioTrackState {
 			PlaylistIndex:    item.PlaylistIndex,
 		}
 		if t.PlaybackRate <= 0 {
-			t.PlaybackRate = 1
+			t.PlaybackRate = defaultRate
 		}
 		if t.Position < 0 {
 			t.Position = 0
@@ -1362,7 +1366,7 @@ func modelToRuntimeState(state *model.AudioPlaybackState, scopeType, scopeID str
 	return &audioPlaybackRuntimeState{
 		ChannelID:            state.ChannelID,
 		SceneID:              cloneStringPtr(state.SceneID),
-		Tracks:               normalizeTrackStates([]AudioTrackState(state.Tracks)),
+		Tracks:               normalizeTrackStates([]AudioTrackState(state.Tracks), state.PlaybackRate),
 		IsPlaying:            state.IsPlaying,
 		BasePositionSec:      state.Position,
 		CapturedAtMs:         capturedAtMs,
@@ -1497,7 +1501,7 @@ func persistPlaybackState(input AudioPlaybackUpdateInput, snapshot *AudioPlaybac
 		return err
 	}
 	state.SceneID = cloneStringPtr(snapshot.SceneID)
-	state.Tracks = model.JSONList[AudioTrackState](normalizeTrackStates(snapshot.Tracks))
+	state.Tracks = model.JSONList[AudioTrackState](normalizeTrackStates(snapshot.Tracks, snapshot.PlaybackRate))
 	state.IsPlaying = snapshot.IsPlaying
 	state.Position = snapshot.BasePositionSec
 	state.LoopEnabled = snapshot.LoopEnabled
@@ -1681,7 +1685,7 @@ func AudioUpsertPlaybackState(input AudioPlaybackUpdateInput) (*AudioPlaybackSta
 	}
 	runtime.ChannelID = input.ChannelID
 	runtime.SceneID = cloneStringPtr(input.SceneID)
-	runtime.Tracks = normalizeTrackStates(input.Tracks)
+	runtime.Tracks = normalizeTrackStates(input.Tracks, input.PlaybackRate)
 	runtime.IsPlaying = input.IsPlaying
 	runtime.BasePositionSec = input.Position
 	runtime.CapturedAtMs = capturedAtMs
@@ -1690,6 +1694,7 @@ func AudioUpsertPlaybackState(input AudioPlaybackUpdateInput) (*AudioPlaybackSta
 	runtime.WorldPlaybackEnabled = input.WorldPlaybackEnabled
 	runtime.ScopeType = scopeType
 	runtime.ScopeID = scopeID
+	var worldStoppedSnapshot *AudioPlaybackStateSnapshot
 	if !input.WorldPlaybackEnabled && worldScopeIDForDisable != "" {
 		targetRevision := runtime.Revision + 1
 		worldKey := playbackScopeKey(AudioPlaybackScopeWorld, worldScopeIDForDisable)
@@ -1715,6 +1720,7 @@ func AudioUpsertPlaybackState(input AudioPlaybackUpdateInput) (*AudioPlaybackSta
 		}
 		worldRuntime.UpdatedBy = input.ActorID
 		worldRuntime.UpdatedAt = now
+		worldStoppedSnapshot = runtimeToSnapshot(worldRuntime, now)
 	}
 	if runtime.Revision < 0 {
 		runtime.Revision = 0
@@ -1723,6 +1729,10 @@ func AudioUpsertPlaybackState(input AudioPlaybackUpdateInput) (*AudioPlaybackSta
 	runtime.UpdatedBy = input.ActorID
 	runtime.UpdatedAt = now
 	snapshot := runtimeToSnapshot(runtime, now)
+	// The journal advances from capturedAtMs; keep the unprojected positions at that instant.
+	recorded := *snapshot
+	recorded.Tracks = runtime.Tracks
+	recorded.Position = runtime.BasePositionSec
 	audioPlaybackRuntimeStore.Unlock()
 	if input.Persist {
 		if persistErr := persistPlaybackState(input, snapshot); persistErr != nil {
@@ -1734,6 +1744,10 @@ func AudioUpsertPlaybackState(input AudioPlaybackUpdateInput) (*AudioPlaybackSta
 			}
 		}
 	}
+	if worldStoppedSnapshot != nil {
+		RecordTheaterReplayAudio(worldStoppedSnapshot)
+	}
+	RecordTheaterReplayAudio(&recorded)
 	return snapshot, nil
 }
 
@@ -1988,7 +2002,14 @@ func AudioGetAssetUsageSummary(assetID string) (AudioAssetUsageSummary, error) {
 		}
 	}
 
-	summary.Referenced = summary.SceneRefCount > 0 || summary.PlaybackStateRefCount > 0
+	var replayRefCount int64
+	if err := model.GetDB().Model(&model.TheaterReplayResourceRefModel{}).
+		Where("kind = ? AND resource_id = ?", model.TheaterReplayResourceKindAudio, trimmed).
+		Count(&replayRefCount).Error; err != nil {
+		return summary, err
+	}
+	summary.ReplayRefCount = int(replayRefCount)
+	summary.Referenced = summary.SceneRefCount > 0 || summary.PlaybackStateRefCount > 0 || summary.ReplayRefCount > 0
 	return summary, nil
 }
 
@@ -1997,7 +2018,8 @@ func AudioSafeDeleteAsset(id string, hard bool) error {
 	if err != nil {
 		return err
 	}
-	if summary.Referenced {
+	// Replay-only references skip default batch cleanup via SafeToDelete, not explicit single delete.
+	if summary.SceneRefCount > 0 || summary.PlaybackStateRefCount > 0 {
 		return &AudioAssetReferencedError{Summary: summary}
 	}
 	return AudioDeleteAsset(id, hard)
@@ -2812,6 +2834,9 @@ func AdminAudioCleanupUnusedAssets(days int, filters AdminAudioAssetFilters, har
 	}
 	ids := make([]string, 0, len(list.Items))
 	for _, item := range list.Items {
+		if !item.SafeToDelete {
+			continue
+		}
 		ids = append(ids, item.ID)
 	}
 	return AdminAudioDeleteAssets(ids, hard)

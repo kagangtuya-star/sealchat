@@ -33,6 +33,16 @@ type channelIFormTemplateCatalogItem struct {
 	Editable    bool   `json:"editable"`
 	ReadOnly    bool   `json:"readOnly"`
 	References  int64  `json:"references,omitempty"`
+	// AppPackage marks a platform Channel App template: worlds import it as
+	// a world app instead of installing it as a plain iForm.
+	AppPackage  bool                             `json:"appPackage,omitempty"`
+	AppID       string                           `json:"appId,omitempty"`
+	Version     string                           `json:"version,omitempty"`
+	SourceType  string                           `json:"sourceType,omitempty"`
+	ManifestURL string                           `json:"manifestUrl,omitempty"`
+	AutoCheck   bool                             `json:"autoCheck"`
+	CanRollback bool                             `json:"canRollback,omitempty"`
+	Update      *service.ChannelAppUpdateInfoDTO `json:"update,omitempty"`
 }
 
 func ChannelIFormTemplateCatalog(c *fiber.Ctx) error {
@@ -49,7 +59,8 @@ func ChannelIFormTemplateCatalog(c *fiber.Ctx) error {
 	}
 	search := strings.ToLower(strings.TrimSpace(c.Query("search")))
 	originFilter := strings.TrimSpace(c.Query("origin"))
-	items, err := listChannelIFormTemplateCatalog(search, originFilter, CanWithSystemRole(c, pm.PermModAdmin))
+	isAdmin := pm.CanWithSystemRole(getCurUser(c).ID, pm.PermModAdmin)
+	items, err := listChannelIFormTemplateCatalog(search, originFilter, isAdmin)
 	if err != nil {
 		return wrapIFormMutationError(c, err)
 	}
@@ -107,7 +118,18 @@ func listChannelIFormTemplateCatalog(search, originFilter string, isAdmin bool) 
 		if err := query.Find(&templates).Error; err != nil {
 			return nil, newIFormMutationError(fiber.StatusInternalServerError, err, "读取频道嵌入模板失败")
 		}
-		for _, template := range templates {
+		var stateMap map[string]*model.ChannelAppUpdateStateModel
+		if isAdmin {
+			manifestURLs := make([]string, 0, len(templates))
+			for _, tpl := range templates {
+				if tpl.PackageHash != "" && strings.TrimSpace(tpl.ManifestURL) != "" {
+					manifestURLs = append(manifestURLs, strings.TrimSpace(tpl.ManifestURL))
+				}
+			}
+			stateMap, _ = model.ChannelAppUpdateStateListByURLs(manifestURLs)
+		}
+		for i := range templates {
+			template := templates[i]
 			if !isAdmin && (!template.Enabled || template.Archived) {
 				continue
 			}
@@ -118,16 +140,40 @@ func listChannelIFormTemplateCatalog(search, originFilter string, isAdmin bool) 
 			if !template.UpdatedAt.IsZero() {
 				updatedAt = template.UpdatedAt.UTC().Format(time.RFC3339Nano)
 			}
-			items = append(items, channelIFormTemplateCatalogItem{
+			item := channelIFormTemplateCatalogItem{
 				Ref: "platform:" + template.ID, Origin: "platform", Name: template.Name,
-				Description: template.Description, Installable: template.Enabled && !template.Archived,
-				UpdatedAt: updatedAt,
-				Archived:  template.Archived, Enabled: template.Enabled, Editable: isAdmin,
+				Description: template.Description, Installable: template.Enabled && !template.Archived && template.PackageHash == "",
+				UpdatedAt: updatedAt, AppPackage: template.PackageHash != "", AppID: catalogTemplateAppID(template.PackageHash),
+				Archived: template.Archived, Enabled: template.Enabled, Editable: isAdmin,
 				References: referenceCounts["platform:"+template.ID],
-			})
+			}
+			if template.PackageHash != "" {
+				if isAdmin {
+					ver, srcType, autoCheck, canRollback, updateInfo := service.GetPlatformTemplateUpdateInfo(&template, stateMap)
+					item.Version = ver
+					item.SourceType = srcType
+					item.ManifestURL = strings.TrimSpace(template.ManifestURL)
+					item.AutoCheck = autoCheck
+					item.CanRollback = canRollback
+					item.Update = updateInfo
+				} else if pkg, err := model.EmbedPackageGetByHash(template.PackageHash); err == nil && pkg != nil {
+					item.Version = pkg.Version
+				}
+			}
+			items = append(items, item)
 		}
 	}
 	return items, nil
+}
+
+func catalogTemplateAppID(packageHash string) string {
+	if packageHash == "" {
+		return ""
+	}
+	if pkg, err := model.EmbedPackageGetByHash(packageHash); err == nil && pkg != nil {
+		return pkg.AppID
+	}
+	return ""
 }
 
 func catalogSearchMatch(search string, values ...string) bool {
@@ -155,6 +201,8 @@ type channelIFormTemplateWriteRequest struct {
 	MediaOptions     model.ChannelIFormMediaOptions `json:"mediaOptions"`
 	BridgePolicy     model.ChannelIFormBridgePolicy `json:"bridgePolicy"`
 	Enabled          *bool                          `json:"enabled"`
+	ManifestURL      *string                        `json:"manifestUrl"`
+	AutoCheck        *bool                          `json:"autoCheck"`
 }
 
 func requirePlatformAdmin(c *fiber.Ctx) error {
@@ -219,14 +267,50 @@ func AdminChannelIFormTemplateGet(c *fiber.Ctx) error {
 	if err := requirePlatformAdmin(c); err != nil {
 		return err
 	}
-	var template model.ChannelIFormTemplateModel
-	if err := model.GetDB().Where("id = ?", strings.TrimSpace(c.Params("templateId"))).First(&template).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return wrapErrorStatus(c, fiber.StatusNotFound, err, "模板不存在")
-		}
-		return wrapErrorStatus(c, fiber.StatusInternalServerError, err, "读取频道嵌入模板失败")
+	template, err := loadPlatformIFormTemplate(c.Params("templateId"))
+	if err != nil {
+		return wrapIFormMutationError(c, err)
 	}
 	return c.JSON(fiber.Map{"item": template})
+}
+
+// loadPlatformIFormTemplate is shared by the admin REST handlers and the MCP
+// platform template operations; callers have verified platform admin rights.
+func loadPlatformIFormTemplate(templateID string) (*model.ChannelIFormTemplateModel, error) {
+	var template model.ChannelIFormTemplateModel
+	if err := model.GetDB().Where("id = ?", strings.TrimSpace(templateID)).First(&template).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, newIFormMutationError(fiber.StatusNotFound, err, "模板不存在")
+		}
+		return nil, newIFormMutationError(fiber.StatusInternalServerError, err, "读取频道嵌入模板失败")
+	}
+	return &template, nil
+}
+
+// platformIFormTemplateReferences counts channel iForms and world apps that
+// still reference a platform template.
+func platformIFormTemplateReferences(templateID string) (int64, int64, error) {
+	ref := "platform:" + strings.TrimSpace(templateID)
+	var references, appReferences int64
+	if err := model.GetDB().Model(&model.ChannelIFormModel{}).Where("template_ref = ?", ref).Count(&references).Error; err != nil {
+		return 0, 0, newIFormMutationError(fiber.StatusInternalServerError, err, "读取模板引用数量失败")
+	}
+	if err := model.GetDB().Model(&model.WorldChannelAppModel{}).Where("template_ref = ?", ref).Count(&appReferences).Error; err != nil {
+		return 0, 0, newIFormMutationError(fiber.StatusInternalServerError, err, "读取模板引用数量失败")
+	}
+	return references, appReferences, nil
+}
+
+func getPlatformIFormTemplateDetail(templateID string) (*model.ChannelIFormTemplateModel, int64, int64, error) {
+	template, err := loadPlatformIFormTemplate(templateID)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	references, appReferences, err := platformIFormTemplateReferences(template.ID)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	return template, references, appReferences, nil
 }
 
 func AdminChannelIFormBuiltinGet(c *fiber.Ctx) error {
@@ -254,18 +338,26 @@ func AdminChannelIFormTemplateCreate(c *fiber.Ctx) error {
 	if err := requirePlatformAdmin(c); err != nil {
 		return err
 	}
-	var payload channelIFormTemplateWriteRequest
+	payload := channelIFormTemplateWriteRequest{DefaultFloating: true}
 	if err := c.BodyParser(&payload); err != nil {
 		return wrapErrorStatus(c, fiber.StatusBadRequest, err, "请求体解析失败")
 	}
-	if err := validateChannelIFormTemplateWrite(&payload); err != nil {
-		return wrapErrorStatus(c, fiber.StatusBadRequest, err, err.Error())
+	template, err := createPlatformIFormTemplate(getCurUser(c), &payload)
+	if err != nil {
+		return wrapIFormMutationError(c, err)
+	}
+	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"item": template})
+}
+
+// createPlatformIFormTemplate creates a URL/HTML platform template.
+func createPlatformIFormTemplate(user *model.UserModel, payload *channelIFormTemplateWriteRequest) (*model.ChannelIFormTemplateModel, error) {
+	if err := validateChannelIFormTemplateWrite(payload, false); err != nil {
+		return nil, newIFormMutationError(fiber.StatusBadRequest, err, err.Error())
 	}
 	normalizedURL, err := normalizeURL(payload.Url)
 	if err != nil {
-		return wrapErrorStatus(c, fiber.StatusBadRequest, err, err.Error())
+		return nil, newIFormMutationError(fiber.StatusBadRequest, err, err.Error())
 	}
-	user := getCurUser(c)
 	template := &model.ChannelIFormTemplateModel{
 		Name: strings.TrimSpace(payload.Name), Description: strings.TrimSpace(payload.Description),
 		Url: normalizedURL, EmbedCode: strings.TrimSpace(payload.EmbedCode),
@@ -279,23 +371,36 @@ func AdminChannelIFormTemplateCreate(c *fiber.Ctx) error {
 	}
 	template.Normalize()
 	if err := model.GetDB().Create(template).Error; err != nil {
-		return wrapErrorStatus(c, fiber.StatusInternalServerError, err, "创建频道嵌入模板失败")
+		return nil, newIFormMutationError(fiber.StatusInternalServerError, err, "创建频道嵌入模板失败")
 	}
-	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"item": template})
+	return template, nil
 }
 
 func AdminChannelIFormTemplateUpdate(c *fiber.Ctx) error {
 	if err := requirePlatformAdmin(c); err != nil {
 		return err
 	}
-	id := strings.TrimSpace(c.Params("templateId"))
-	var template model.ChannelIFormTemplateModel
-	if err := model.GetDB().Where("id = ?", id).First(&template).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return wrapErrorStatus(c, fiber.StatusNotFound, err, "模板不存在")
+	template, err := updatePlatformIFormTemplate(getCurUser(c), c.Params("templateId"), func(payload *channelIFormTemplateWriteRequest) error {
+		if err := c.BodyParser(payload); err != nil {
+			return newIFormMutationError(fiber.StatusBadRequest, err, "请求体解析失败")
 		}
-		return wrapErrorStatus(c, fiber.StatusInternalServerError, err, "读取频道嵌入模板失败")
+		return nil
+	})
+	if err != nil {
+		return wrapIFormMutationError(c, err)
 	}
+	return c.JSON(fiber.Map{"item": template})
+}
+
+// updatePlatformIFormTemplate pre-fills the write request from the stored
+// template, lets apply overlay the submitted fields (partial update), then
+// validates and saves. Disabling a template disconnects its shared backend.
+func updatePlatformIFormTemplate(user *model.UserModel, templateID string, apply func(*channelIFormTemplateWriteRequest) error) (*model.ChannelIFormTemplateModel, error) {
+	template, err := loadPlatformIFormTemplate(templateID)
+	if err != nil {
+		return nil, err
+	}
+	id := template.ID
 	enabled := template.Enabled
 	payload := channelIFormTemplateWriteRequest{
 		Name: template.Name, Description: template.Description, Url: template.Url, EmbedCode: template.EmbedCode,
@@ -304,17 +409,17 @@ func AdminChannelIFormTemplateUpdate(c *fiber.Ctx) error {
 		AllowPopout: template.AllowPopout, MediaOptions: template.MediaOptions, BridgePolicy: template.BridgePolicy,
 		Enabled: &enabled,
 	}
-	if err := c.BodyParser(&payload); err != nil {
-		return wrapErrorStatus(c, fiber.StatusBadRequest, err, "请求体解析失败")
+	if err := apply(&payload); err != nil {
+		return nil, err
 	}
-	if err := validateChannelIFormTemplateWrite(&payload); err != nil {
-		return wrapErrorStatus(c, fiber.StatusBadRequest, err, err.Error())
+	// App package templates take their code from the package, not URL/HTML.
+	if err := validateChannelIFormTemplateWrite(&payload, template.PackageHash != ""); err != nil {
+		return nil, newIFormMutationError(fiber.StatusBadRequest, err, err.Error())
 	}
 	normalizedURL, err := normalizeURL(payload.Url)
 	if err != nil {
-		return wrapErrorStatus(c, fiber.StatusBadRequest, err, err.Error())
+		return nil, newIFormMutationError(fiber.StatusBadRequest, err, err.Error())
 	}
-	user := getCurUser(c)
 	template.Name, template.Description = strings.TrimSpace(payload.Name), strings.TrimSpace(payload.Description)
 	template.Url, template.EmbedCode = normalizedURL, strings.TrimSpace(payload.EmbedCode)
 	template.DefaultWidth, template.DefaultHeight = payload.DefaultWidth, payload.DefaultHeight
@@ -323,12 +428,32 @@ func AdminChannelIFormTemplateUpdate(c *fiber.Ctx) error {
 	if payload.Enabled != nil {
 		template.Enabled = *payload.Enabled
 	}
+	if template.PackageHash != "" {
+		if payload.ManifestURL != nil {
+			normalized, err := service.ValidateChannelAppManifestURLForPatch(*payload.ManifestURL)
+			if err != nil {
+				return nil, newIFormMutationError(fiber.StatusBadRequest, err, err.Error())
+			}
+			template.ManifestURL = normalized
+			if normalized != "" && (template.SourceType == "" || template.SourceType == model.ChannelAppSourceUpload) {
+				template.SourceType = model.ChannelAppSourceURL
+			} else if normalized == "" && template.SourceType == model.ChannelAppSourceURL {
+				template.SourceType = model.ChannelAppSourceUpload
+			}
+		}
+		if payload.AutoCheck != nil {
+			template.SourceMetaJSON = service.ApplyChannelAppAutoCheckPatch(template.SourceMetaJSON, *payload.AutoCheck)
+		}
+	}
 	template.UpdatedBy = user.ID
 	template.Normalize()
-	if err := model.GetDB().Save(&template).Error; err != nil {
-		return wrapErrorStatus(c, fiber.StatusInternalServerError, err, "更新频道嵌入模板失败")
+	if err := model.GetDB().Omit("ReverseBackendHash").Save(template).Error; err != nil {
+		return nil, newIFormMutationError(fiber.StatusInternalServerError, err, "更新频道嵌入模板失败")
 	}
-	return c.JSON(fiber.Map{"item": template})
+	if !template.Enabled {
+		service.DisconnectTemplateBackend(id)
+	}
+	return template, nil
 }
 
 func AdminChannelIFormTemplateArchive(c *fiber.Ctx) error {
@@ -343,20 +468,29 @@ func setChannelIFormTemplateArchived(c *fiber.Ctx, archived bool) error {
 	if err := requirePlatformAdmin(c); err != nil {
 		return err
 	}
-	id := strings.TrimSpace(c.Params("templateId"))
-	var template model.ChannelIFormTemplateModel
-	if err := model.GetDB().Where("id = ?", id).First(&template).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return wrapErrorStatus(c, fiber.StatusNotFound, err, "模板不存在")
-		}
-		return wrapErrorStatus(c, fiber.StatusInternalServerError, err, "读取频道嵌入模板失败")
-	}
-	template.Archived = archived
-	template.UpdatedBy = getCurUser(c).ID
-	if err := model.GetDB().Save(&template).Error; err != nil {
-		return wrapErrorStatus(c, fiber.StatusInternalServerError, err, "更新模板状态失败")
+	template, err := setPlatformIFormTemplateArchived(getCurUser(c), c.Params("templateId"), archived)
+	if err != nil {
+		return wrapIFormMutationError(c, err)
 	}
 	return c.JSON(fiber.Map{"item": template})
+}
+
+// setPlatformIFormTemplateArchived archives or restores a platform template;
+// archiving disconnects its shared backend.
+func setPlatformIFormTemplateArchived(user *model.UserModel, templateID string, archived bool) (*model.ChannelIFormTemplateModel, error) {
+	template, err := loadPlatformIFormTemplate(templateID)
+	if err != nil {
+		return nil, err
+	}
+	template.Archived = archived
+	template.UpdatedBy = user.ID
+	if err := model.GetDB().Omit("ReverseBackendHash").Save(template).Error; err != nil {
+		return nil, newIFormMutationError(fiber.StatusInternalServerError, err, "更新模板状态失败")
+	}
+	if archived {
+		service.DisconnectTemplateBackend(template.ID)
+	}
+	return template, nil
 }
 
 func AdminChannelIFormTemplateUsage(c *fiber.Ctx) error {
@@ -376,39 +510,47 @@ func AdminChannelIFormTemplateDelete(c *fiber.Ctx) error {
 		return err
 	}
 	id := strings.TrimSpace(c.Params("templateId"))
-	var template model.ChannelIFormTemplateModel
-	if err := model.GetDB().Where("id = ?", id).First(&template).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return wrapErrorStatus(c, fiber.StatusNotFound, err, "模板不存在")
-		}
-		return wrapErrorStatus(c, fiber.StatusInternalServerError, err, "读取频道嵌入模板失败")
-	}
-
-	var references int64
-	if err := model.GetDB().Model(&model.ChannelIFormModel{}).
-		Where("template_ref = ?", "platform:"+id).
-		Count(&references).Error; err != nil {
-		return wrapErrorStatus(c, fiber.StatusInternalServerError, err, "读取模板引用数量失败")
-	}
-	if references > 0 {
-		return wrapErrorStatus(c, fiber.StatusConflict, nil, fmt.Sprintf("模板仍被 %d 个频道引用，请先解除引用", references))
-	}
-
-	result := model.GetDB().Unscoped().Where("id = ?", id).Delete(&template)
-	if result.Error != nil {
-		return wrapErrorStatus(c, fiber.StatusInternalServerError, result.Error, "删除频道嵌入模板失败")
-	}
-	if result.RowsAffected == 0 {
-		return wrapErrorStatus(c, fiber.StatusNotFound, gorm.ErrRecordNotFound, "模板不存在")
+	if err := deletePlatformIFormTemplate(id); err != nil {
+		return wrapIFormMutationError(c, err)
 	}
 	return c.JSON(fiber.Map{"id": id})
 }
 
-func validateChannelIFormTemplateWrite(payload *channelIFormTemplateWriteRequest) error {
+// deletePlatformIFormTemplate refuses with 409 while channel iForms or world
+// apps still reference the template.
+func deletePlatformIFormTemplate(templateID string) error {
+	template, err := loadPlatformIFormTemplate(templateID)
+	if err != nil {
+		return err
+	}
+	id := template.ID
+	references, appReferences, err := platformIFormTemplateReferences(id)
+	if err != nil {
+		return err
+	}
+	if references > 0 {
+		return newIFormMutationError(fiber.StatusConflict, nil, fmt.Sprintf("模板仍被 %d 个频道引用，请先解除引用", references))
+	}
+	if appReferences > 0 {
+		return newIFormMutationError(fiber.StatusConflict, nil, fmt.Sprintf("模板仍被 %d 个世界应用引用，请先卸载", appReferences))
+	}
+
+	result := model.GetDB().Unscoped().Where("id = ?", id).Delete(template)
+	if result.Error != nil {
+		return newIFormMutationError(fiber.StatusInternalServerError, result.Error, "删除频道嵌入模板失败")
+	}
+	if result.RowsAffected == 0 {
+		return newIFormMutationError(fiber.StatusNotFound, gorm.ErrRecordNotFound, "模板不存在")
+	}
+	service.DisconnectTemplateBackend(id)
+	return nil
+}
+
+func validateChannelIFormTemplateWrite(payload *channelIFormTemplateWriteRequest, hasPackage bool) error {
 	if payload == nil || strings.TrimSpace(payload.Name) == "" {
 		return errors.New("模板名称不能为空")
 	}
-	if payload.Url == "" && payload.EmbedCode == "" {
+	if !hasPackage && payload.Url == "" && payload.EmbedCode == "" {
 		return errors.New("需要提供 URL 或嵌入代码")
 	}
 	if payload.Url != "" {

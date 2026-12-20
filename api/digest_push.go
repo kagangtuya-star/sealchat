@@ -379,8 +379,8 @@ func WebhookDigestList(c *fiber.Ctx) error {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "bad_request", "message": "缺少频道ID"})
 	}
 	integration, err := requireWebhookCapability(c, "read_digest")
-	if err != nil {
-		return nil
+	if err != nil || integration == nil {
+		return err
 	}
 	channel, err := model.ChannelGet(channelID)
 	if err != nil {
@@ -437,8 +437,8 @@ func WebhookDigestLatest(c *fiber.Ctx) error {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "bad_request", "message": "缺少频道ID"})
 	}
 	integration, err := requireWebhookCapability(c, "read_digest")
-	if err != nil {
-		return nil
+	if err != nil || integration == nil {
+		return err
 	}
 	channel, err := model.ChannelGet(channelID)
 	if err != nil {
@@ -467,8 +467,8 @@ func WebhookWorldDigestList(c *fiber.Ctx) error {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "bad_request", "message": "缺少世界ID"})
 	}
 	integration, err := requireDigestWebhookScope(c, model.DigestScopeTypeWorld, worldID)
-	if err != nil {
-		return nil
+	if err != nil || integration == nil {
+		return err
 	}
 	world, err := service.GetWorldByID(worldID)
 	if err != nil {
@@ -525,8 +525,8 @@ func WebhookWorldDigestLatest(c *fiber.Ctx) error {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "bad_request", "message": "缺少世界ID"})
 	}
 	integration, err := requireDigestWebhookScope(c, model.DigestScopeTypeWorld, worldID)
-	if err != nil {
-		return nil
+	if err != nil || integration == nil {
+		return err
 	}
 	world, err := service.GetWorldByID(worldID)
 	if err != nil {

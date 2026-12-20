@@ -38,19 +38,8 @@ type worldPresentationIndex struct {
 			} `json:"effect"`
 		} `json:"content"`
 	} `json:"effects"`
-	Sequences []struct {
-		ID      string `json:"id"`
-		Enabled *bool  `json:"enabled"`
-		Steps   []struct {
-			SceneID string `json:"sceneId"`
-			Action  struct {
-				Type    string `json:"type"`
-				Payload struct {
-					EffectID string `json:"effectId"`
-				} `json:"payload"`
-			} `json:"action"`
-		} `json:"steps"`
-	} `json:"sequences"`
+	Sequences []presentationSequence `json:"sequences"`
+	Templates []presentationTemplate `json:"templates"`
 }
 
 func worldPresentationSettings(raw string) WorldPresentationSettings {
@@ -73,7 +62,7 @@ func SaveWorldPresentation(worldID, actorID, revision string, input json.RawMess
 	}
 	var index worldPresentationIndex
 	if len(input) > WorldPresentationMaxBytes || json.Unmarshal(input, &index) != nil ||
-		index.Version != 1 || len(index.Effects) > 64 || len(index.Sequences) > 64 {
+		index.Version != 1 || len(index.Effects) > 64 || !index.validComposition() {
 		return WorldPresentationSettings{}, ErrWorldPresentationInvalid
 	}
 	for _, effect := range index.Effects {
@@ -119,33 +108,13 @@ func SaveWorldPresentation(worldID, actorID, revision string, input json.RawMess
 
 // Only configured, enabled effects and sequences with world targets can be broadcast.
 func (s WorldPresentationSettings) CanPlay(kind, id string) bool {
+	if kind != "effect" && kind != "sequence" && kind != "template" {
+		return false
+	}
 	var index worldPresentationIndex
 	if json.Unmarshal(s.Config, &index) != nil {
 		return false
 	}
-	canPlayEffect := func(id string) bool {
-		for _, effect := range index.Effects {
-			if effect.ID == id && effect.Type == "effect" {
-				return effect.Visible == nil || *effect.Visible
-			}
-		}
-		return false
-	}
-	switch kind {
-	case "effect":
-		return canPlayEffect(id)
-	case "sequence":
-		for _, sequence := range index.Sequences {
-			if sequence.ID != id || (sequence.Enabled != nil && !*sequence.Enabled) {
-				continue
-			}
-			for _, step := range sequence.Steps {
-				if step.SceneID == "" && step.Action.Type == "effect.play" && canPlayEffect(step.Action.Payload.EffectID) {
-					return true
-				}
-			}
-			return false
-		}
-	}
-	return false
+	_, err := index.plan(kind, id, "set", false)
+	return err == nil
 }

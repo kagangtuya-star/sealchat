@@ -184,6 +184,19 @@ func (processor *VisualMediaProcessor) ProcessAppearance(ctx context.Context, so
 	return result, nil
 }
 
+// Native VP8/VP9 decoders can discard WebM's separate alpha plane.
+func visualInputArgs(metadata theaterMediaMetadata) []string {
+	if metadata.MimeType == "video/webm" && metadata.HasAlpha {
+		if metadata.VideoCodec == "vp9" {
+			return []string{"-y", "-c:v", "libvpx-vp9"}
+		}
+		if metadata.VideoCodec == "vp8" {
+			return []string{"-y", "-c:v", "libvpx"}
+		}
+	}
+	return []string{"-y"}
+}
+
 func (processor *VisualMediaProcessor) transcodeTransparentWebM(ctx context.Context, sourcePath, outputPath string, metadata theaterMediaMetadata, fitBothDimensions bool) (VisualMediaOutput, error) {
 	transcodeCtx, cancel := context.WithTimeout(ctx, time.Duration(processor.config.TranscodeTimeoutSeconds)*time.Second)
 	defer cancel()
@@ -193,7 +206,7 @@ func (processor *VisualMediaProcessor) transcodeTransparentWebM(ctx context.Cont
 		filter = "scale='min(1920,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease:flags=lanczos,format=yuva420p"
 		width, height = scaledVisualDimensions(metadata.Width, metadata.Height, 1920)
 	}
-	inputArgs := []string{"-y"}
+	inputArgs := visualInputArgs(metadata)
 	if metadata.MimeType == "image/gif" {
 		inputArgs = append(inputArgs, "-ignore_loop", "1")
 	}
@@ -223,11 +236,11 @@ func (processor *VisualMediaProcessor) transcodeTransparentWebM(ctx context.Cont
 func (processor *VisualMediaProcessor) extractAppearanceFallback(ctx context.Context, sourcePath, outputPath string, metadata theaterMediaMetadata) (VisualMediaOutput, error) {
 	transcodeCtx, cancel := context.WithTimeout(ctx, time.Duration(processor.config.TranscodeTimeoutSeconds)*time.Second)
 	defer cancel()
-	output, err := processor.runner.Run(transcodeCtx, processor.toolchain.FFmpegPath,
-		"-y", "-i", sourcePath, "-map", "0:v:0", "-frames:v", "1",
+	args := append(visualInputArgs(metadata), "-i", sourcePath, "-map", "0:v:0", "-frames:v", "1",
 		"-vf", "scale='min(1920,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease:flags=lanczos",
 		"-c:v", "libwebp", "-lossless", "1", outputPath,
 	)
+	output, err := processor.runner.Run(transcodeCtx, processor.toolchain.FFmpegPath, args...)
 	if err != nil {
 		return VisualMediaOutput{}, fmt.Errorf("animated fallback: %s: %w", truncateTheaterBroadcastError(string(output)), err)
 	}

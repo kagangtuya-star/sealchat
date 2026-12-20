@@ -5,6 +5,7 @@ import { createLogStandardExport, describeLogError } from '@/services/log/logApi
 import { useChatStore } from '@/stores/chat';
 import { useUtilsStore } from '@/stores/utils';
 import type { LogDraftController } from '../composables/useLogDraft';
+import { draftUsesMultiChannel } from '../logChannels';
 
 const props = defineProps<{ show: boolean; projectId: string; draftCtl: LogDraftController }>();
 const emit = defineEmits<{ (e: 'update:show', value: boolean): void }>();
@@ -25,7 +26,10 @@ const form = reactive({
   autoCorrectPunctuation: true,
   textBbcodeColorize: false,
   autoUpload: false,
+  channelLabels: true,
 });
+/** 只有含多频道合并片段的 LOG 才提供频道标识选项。 */
+const hasMultiChannel = computed(() => draftUsesMultiChannel(props.draftCtl.draft.value));
 const formats = [
   { label: '纯文本 (.txt)', value: 'txt' },
   { label: 'Word 文档 (.docx)', value: 'docx' },
@@ -79,6 +83,7 @@ const start = async () => {
     withoutOocParentheses: form.withoutOocParentheses,
     autoCorrectPunctuation: form.autoCorrectPunctuation,
     textBbcodeColorize: form.format === 'txt' && form.textBbcodeColorize,
+    ...(hasMultiChannel.value && form.format !== 'json' ? { channelLabels: form.channelLabels } : {}),
   };
   const fail = (error: unknown) => {
     if (!active()) return;
@@ -162,6 +167,12 @@ const start = async () => {
       <n-form-item label="格式选项">
         <n-space vertical>
           <n-checkbox v-if="form.format === 'txt'" v-model:checked="form.textBbcodeColorize">使用 BBCode 角色染色</n-checkbox>
+          <template v-if="hasMultiChannel">
+            <n-text v-if="form.format === 'json'" depth="3">始终包含频道字段（channel_id、channel_name）</n-text>
+            <n-checkbox v-else v-model:checked="form.channelLabels">
+              {{ form.format === 'txt' ? '标注频道（每行前加 [频道名]）' : '标注频道（左侧频道色条与频道名）' }}
+            </n-checkbox>
+          </template>
           <template v-if="form.format === 'json' && cloudUploadEnabled">
             <n-checkbox v-model:checked="form.autoUpload">导出完成后上传到海豹染色器</n-checkbox>
             <n-text depth="3">{{ cloudUploadHint }}</n-text>

@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "id": "sealchat-novel",
-  "version": "2.2.1",
+  "version": "2.3.0",
   "name": "小说",
   "license": "MIT",
-  "minRendererVersion": "1.3.0",
+  "minRendererVersion": "1.4.0",
   "tokens": {
     "ink": "#2a2420",
     "muted": "#857a70",
@@ -16,7 +16,9 @@
     "qopen": "\"「\"",
     "qclose": "\"」\"",
     "face": "\"Songti SC\", \"STSong\", \"Noto Serif CJK SC\", \"Source Han Serif SC\", serif",
-    "showTime": false
+    "showTime": false,
+    "channelMarker": "auto",
+    "channelTint": 12
   },
   "templates": {
     "msg": "<div class=\"nv nv-ic\"><span class=\"nv-echo\" data-log-if=\"quote.text\"><span class=\"nv-echo-who\" data-log-text=\"quote.speaker\"></span><span data-log-text=\"quote.text\"></span></span><span class=\"nv-who\" data-log-text=\"speaker.name\"></span><span class=\"nv-whisper\" data-log-if=\"whisper.targets\">悄声对<span data-log-text=\"whisper.targets\"></span></span><div class=\"nv-p\" data-log-slot=\"body\"></div></div>",

@@ -38,6 +38,7 @@ export const theaterMediaRefSchema = z.strictObject({
   width: z.number().int().min(1).max(4096),
   height: z.number().int().min(1).max(4096),
   durationMs: z.number().int().min(0).max(60_000).optional(),
+  loopCount: z.number().int().min(0).max(4_294_967_295).optional(),
 }).superRefine((media, context) => {
   const mediaMatchesKind = media.kind === 'video'
     ? media.mimeType === 'video/webm'

@@ -122,6 +122,8 @@ export interface LogStandardExportInput {
   mergeMessages: boolean;
   autoCorrectPunctuation: boolean;
   textBbcodeColorize: boolean;
+  /** 频道标识（txt 前缀、docx/html 左侧色条）；仅当草稿含多频道片段时生效，缺省为开启。json 总是包含频道字段。 */
+  channelLabels?: boolean;
 }
 
 export const createLogStandardExport = (projectId: string, input: LogStandardExportInput) =>

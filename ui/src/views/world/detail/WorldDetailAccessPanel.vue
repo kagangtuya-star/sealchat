@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { Book, Eye, Robot } from '@vicons/tabler';
+import { Book, Eye, History, Robot } from '@vicons/tabler';
 import WorldInviteList from '../WorldInviteList.vue';
 import WorldObserverLinkCard from '../WorldObserverLinkCard.vue';
 import WorldAgentAccessLinkCard from '../WorldAgentAccessLinkCard.vue';
 import WorldLogLayoutCard from '../WorldLogLayoutCard.vue';
+import WorldTheaterReplayCard from '../WorldTheaterReplayCard.vue';
 
-type AccessDrawerKind = 'observer' | 'agent' | 'log';
+type AccessDrawerKind = 'observer' | 'agent' | 'log' | 'replay';
 
 // Only owner/admin reach this section; the embedded cards and the backend still enforce it.
 const props = defineProps<{
@@ -17,7 +18,7 @@ const props = defineProps<{
 
 const drawerVisible = ref(false);
 const drawerKind = ref<AccessDrawerKind>('observer');
-const drawerTitle = computed(() => ({ observer: 'OB 旁观链接', agent: 'AI Agent 访问链接', log: 'LOG 排版与发布' }[drawerKind.value]));
+const drawerTitle = computed(() => ({ observer: 'OB 旁观链接', agent: 'AI Agent 访问链接', log: 'LOG 排版与发布', replay: '小剧场回访' }[drawerKind.value]));
 
 const openDrawer = (kind: AccessDrawerKind) => {
   drawerKind.value = kind;
@@ -53,6 +54,12 @@ const externalEntries: Array<{ kind: AccessDrawerKind; title: string; desc: stri
     desc: '把跑团记录排版成书页，发布为可匿名阅读的固定版本；管理设计与展示链接。',
     icon: Book,
   },
+  {
+    kind: 'replay',
+    title: '小剧场回访',
+    desc: '以 AVG 节拍重播录制的小剧场舞台变化与角色对白；查看分段或删除回访档案。',
+    icon: History,
+  },
 ];
 </script>
 
@@ -84,7 +91,8 @@ const externalEntries: Array<{ kind: AccessDrawerKind; title: string; desc: stri
       <n-drawer-content :title="drawerTitle" closable :native-scrollbar="false">
         <WorldObserverLinkCard v-if="drawerKind === 'observer'" :world-id="worldId" :can-manage="canManage" />
         <WorldAgentAccessLinkCard v-else-if="drawerKind === 'agent'" :world-id="worldId" :can-manage="canManage" />
-        <WorldLogLayoutCard v-else :world-id="worldId" :can-manage="canManage" />
+        <WorldLogLayoutCard v-else-if="drawerKind === 'log'" :world-id="worldId" :can-manage="canManage" />
+        <WorldTheaterReplayCard v-else :world-id="worldId" :can-manage="canManage" />
       </n-drawer-content>
     </n-drawer>
   </div>

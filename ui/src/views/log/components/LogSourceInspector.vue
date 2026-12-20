@@ -1,19 +1,25 @@
 <script setup lang="ts">
 // 章节编排的检查器：编辑选中的章节或来源片段。单来源章节以“章节”的口吻呈现（标题 + 来源），
 // 多来源章节才出现片段名称、拆分与跨章移动。成员看到的是只读的来源摘要而不是禁用的表单。
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, h, onBeforeUnmount, ref, watch } from 'vue';
+import { NTag, type SelectRenderTag } from 'naive-ui';
 import { describeLogError, type LogSourceRangeCheck } from '@/services/log/logApi';
 import {
   ArrowsSplit,
   ChevronLeft,
   ExternalLink,
+  GripVertical,
   Lock,
   PlayerTrackNext,
   Plus,
   Trash,
 } from '@vicons/tabler';
-import type { LogSection, LogSourceSpec } from '@/types/log';
-import { channelHue, chapterTitle, formatSourceRange, sectionLabel, sourceFlags, type LogChapterView } from '../logChapterOps';
+import type { LogChannelMark, LogDraft, LogSection, LogSourceSpec } from '@/types/log';
+import { chapterTitle, formatSourceRange, sectionLabel, sourceFlags, type LogChapterView } from '../logChapterOps';
+import { LOG_MAX_SECTION_CHANNELS, isMultiChannel, resolveChannelMark, sectionChannels, withSectionChannels } from '../logChannels';
+import LogChannelDots from './LogChannelDots.vue';
+import LogChannelMarksEditor from './LogChannelMarksEditor.vue';
+import { useOutlineDrag } from '../composables/useOutlineDrag';
 
 const props = defineProps<{
   chapter: LogChapterView;
@@ -32,6 +38,12 @@ const props = defineProps<{
   identityOptions: (s: LogSection) => Array<{ label: string; value: string }>;
   elementCount: (sectionId: string) => number;
   checkSourceRange: (sectionId: string) => Promise<LogSourceRangeCheck>;
+  /** 服务端支持多频道合并来源；否则频道只能单选，已有的多频道片段只读。 */
+  multiChannelSupported?: boolean;
+  channelSequenceSupported?: boolean;
+  channelMarks?: LogDraft['channelMarks'];
+  /** 可编辑草稿（频道标识属于草稿外观）。 */
+  canEditDraft?: boolean;
 }>();
 const emit = defineEmits<{
   (e: 'back'): void;
@@ -48,6 +60,7 @@ const emit = defineEmits<{
   (e: 'merge-previous', key: string): void;
   (e: 'remove-section', id: string): void;
   (e: 'remove-chapter', key: string): void;
+  (e: 'set-channel-mark', channelId: string, mark: LogChannelMark | null, mergeKey?: string): void;
 }>();
 
 const multi = computed(() => props.chapter.sections.length > 1);
@@ -61,7 +74,44 @@ const toMs = (iso: string | null) => (iso ? Date.parse(iso) : null);
 const fromMs = (ms: number | null) => (ms === null || !Number.isFinite(ms) ? null : new Date(ms).toISOString());
 const longTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '最早的消息');
 const patch = (p: Partial<LogSourceSpec>) => props.section && emit('patch-source', props.section.id, p);
-const onChannel = (id: string) => patch({ channelId: id, identityIds: [], fromExclusive: false });
+const onChannel = (id: string) => patch({ channelId: id, channelIds: undefined, identityIds: [], fromExclusive: false });
+const selectedChannels = computed(() => (props.section ? sectionChannels(props.section.source) : []));
+const body = ref<HTMLElement | null>(null);
+// 排列不改变来源集合，即使首个频道变了也保留角色筛选和排他起点。
+const moveChannel = (id: string, insertion: number) => {
+  const ids = selectedChannels.value.slice();
+  const from = ids.indexOf(id);
+  const to = insertion > from ? insertion - 1 : insertion;
+  if (from < 0 || to < 0 || to >= ids.length || from === to) return;
+  ids.splice(from, 1);
+  ids.splice(to, 0, id);
+  patch({ channelId: ids[0], channelIds: ids });
+};
+const drag = useOutlineDrag(body, (_, id, target) => moveChannel(id, target.index));
+/** 多选频道：选择顺序即同刻并列时的优先级；回到单个频道时恢复旧格式（只有 channelId）。 */
+const onChannels = (ids: string[]) => {
+  const s = props.section;
+  if (!s || !ids.length) return;
+  const next = withSectionChannels(s.source, ids.slice(0, LOG_MAX_SECTION_CHANNELS));
+  const primaryChanged = next.channelId !== s.source.channelId;
+  patch({ channelId: next.channelId, channelIds: next.channelIds, ...(primaryChanged ? { identityIds: [], fromExclusive: false } : {}) });
+};
+const multiChannelOptions = computed(() => {
+  const full = selectedChannels.value.length >= LOG_MAX_SECTION_CHANNELS;
+  return props.channelOptions.map((o) => ({ ...o, disabled: full && !selectedChannels.value.includes(o.value) }));
+});
+const channelColor = (id: string) => resolveChannelMark({ channelMarks: props.channelMarks }, id, props.channelName).color;
+const renderChannelTag: SelectRenderTag = ({ option, handleClose }) => h(NTag, {
+  size: 'small',
+  closable: selectedChannels.value.length > 1,
+  onClose: (e: MouseEvent) => { e.stopPropagation(); handleClose(); },
+}, {
+  default: () => [
+    h('i', { class: 'log-insp__tag-dot', style: { background: channelColor(String(option.value)) }, 'aria-hidden': 'true' }),
+    String(option.label ?? option.value),
+  ],
+});
+const sectionLocked = computed(() => !!props.section && isMultiChannel(props.section.source) && !props.multiChannelSupported);
 const identityNames = (s: LogSection) => {
   const opts = props.identityOptions(s);
   return s.source.identityIds.map((id) => opts.find((o) => o.value === id)?.label || id);
@@ -74,6 +124,7 @@ const rangeError = ref('');
 let rangeSeq = 0;
 const rangeKey = computed(() => JSON.stringify([props.section?.id, props.section?.source]));
 watch(rangeKey, () => {
+  drag.cancel();
   rangeSeq += 1;
   rangeCheck.value = null;
   rangeError.value = '';
@@ -118,7 +169,7 @@ onBeforeUnmount(() => { rangeSeq += 1; });
       <span v-if="!canManage" class="log-insp__lock"><n-icon :component="Lock" size="13" />来源只读</span>
     </header>
 
-    <div class="log-insp__body">
+    <div ref="body" class="log-insp__body">
       <!-- 章节标题：单来源章节与章节本身都在这里改名；多来源章节的片段页不重复显示。 -->
       <label v-if="!section || !multi" class="log-insp__field">
         <span class="log-insp__label">章节标题</span>
@@ -142,10 +193,10 @@ onBeforeUnmount(() => { rangeSeq += 1; });
           @click="emit('select-section', s.id)"
         >
           <span class="log-insp__no">{{ i + 1 }}</span>
-          <i class="log-insp__dot" :style="{ '--hue': channelHue(s.source.channelId) }" aria-hidden="true" />
+          <LogChannelDots :channels="sectionChannels(s.source)" :channel-name="channelName" :marks="channelMarks" />
           <span class="log-insp__frag-main">
             <span class="log-insp__frag-name">{{ label(s) }}</span>
-            <span class="log-insp__frag-meta">{{ channelName(s.source.channelId) }} · {{ formatSourceRange(s.source) }}</span>
+            <span class="log-insp__frag-meta">{{ isMultiChannel(s.source) ? `合并 ${sectionChannels(s.source).length} 个频道` : channelName(s.source.channelId) }} · {{ formatSourceRange(s.source) }}</span>
           </span>
           <span v-if="s.id === currentSectionId" class="log-insp__current">编辑中</span>
         </button>
@@ -177,13 +228,26 @@ onBeforeUnmount(() => { rangeSeq += 1; });
 
         <section class="log-insp__group">
           <div class="log-insp__group-title">
-            <i class="log-insp__dot" :style="{ '--hue': channelHue(section.source.channelId) }" aria-hidden="true" />
+            <LogChannelDots :channels="selectedChannels" :channel-name="channelName" :marks="channelMarks" />
             来源
           </div>
-          <div v-if="canManage" class="log-insp__form">
+          <p v-if="sectionLocked" class="log-insp__help" role="note">当前服务端不支持多频道合并来源，此片段只读。</p>
+          <div v-if="canManage && !sectionLocked" class="log-insp__form">
             <label class="log-insp__field">
-              <span class="log-insp__label">频道</span>
+              <span class="log-insp__label">频道{{ multiChannelSupported ? `（最多 ${LOG_MAX_SECTION_CHANNELS} 个）` : '' }}</span>
               <n-select
+                v-if="multiChannelSupported"
+                :value="selectedChannels"
+                multiple
+                filterable
+                :options="multiChannelOptions"
+                :loading="channelsLoading"
+                :render-tag="renderChannelTag"
+                :status="selectedChannels.every(channelKnown) || channelsLoading ? undefined : 'warning'"
+                @update:value="onChannels"
+              />
+              <n-select
+                v-else
                 :value="section.source.channelId"
                 filterable
                 :options="channelOptions"
@@ -192,6 +256,29 @@ onBeforeUnmount(() => { rangeSeq += 1; });
                 @update:value="onChannel"
               />
             </label>
+            <div v-if="selectedChannels.length > 1" class="log-insp__field">
+              <n-radio-group v-if="channelSequenceSupported" size="small" aria-label="频道排列方式"
+                :value="section.source.mergeMode || 'time'"
+                @update:value="(mode: string) => patch({ mergeMode: mode === 'channel' ? 'channel' : undefined })">
+                <n-radio-button value="time">按时间合并</n-radio-button>
+                <n-radio-button value="channel">按频道串联</n-radio-button>
+              </n-radio-group>
+              <div v-if="section.source.mergeMode === 'channel'" :data-drop-list="section.id">
+                <button v-for="(id, i) in selectedChannels" :key="id" type="button" data-drop-row
+                  class="log-insp__channel" :class="{ 'is-dragging': drag.dragging.value?.id === id }"
+                  :aria-label="`${channelName(id)}，第 ${i + 1} 位，拖动或用上下方向键排序`"
+                  @pointerdown="drag.begin($event, 'section', id, channelName(id))"
+                  @keydown.up.prevent="moveChannel(id, i - 1)" @keydown.down.prevent="moveChannel(id, i + 2)">
+                  <n-icon :component="GripVertical" size="16" />
+                  {{ i + 1 }}
+                  <i class="log-insp__tag-dot" :style="{ background: channelColor(id) }" />
+                  <span>{{ channelName(id) }}</span>
+                </button>
+                <div v-if="drag.indicator.value" class="log-insp__insert"
+                  :style="{ top: `${drag.indicator.value.top}px`, left: `${drag.indicator.value.left}px`, width: `${drag.indicator.value.width}px` }" />
+              </div>
+              <span v-else class="log-insp__help">按发送时间合并，同一时刻按频道选择顺序排列。</span>
+            </div>
             <div class="log-insp__row2">
               <label class="log-insp__field">
                 <span class="log-insp__label">开始</span>
@@ -240,11 +327,15 @@ onBeforeUnmount(() => { rangeSeq += 1; });
                 @update:value="(v: string[]) => patch({ identityIds: v.slice(0, 200) })"
               />
             </label>
-            <p class="log-insp__help">时间范围只决定哪些消息属于本片段；片段内部仍按聊天顺序排列。</p>
+            <p class="log-insp__help">时间范围只决定哪些消息属于本片段；各频道内部仍按聊天顺序排列。</p>
           </div>
           <dl v-else class="log-insp__facts">
             <dt>频道</dt>
-            <dd>{{ channelName(section.source.channelId) }}</dd>
+            <dd>{{ selectedChannels.map(channelName).join('、') }}</dd>
+            <template v-if="selectedChannels.length > 1">
+              <dt>排列</dt>
+              <dd>{{ section.source.mergeMode === 'channel' ? '按频道串联' : '按时间合并' }}</dd>
+            </template>
             <dt>时间</dt>
             <dd>{{ longTime(section.source.fromTime) }} → {{ longTime(section.source.toTime) }}</dd>
             <dt>角色</dt>
@@ -254,6 +345,18 @@ onBeforeUnmount(() => { rangeSeq += 1; });
               <span v-for="f in sourceFlags(section.source).slice(1)" :key="f.key" class="log-insp__flag" :class="{ 'is-notable': f.notable }">{{ f.text }}</span>
             </dd>
           </dl>
+        </section>
+
+        <section v-if="selectedChannels.length > 1" class="log-insp__group">
+          <div class="log-insp__group-title">频道</div>
+          <LogChannelMarksEditor
+            :channels="selectedChannels"
+            :marks="channelMarks"
+            :channel-name="channelName"
+            :disabled="!canEditDraft"
+            @set="(id, mark, key) => emit('set-channel-mark', id, mark, key)"
+          />
+          <p class="log-insp__help">名称与颜色用于工作台、成品与导出中的频道标识；留空使用频道原名。</p>
         </section>
 
         <section class="log-insp__group log-insp__actions">
@@ -381,6 +484,7 @@ onBeforeUnmount(() => { rangeSeq += 1; });
 }
 
 .log-insp__body {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -388,6 +492,34 @@ onBeforeUnmount(() => { rangeSeq += 1; });
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.log-insp__channel {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: grab;
+  touch-action: none;
+}
+
+.log-insp__channel span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.log-insp__channel:hover { background: var(--log-arr-hover); }
+.log-insp__channel.is-dragging { opacity: .5; }
+.log-insp__insert {
+  position: absolute;
+  height: 2px;
+  background: var(--log-arr-accent);
+  pointer-events: none;
 }
 
 .log-insp__field {
@@ -522,12 +654,13 @@ onBeforeUnmount(() => { rangeSeq += 1; });
   font-variant-numeric: tabular-nums;
 }
 
-.log-insp__dot {
-  flex: none;
+.log-insp__tag-dot {
+  display: inline-block;
   width: 8px;
   height: 8px;
+  margin-right: 5px;
   border-radius: 50%;
-  background: hsl(var(--hue) 62% 52%);
+  vertical-align: 0;
 }
 
 .log-insp__frag-main {

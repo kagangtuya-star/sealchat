@@ -16,6 +16,16 @@ type localBackend struct {
 	fontRoot       string
 }
 
+// Embed public trees and private app packages live beside the upload root and
+// are never below an attachment static route.
+func (l *localBackend) embedAssetRoot() string {
+	return filepath.Join(filepath.Dir(l.attachmentRoot), "embed-assets")
+}
+
+func (l *localBackend) embedPackageRoot() string {
+	return filepath.Join(filepath.Dir(l.attachmentRoot), "embed-packages")
+}
+
 func newLocalBackend(uploadDir, audioDir, fontDir string) (*localBackend, error) {
 	if strings.TrimSpace(uploadDir) == "" {
 		uploadDir = "./data/upload"
@@ -44,22 +54,41 @@ func newLocalBackend(uploadDir, audioDir, fontDir string) (*localBackend, error)
 
 func (l *localBackend) resolvePath(objectKey string) (string, error) {
 	clean := filepath.Clean(objectKey)
-	if strings.HasPrefix(clean, "..") {
+	slashClean := filepath.ToSlash(clean)
+	if strings.HasPrefix(slashClean, "..") {
 		return "", fmt.Errorf("非法 object key")
 	}
 	switch {
-	case strings.HasPrefix(clean, "tts-private/"):
+	case strings.HasPrefix(slashClean, "tts-private/"):
 		// A sibling of the upload root, never below an attachment static route.
-		return filepath.Join(filepath.Dir(l.attachmentRoot), ".sealchat-tts-private", strings.TrimPrefix(clean, "tts-private/")), nil
-	case strings.HasPrefix(clean, "attachments/"):
-		return filepath.Join(l.attachmentRoot, strings.TrimPrefix(clean, "attachments/")), nil
-	case strings.HasPrefix(clean, "audio/"):
-		return filepath.Join(l.audioRoot, strings.TrimPrefix(clean, "audio/")), nil
-	case strings.HasPrefix(clean, "fonts/"):
-		return filepath.Join(l.fontRoot, strings.TrimPrefix(clean, "fonts/")), nil
+		return filepath.Join(filepath.Dir(l.attachmentRoot), ".sealchat-tts-private", filepath.FromSlash(strings.TrimPrefix(slashClean, "tts-private/"))), nil
+	case strings.HasPrefix(slashClean, "embed-assets/"):
+		return filepath.Join(l.embedAssetRoot(), filepath.FromSlash(strings.TrimPrefix(slashClean, "embed-assets/"))), nil
+	case strings.HasPrefix(slashClean, "attachments/"):
+		return l.mediaPath(clean, l.attachmentRoot, strings.TrimPrefix(slashClean, "attachments/")), nil
+	case strings.HasPrefix(slashClean, "audio/"):
+		return l.mediaPath(clean, l.audioRoot, strings.TrimPrefix(slashClean, "audio/")), nil
+	case strings.HasPrefix(slashClean, "fonts/"):
+		return l.mediaPath(clean, l.fontRoot, strings.TrimPrefix(slashClean, "fonts/")), nil
 	default:
 		return filepath.Join(l.attachmentRoot, clean), nil
 	}
+}
+
+func (l *localBackend) mediaPath(clean, root, relative string) string {
+	standard := filepath.Join(root, filepath.FromSlash(relative))
+	if filepath.Separator != '\\' {
+		return standard
+	}
+	// Windows historically stored the full key under upload. Keep files
+	// written by the short-lived prefix-stripping version accessible too.
+	original := filepath.Join(l.attachmentRoot, clean)
+	if _, err := os.Stat(original); os.IsNotExist(err) {
+		if info, err := os.Lstat(standard); err == nil && info.Mode().IsRegular() {
+			return standard
+		}
+	}
+	return original
 }
 
 func (l *localBackend) upload(input UploadInput) (*UploadResult, error) {

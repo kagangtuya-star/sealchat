@@ -18,7 +18,7 @@ import (
 // New projects and releases without a bound style use this shipped builtin version.
 const (
 	logDefaultStyleID      = "sealchat-starter"
-	logDefaultStyleVersion = "1.2.0"
+	logDefaultStyleVersion = "1.3.0"
 )
 
 // Canonical source artifacts: frontend reads the registered versions through REST.

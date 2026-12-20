@@ -1,9 +1,17 @@
 ---
 name: sealchat-ui-theme-design
+version: "1.0.0"
+display_name: "SealChat 界面主题设计"
+display_name_en: "SealChat UI Theme Designer"
+description_zh: "为 SealChat 世界或跑团设计原创日夜界面主题，编写 CSS 和可选 JavaScript，校验并导出可导入的界面自定义包。"
+description_en: "Design original light and dark themes for SealChat worlds and campaigns, write CSS and optional JavaScript, and validate and export importable UI packages."
+tags: [sealchat]
 description: 为 SealChat 设计并制作原创的界面自定义包（UI Package / 世界皮肤 / 跑团主题 / 平台换肤，CSS + 可选 JS，导出为 sealchat.ui-package JSON）。从用户的世界观、团风格、规则与素材中收集线索，提出有依据的原创设计方向，再落成日夜双配色、适配各 Surface、可导入可校验的主题包。用户提到 SealChat 主题、界面自定义包、世界皮肤、换肤、UI package、theme-*.css、data-sc-ui、sc.on 脚本，或想为某个团/世界/模组做专属聊天界面时使用。不用于只改 21 个传统颜色字段的场景（那用颜色主题即可）。
 ---
 
 # SealChat 原创主题设计与制作
+
+以 `SKILL.md` 所在目录为根目录，配套文件直接存放在一级子文件夹中。
 
 这个 skill 的产出是一套**为某个具体用户、具体世界量身定做**的 SealChat UI 自定义包：可直接导入的 `sealchat.ui-package` JSON，以及可读的 `theme-<slug>.css` / `theme-<slug>.js` 源码和一段设计说明。
 
@@ -11,7 +19,7 @@ description: 为 SealChat 设计并制作原创的界面自定义包（UI Packag
 
 ## 硬规则
 
-1. **接口以原文档和源码为准。** 动手前读 `references/original/ui-customization-package/ui-customization-package-development-guide.md`（原有开发指南，逐字保留）。Surface、hook、变量、包格式、`sc` API 不得凭印象编造；本 skill 的速查与原文档冲突时，以原文档和 `ui/src/services/ui-customization/` 源码为准。
+1. **接口以原文档和源码为准。** 动手前读 `original/ui-customization-package-development-guide.md`（开发指南副本）。Surface、hook、变量、包格式、`sc` API 不得凭印象编造；本 skill 的速查与原文档冲突时，以原文档和 `ui/src/services/ui-customization/` 源码为准。
 2. **不仿造。** 不复刻参考主题的标志性手法，不复刻任何现有游戏、应用、品牌的界面、Logo、官方美术或商标视觉。用户点名“做成像 X 一样”时，提炼 X 带给他们的**感受与功能**，再用该世界自己的材料重新表达，并向用户说明这样做的原因。详见 `references/originality-and-aesthetics.md`。
 3. **线索先于风格。** 每一个视觉决定（颜色、字体、材质、装饰、动效、文案）都要能指回线索板上的一条线索。说不出来源的装饰就删掉。
 4. **正文可读性高于氛围。** 消息正文保持高对比、默认字号和用户的字号/行距/头像个人设置。装饰放在边框、标签、背景、空白处。
@@ -129,18 +137,18 @@ node .claude/skills/sealchat-ui-theme-design/scripts/pack_theme.mjs \
 
 | 文件 | 何时读 |
 | --- | --- |
-| `references/original/ui-customization-package/ui-customization-package-development-guide.md` | **每次必读**。原有开发指南，接口事实来源。 |
-| `references/original/channel-embed-api-developer-guide.md` | 脚本需要 `sc.channel()`、Storage、Events、消息发送等频道能力时。 |
-| `references/original/ui-customization-package/theme-*.css/js` | 想看某个接口的真实用法时按需检索（`rg`），**不要通读后模仿视觉**。 |
+| `original/ui-customization-package-development-guide.md` | **每次必读**。原有开发指南，接口事实来源。 |
+| `original/channel-embed-api-developer-guide.md` | 脚本需要 `sc.channel()`、Storage、Events、消息发送等频道能力时。 |
+| `original/theme-*.css/js` | 想看某个接口的真实用法时按需检索（`rg`），**不要通读后模仿视觉**。 |
 | `references/design-discovery.md` | 阶段 1～2：问题库、线索提取、线索到设计的转化方法。 |
 | `references/originality-and-aesthetics.md` | 阶段 2、6：原创性边界、自检清单、审美评分表。 |
 | `references/implementation-reference.md` | 阶段 3～4：变量全集、hook 与兼容性敏感选择器清单、`sc` API 速查、常见坑。 |
 | `references/validation.md` | 阶段 6：静态检查说明、渲染检查矩阵、本地实例验证方法。 |
 | `assets/design-brief.md` | 记录线索板与设计决定的空白表单（不是视觉模板）。 |
 
-`references/original/` 是 `doc/ui-customization-package/` 与 `doc/channel-embed-api-developer-guide.md` 的副本，目录结构与 `doc/` 一致，文内相对链接可用。仓库原文档更新后，以仓库为准，并用下面的命令重新同步：
+技能根目录下的 `original/` 平铺存放开发指南和参考主题。同步时在仓库根目录执行以下命令，再将两份指南之间的相对链接改为同目录文件名，保留章节锚点。
 
 ```bash
-cp doc/channel-embed-api-developer-guide.md .claude/skills/sealchat-ui-theme-design/references/original/
-cp doc/ui-customization-package/*.{md,css,js,json,mjs} .claude/skills/sealchat-ui-theme-design/references/original/ui-customization-package/
+cp doc/channel-embed-api-developer-guide.md "doc/skills/skills sealchat-ui-theme-design/original/"
+cp doc/ui-customization-package/*.{md,css,js,json,mjs} "doc/skills/skills sealchat-ui-theme-design/original/"
 ```

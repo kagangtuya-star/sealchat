@@ -1,281 +1,591 @@
-/* SealChat Channel Embed SDK v1. Served by SealChat; do not vendor this file. */
-(function (global) {
-  'use strict'
+/* SealChat Channel Embed SDK v1. Generated from ui/channel-sdk; do not edit. */
+(() => {
+  var __defProp = Object.defineProperty;
+  var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
+  var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
 
-  const CHANNEL_EMBED_VERSION = 1
-  const CHANNEL_EMBED_HANDSHAKE = 'sealchat.embed.handshake'
-  const CHANNEL_EMBED_HANDSHAKE_ACK = 'sealchat.embed.handshake.ack'
-  const CHANNEL_EMBED_REQUEST = 'sealchat.embed.request'
-  const CHANNEL_EMBED_RESPONSE = 'sealchat.embed.response'
-  const CHANNEL_EMBED_EVENT = 'sealchat.embed.event'
+  // ui/channel-sdk/src/protocol.ts
+  var CHANNEL_EMBED_HANDSHAKE = "sealchat.embed.handshake";
+  var CHANNEL_EMBED_HANDSHAKE_ACK = "sealchat.embed.handshake.ack";
+  var CHANNEL_EMBED_REQUEST = "sealchat.embed.request";
+  var CHANNEL_EMBED_RESPONSE = "sealchat.embed.response";
+  var CHANNEL_EMBED_EVENT = "sealchat.embed.event";
+  var randomEmbedId = (prefix) => {
+    const cryptoObj = typeof globalThis !== "undefined" ? globalThis.crypto : void 0;
+    if (cryptoObj?.randomUUID) return `${prefix}_${cryptoObj.randomUUID()}`;
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
+  };
 
-  const randomEmbedId = prefix => {
-    const cryptoObject = global.crypto
-    if (cryptoObject && cryptoObject.randomUUID) return `${prefix}_${cryptoObject.randomUUID()}`
-    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`
-  }
+  // ui/channel-sdk/src/backend.ts
+  var BACKEND_CALL_TIMEOUT_MS = 0;
 
-  class SealChatEmbedError extends Error {
-    constructor(error) {
-      super(error.message)
-      this.name = 'SealChatEmbedError'
-      this.code = error.code
-      this.details = error.details
+  // ui/channel-sdk/src/hostEvents.ts
+  var hostTopics = {
+    notes: ["created", "updated", "deleted", "pushed"],
+    clues: ["created", "updated", "deleted", "published", "revealed", "unpublished"],
+    notifications: ["received"],
+    system: ["resync"]
+  };
+  function hostDomain(pattern) {
+    if (typeof pattern === "string") {
+      for (const domain of Object.keys(hostTopics)) {
+        if (pattern === `${domain}.*` || hostTopics[domain].some((action) => pattern === `${domain}.${action}`)) return domain;
+      }
     }
+    throw new Error("INVALID_PARAMS");
   }
 
-  class ChannelEmbedClient {
-    constructor(port, sessionId, contextVersion, capabilities) {
-      this.port = port
-      this.sessionId = sessionId
-      this.contextVersion = contextVersion
-      this.capabilities = Array.isArray(capabilities) ? [...capabilities] : []
-      this.requestCounter = 0
-      this.pending = new Map()
-      this.handlers = new Map()
-      this.closedHandlers = new Set()
-      this.storageSeq = 0
-      this.storageResyncing = false
-      this.closed = false
-      this.context = {
-        get: () => this.request('context.get'),
-        onChanged: handler => this.on('context.changed', handler)
-      }
-      this.user = { getCurrent: () => this.request('user.getCurrent') }
-      this.member = { getCurrent: () => this.request('member.getCurrent') }
-      this.members = {
-        // scope: online | guild | world-admins
-        list: params => this.request('members.list', params),
-        onChanged: handler => this.on('members.changed', handler)
-      }
-      this.characters = {
-        list: () => this.request('characters.list'),
-        getCurrent: () => this.request('characters.getCurrent'),
-        onChanged: handler => this.on('characters.changed', handler)
-      }
-      this.theater = {
+  // ui/channel-sdk/src/frontend.ts
+  var SealChatEmbedError = class extends Error {
+    constructor(error) {
+      super(error.message);
+      __publicField(this, "code");
+      __publicField(this, "details");
+      this.name = "SealChatEmbedError";
+      this.code = error.code;
+      this.details = error.details;
+    }
+  };
+  var readAppRuntime = () => {
+    if (typeof window === "undefined") return null;
+    const value = window.__SEALCHAT_APP__;
+    if (!value || typeof value !== "object" || typeof value.resourceBase !== "string") return null;
+    return value;
+  };
+  var resolveAppAssetURL = (relative, runtime = readAppRuntime()) => {
+    const value = String(relative || "").replace(/^\.\//, "");
+    if (!value || value.startsWith("/") || value.includes("\\") || /^[a-z][a-z0-9+.-]*:/i.test(value) || value.split(/[?#]/, 1)[0].split("/").some((part) => part === ".." || part === "." || part === "")) {
+      throw new SealChatEmbedError({ code: "INVALID_PARAMS", message: "Asset path must be package-relative" });
+    }
+    if (runtime) return runtime.resourceBase + value;
+    if (typeof document !== "undefined" && document.baseURI) return new URL(value, document.baseURI).toString();
+    return value;
+  };
+  var ChannelEmbedClient = class {
+    constructor(port, sessionId, contextVersion, capabilities = []) {
+      __publicField(this, "port");
+      __publicField(this, "sessionId");
+      __publicField(this, "contextVersion");
+      __publicField(this, "requestCounter", 0);
+      __publicField(this, "pending", /* @__PURE__ */ new Map());
+      __publicField(this, "handlers", /* @__PURE__ */ new Map());
+      __publicField(this, "closedHandlers", /* @__PURE__ */ new Set());
+      __publicField(this, "storageSeq", 0);
+      __publicField(this, "storageResyncing", false);
+      __publicField(this, "closed", false);
+      __publicField(this, "currentCapabilities");
+      __publicField(this, "context", { get: () => this.request("context.get"), onChanged: (handler) => this.on("context.changed", handler) });
+      __publicField(this, "theater", {
         dialogue: {
-          subscribe: params => this.request('theater.dialogue.subscribe', params),
-          unsubscribe: () => this.request('theater.dialogue.unsubscribe'),
-          onCreated: handler => this.on('theater.dialogue.created', handler),
-          onUpdated: handler => this.on('theater.dialogue.updated', handler),
-          onRemoved: handler => this.on('theater.dialogue.removed', handler)
+          subscribe: (params) => this.request("theater.dialogue.subscribe", params),
+          subscribeMany: (params) => this.request("theater.dialogue.subscribeMany", params),
+          unsubscribe: () => this.request("theater.dialogue.unsubscribe"),
+          onCreated: (handler) => this.on("theater.dialogue.created", handler),
+          onUpdated: (handler) => this.on("theater.dialogue.updated", handler),
+          onRemoved: (handler) => this.on("theater.dialogue.removed", handler)
         },
         character: {
-          get: params => this.request('theater.character.get', params),
-          subscribe: params => this.request('theater.character.subscribe', params),
-          unsubscribe: () => this.request('theater.character.unsubscribe'),
-          onChanged: handler => this.on('theater.character.changed', handler)
+          get: (params) => this.request("theater.character.get", params),
+          subscribe: (params) => this.request("theater.character.subscribe", params),
+          unsubscribe: () => this.request("theater.character.unsubscribe"),
+          onChanged: (handler) => this.on("theater.character.changed", handler)
         }
-      }
-      this.characterCard = {
-        getStatus: () => this.request('characterCard.getStatus'),
-        getCurrent: () => this.request('characterCard.getCurrent'),
-        listSnapshots: () => this.request('characterCard.listSnapshots'),
-        getSnapshot: params => this.request('characterCard.getSnapshot', params),
-        updateAttrs: attrsPatch => this.request('characterCard.updateAttrs', { attrs: attrsPatch })
-      }
-      this.permissions = {
-        getCurrent: () => this.request('permissions.getCurrent'),
-        onChanged: handler => this.on('permissions.changed', handler)
-      }
-      this.channel = { getState: () => this.request('channel.getState') }
-      this.connection = {
-        getState: () => this.request('connection.getState'),
-        onChanged: handler => this.on('connection.changed', handler)
-      }
-      this.session = { onClosed: handler => this.onClosed(handler) }
-      this.storage = {
-        get: key => this.request('storage.get', { key }),
-        set: (key, value, options) => this.request('storage.set', { key, value, ifRevision: options && options.ifRevision }),
-        delete: (key, options) => this.request('storage.delete', { key, ifRevision: options && options.ifRevision }),
-        list: options => this.request('storage.list', options || {}),
-        snapshot: () => this.request('storage.snapshot'),
-        onChanged: handler => this.on('storage.changed', handler)
-      }
-      this.events = {
-        publish: (topic, payload) => this.request('events.publish', { topic, payload }),
+      });
+      __publicField(this, "user", { getCurrent: () => this.request("user.getCurrent") });
+      __publicField(this, "member", { getCurrent: () => this.request("member.getCurrent") });
+      __publicField(this, "members", { list: (params) => this.request("members.list", params), onChanged: (handler) => this.on("members.changed", handler) });
+      __publicField(this, "characters", {
+        list: () => this.request("characters.list"),
+        listRoster: () => this.request("characters.listRoster"),
+        getCurrent: () => this.request("characters.getCurrent"),
+        onChanged: (handler) => this.on("characters.changed", handler)
+      });
+      __publicField(this, "characterCard", {
+        getStatus: () => this.request("characterCard.getStatus"),
+        getCurrent: () => this.request("characterCard.getCurrent"),
+        listSnapshots: () => this.request("characterCard.listSnapshots"),
+        getSnapshot: (params) => this.request("characterCard.getSnapshot", params),
+        updateAttrs: (attrsPatch) => this.request("characterCard.updateAttrs", { attrs: attrsPatch })
+      });
+      __publicField(this, "permissions", { getCurrent: () => this.request("permissions.getCurrent"), onChanged: (handler) => this.on("permissions.changed", handler) });
+      __publicField(this, "channel", { getState: () => this.request("channel.getState") });
+      __publicField(this, "connection", { getState: () => this.request("connection.getState"), onChanged: (handler) => this.on("connection.changed", handler) });
+      __publicField(this, "session", { onClosed: (handler) => this.onClosed(handler) });
+      __publicField(this, "storage", {
+        get: (key) => this.request("storage.get", { key }),
+        set: (key, value, options) => this.request("storage.set", { key, value, ifRevision: options?.ifRevision }),
+        delete: (key, options) => this.request("storage.delete", { key, ifRevision: options?.ifRevision }),
+        list: (options) => this.request("storage.list", options || {}),
+        snapshot: () => this.request("storage.snapshot"),
+        onChanged: (handler) => this.on("storage.changed", handler)
+      });
+      __publicField(this, "hostEvents", {
+        on: (pattern, filter, handler) => {
+          const domain = hostDomain(pattern);
+          const fn = typeof filter === "function" ? filter : handler;
+          if (!fn) throw new SealChatEmbedError({ code: "INVALID_PARAMS", message: "Missing event handler" });
+          const topic = `host:${domain}`;
+          const off = this.on(topic, (event) => {
+            if ((pattern === event.type || pattern === `${domain}.*`) && (typeof filter === "function" || filter.resourceId === event.resourceId)) fn(event);
+          });
+          const ready = this.request("hostEvents.subscribe", { pattern });
+          void ready.catch(() => off());
+          return Object.assign(() => {
+            off();
+            if (!this.handlers.get(topic)?.size) void this.request("hostEvents.unsubscribe", { pattern }).catch(() => void 0);
+          }, { ready });
+        }
+      });
+      __publicField(this, "notes", {
+        list: () => this.request("notes.list"),
+        get: (params) => this.request("notes.get", params),
+        create: (params) => this.request("notes.create", params),
+        update: (params) => this.request("notes.update", params),
+        delete: (params) => this.request("notes.delete", params),
+        push: (params) => this.request("notes.push", params)
+      });
+      __publicField(this, "clues", {
+        list: () => this.request("clues.list"),
+        get: (params) => this.request("clues.get", params),
+        create: (params) => this.request("clues.create", params),
+        update: (params) => this.request("clues.update", params),
+        delete: (params) => this.request("clues.delete", params),
+        publish: (params) => this.request("clues.publish", params),
+        reveal: (params) => this.request("clues.reveal", params),
+        unpublish: (params) => this.request("clues.unpublish", params)
+      });
+      __publicField(this, "notifications", {
+        show: (params) => this.request("notifications.show", params),
+        push: (params) => this.request("notifications.push", params)
+      });
+      __publicField(this, "events", {
+        publish: (topic, payload) => this.request("events.publish", { topic, payload }),
         on: (topic, handler) => {
-          void this.request('events.subscribe', { topic }).catch(() => undefined)
-          return this.on(`event:${topic}`, handler)
+          void this.request("events.subscribe", { topic }).catch(() => void 0);
+          return this.on(`event:${topic}`, handler);
         },
         off: (topic, handler) => this.off(`event:${topic}`, handler)
-      }
-      this.attachments = {
-        uploadImage: (file, options) => this.request('attachments.uploadImage', {
+      });
+      __publicField(this, "frames", /* @__PURE__ */ new Map());
+      __publicField(this, "frameTimer");
+      __publicField(this, "sending", false);
+      __publicField(this, "nextFrame", 0);
+      __publicField(this, "realtime", {
+        send: (topic, payload, key = "") => {
+          if (this.closed) return Promise.resolve(false);
+          const id = `${topic}\0${key}`;
+          if (typeof topic !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,47}$/.test(topic) || typeof key !== "string" || key.length > 128)
+            return Promise.reject(new SealChatEmbedError({ code: "INVALID_PARAMS", message: "Invalid realtime topic or key" }));
+          if (!this.frames.has(id) && this.frames.size >= 16) return Promise.resolve(false);
+          return new Promise((resolve, reject) => {
+            const data = structuredClone(payload);
+            this.frames.get(id)?.resolve(false);
+            this.frames.set(id, { topic, payload: data, resolve, reject });
+            this.scheduleFrames();
+          });
+        },
+        on: (topic, handler, options) => this.events.on(`${options?.audience === "managers" ? "sc.gm." : "sc.rt."}${topic}`, handler),
+        cancel: (topic, key = "") => {
+          const id = `${topic}\0${key}`;
+          this.frames.get(id)?.resolve(false);
+          this.frames.delete(id);
+          if (!this.frames.size) this.clearFrames();
+        }
+      });
+      __publicField(this, "state", {
+        get: (key) => this.request("state.get", { key }),
+        watch: (key, listener, onError) => {
+          let current;
+          let active = true, generation = 0, offline = false, syncing = false, dirty = false;
+          const sync = async () => {
+            if (!active || offline) return;
+            if (syncing) {
+              dirty = true;
+              return;
+            }
+            syncing = true;
+            const version = generation;
+            try {
+              const doc = await this.state.get(key);
+              if (!active || version !== generation) return;
+              current = doc;
+              listener(structuredClone(doc));
+            } catch (error) {
+              if (active && version === generation) onError?.(error);
+            } finally {
+              syncing = false;
+              if (dirty) {
+                dirty = false;
+                void sync();
+              }
+            }
+          };
+          const topic = `sc.state.${key}`;
+          const off = this.on(`event:${topic}`, (delta) => {
+            if (offline) return;
+            if (current && delta.revision <= current.revision) return;
+            if (syncing || !current || delta.revision !== current.revision + 1) {
+              void sync();
+              return;
+            }
+            current = { revision: delta.revision, value: { ...current.value, ...delta.patch } };
+            listener(structuredClone(current));
+          });
+          const subscribe = () => {
+            const version = ++generation;
+            current = void 0;
+            if (offline) return;
+            void this.request("events.subscribe", { topic }).then(() => {
+              if (version === generation) void sync();
+            }, (err) => {
+              if (active && version === generation) onError?.(err);
+            });
+          };
+          const reconnect = this.connection.onChanged((status) => {
+            offline = status?.state !== "connected";
+            subscribe();
+          });
+          const context = this.context.onChanged(subscribe);
+          subscribe();
+          return () => {
+            active = false;
+            off();
+            reconnect();
+            context();
+          };
+        }
+      });
+      __publicField(this, "attachments", {
+        uploadImage: (file, options) => this.request("attachments.uploadImage", {
           file,
-          filename: options && options.filename
-        }, 60000)
-      }
-      this.messages = { send: params => this.request('messages.send', params) }
-      port.onmessage = message => this.handleMessage(message.data)
-      if (port.start) port.start()
+          filename: options?.filename
+        }, 6e4),
+        uploadFile: (file, options) => this.request("attachments.uploadFile", { file, filename: options?.filename }, 6e4),
+        replace: (attachmentId, file, options) => this.request("attachments.replace", { attachmentId, file, filename: options?.filename, ifRevision: options?.ifRevision }, 6e4),
+        delete: (attachmentId, options) => this.request("attachments.delete", { attachmentId, ifRevision: options?.ifRevision }, 6e4),
+        get: (attachmentId) => this.request("attachments.get", { attachmentId }),
+        list: (options) => this.request("attachments.list", options)
+      });
+      __publicField(this, "messages", { send: (params) => this.request("messages.send", params) });
+      // Managed Channel App helpers. `app` is null in legacy iForms.
+      __publicField(this, "app", readAppRuntime());
+      __publicField(this, "assets", { url: (relative) => resolveAppAssetURL(relative, this.app) });
+      // The host negotiates server budgets. No independent default timer can cut a
+      // raised deployment budget short; other requests retain their 10 s default.
+      // Same-world App Interop (manifest interop.imports); see ChannelAppInteropClient.
+      __publicField(this, "apps", new ChannelAppInteropClient(this));
+      __publicField(this, "backend", {
+        call: (method, params, options) => {
+          const timeout = options?.timeoutMs;
+          return this.request("backend.call", { method, params }, typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0 ? timeout : BACKEND_CALL_TIMEOUT_MS);
+        }
+      });
+      this.port = port;
+      this.sessionId = sessionId;
+      this.contextVersion = contextVersion;
+      this.currentCapabilities = [...capabilities];
+      port.onmessage = (message) => this.handleMessage(message.data);
+      port.start?.();
     }
-
+    get capabilities() {
+      return this.currentCapabilities;
+    }
     handleMessage(value) {
-      if (!value || typeof value !== 'object' || value.version !== CHANNEL_EMBED_VERSION) return
-      if (value.type === CHANNEL_EMBED_RESPONSE && value.sessionId === this.sessionId && typeof value.requestId === 'string') {
-        const pending = this.pending.get(value.requestId)
-        if (!pending) return
-        this.pending.delete(value.requestId)
-        clearTimeout(pending.timer)
-        if (value.ok) pending.resolve(value.result)
-        else pending.reject(new SealChatEmbedError(value.error || { code: 'INTERNAL_ERROR', message: 'Embed request failed' }))
-        return
+      if (!value || typeof value !== "object") return;
+      const data = value;
+      if (data.version !== 1) return;
+      if (data.type === CHANNEL_EMBED_RESPONSE && data.sessionId === this.sessionId && typeof data.requestId === "string") {
+        const pending = this.pending.get(data.requestId);
+        if (!pending) return;
+        this.pending.delete(data.requestId);
+        clearTimeout(pending.timer);
+        if (data.ok) pending.resolve(data.result);
+        else pending.reject(new SealChatEmbedError(data.error || { code: "INTERNAL_ERROR", message: "Embed request failed" }));
+        return;
       }
-      if (value.type !== CHANNEL_EMBED_EVENT || value.sessionId !== this.sessionId || typeof value.topic !== 'string') return
-      if (typeof value.contextVersion === 'number') this.contextVersion = value.contextVersion
-      if (value.topic === 'session.closed') {
-        this.close(value)
-        return
-      }
-      if (value.topic === 'storage.changed' && Number.isInteger(value.seq)) {
-        const seq = Number(value.seq)
-        const payload = value.payload || {}
-        if (seq <= this.storageSeq) return
-        if (payload.snapshot) {
-          this.storageSeq = seq
-          this.emit('storage.changed', { kind: 'resynced', seq, snapshot: payload.snapshot }, value)
-          return
+      if (data.type === CHANNEL_EMBED_EVENT && data.sessionId === this.sessionId && typeof data.topic === "string") {
+        if (["context.changed", "connection.changed", "capabilities.changed"].includes(data.topic)) this.clearFrames();
+        if (data.topic === "context.changed" && Array.isArray(data.payload?.capabilities)) this.currentCapabilities = [...data.payload.capabilities];
+        if (data.topic === "capabilities.changed" && Array.isArray(data.payload)) this.currentCapabilities = [...data.payload];
+        if (typeof data.contextVersion === "number") this.contextVersion = data.contextVersion;
+        if (data.topic === "session.closed") {
+          this.close(data);
+          return;
         }
-        if (seq > this.storageSeq + 1) {
-          if (!this.storageResyncing) {
-            this.storageResyncing = true
-            void this.request('storage.snapshot').then(snapshot => {
-              this.storageSeq = Number.isFinite(Number(snapshot && snapshot.seq)) ? Number(snapshot.seq) : seq
-              this.emit('storage.changed', { kind: 'resynced', seq: this.storageSeq, snapshot }, value)
-            }).catch(() => undefined).finally(() => { this.storageResyncing = false })
+        if (data.topic === "storage.changed" && Number.isInteger(data.seq)) {
+          const seq = Number(data.seq);
+          const payload = data.payload;
+          if (seq <= this.storageSeq) return;
+          if (payload?.snapshot) {
+            this.storageSeq = seq;
+            this.emit("storage.changed", { kind: "resynced", seq, snapshot: payload.snapshot }, data);
+            return;
           }
-          return
+          if (seq > this.storageSeq + 1) {
+            if (!this.storageResyncing) {
+              this.storageResyncing = true;
+              void this.request("storage.snapshot").then((snapshot) => {
+                const snapshotSeq = Number(snapshot?.seq || seq);
+                const nextSeq = Number.isFinite(snapshotSeq) ? snapshotSeq : seq;
+                if (nextSeq < this.storageSeq) return;
+                this.storageSeq = nextSeq;
+                this.emit("storage.changed", { kind: "resynced", seq: this.storageSeq, snapshot }, data);
+              }).catch(() => {
+              }).finally(() => {
+                this.storageResyncing = false;
+              });
+            }
+            return;
+          }
+          this.storageSeq = seq;
+          const kind = payload?.op === "delete" ? "delete" : "set";
+          this.emit("storage.changed", { kind, seq, ...payload }, data);
+          return;
         }
-        this.storageSeq = seq
-        this.emit('storage.changed', { kind: payload.op === 'delete' ? 'delete' : 'set', seq, ...payload }, value)
-        return
+        if (typeof window !== "undefined" && typeof CustomEvent !== "undefined") window.dispatchEvent(new CustomEvent("sealchat:embed:event", { detail: data }));
+        this.emit(data.topic, data.payload, data);
       }
-      if (typeof global.CustomEvent === 'function') {
-        global.dispatchEvent(new CustomEvent('sealchat:embed:event', { detail: value }))
-      }
-      this.emit(value.topic, value.payload, value)
     }
-
     emit(topic, payload, event) {
-      const handlers = this.handlers.get(topic)
-      if (handlers) handlers.forEach(handler => handler(payload, event))
-      const allHandlers = this.handlers.get('*')
-      if (allHandlers) allHandlers.forEach(handler => handler(payload, event))
+      this.handlers.get(topic)?.forEach((handler) => handler(payload, event));
+      this.handlers.get("*")?.forEach((handler) => handler(payload, event));
     }
-
-    request(method, params, timeoutMs = 10_000) {
-      if (this.closed) return Promise.reject(new SealChatEmbedError({ code: 'SESSION_EXPIRED', message: 'Embed session closed' }))
-      const requestId = randomEmbedId(`r${++this.requestCounter}`)
+    request(method, params, timeoutMs = 1e4) {
+      if (this.closed) return Promise.reject(new SealChatEmbedError({ code: "SESSION_EXPIRED", message: "Embed session closed" }));
+      const requestId = randomEmbedId(`r${++this.requestCounter}`);
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          this.pending.delete(requestId)
-          reject(new SealChatEmbedError({ code: 'TIMEOUT', message: `${method} timeout` }))
-        }, timeoutMs)
-        this.pending.set(requestId, { resolve, reject, timer })
+        const timer = timeoutMs > 0 && timeoutMs <= 2147483647 ? setTimeout(() => {
+          this.pending.delete(requestId);
+          reject(new SealChatEmbedError({ code: "TIMEOUT", message: `${method} timeout` }));
+        }, timeoutMs) : void 0;
+        this.pending.set(requestId, { resolve, reject, timer });
         try {
-          this.port.postMessage({
-            type: CHANNEL_EMBED_REQUEST,
-            version: CHANNEL_EMBED_VERSION,
-            sessionId: this.sessionId,
-            requestId,
-            method,
-            contextVersion: this.contextVersion,
-            params
-          })
+          this.port.postMessage({ type: CHANNEL_EMBED_REQUEST, version: 1, sessionId: this.sessionId, requestId, method, contextVersion: this.contextVersion, params });
         } catch {
-          clearTimeout(timer)
-          this.pending.delete(requestId)
-          reject(new SealChatEmbedError({ code: 'INVALID_PARAMS', message: 'Request cannot be cloned' }))
+          clearTimeout(timer);
+          this.pending.delete(requestId);
+          reject(new SealChatEmbedError({ code: "INVALID_PARAMS", message: "Request cannot be cloned" }));
         }
-      })
+      });
     }
-
     on(topic, handler) {
-      const handlers = this.handlers.get(topic) || new Set()
-      handlers.add(handler)
-      this.handlers.set(topic, handlers)
-      return () => this.off(topic, handler)
+      const set = this.handlers.get(topic) || /* @__PURE__ */ new Set();
+      set.add(handler);
+      this.handlers.set(topic, set);
+      return () => this.off(topic, handler);
     }
-
     off(topic, handler) {
-      const handlers = this.handlers.get(topic)
-      if (handlers) handlers.delete(handler)
+      this.handlers.get(topic)?.delete(handler);
     }
-
     onClosed(handler) {
       if (this.closed) {
-        queueMicrotask(() => handler())
-        return () => undefined
+        queueMicrotask(() => handler());
+        return () => void 0;
       }
-      this.closedHandlers.add(handler)
-      return () => this.closedHandlers.delete(handler)
+      this.closedHandlers.add(handler);
+      return () => this.closedHandlers.delete(handler);
     }
-
     close(event) {
-      if (this.closed) return
+      if (this.closed) return;
       if (!event) {
-        try { this.port.postMessage({ type: CHANNEL_EMBED_REQUEST, version: 1, sessionId: this.sessionId, requestId: randomEmbedId('close'), method: 'session.close', contextVersion: this.contextVersion }) } catch (_) { /* already detached */ }
+        try {
+          this.port.postMessage({ type: CHANNEL_EMBED_REQUEST, version: 1, sessionId: this.sessionId, requestId: randomEmbedId("close"), method: "session.close", contextVersion: this.contextVersion });
+        } catch {
+        }
       }
-      this.closed = true
-      this.pending.forEach(pending => {
-        clearTimeout(pending.timer)
-        pending.reject(new SealChatEmbedError({ code: 'SESSION_EXPIRED', message: 'Embed session closed' }))
-      })
-      this.pending.clear()
-      this.closedHandlers.forEach(handler => {
-        try { handler(event) } catch (_) { /* subscriber errors must not break cleanup */ }
-      })
-      this.closedHandlers.clear()
-      this.handlers.clear()
-      this.port.close()
-    }
-  }
-
-  const SealChatEmbed = {
-    connect(options) {
-      if (global.parent === global) return Promise.reject(new SealChatEmbedError({ code: 'HANDSHAKE_FAILED', message: 'Embed must run inside iframe' }))
-      const opts = options || {}
-      const nonce = randomEmbedId('nonce')
-      const targetOrigin = opts.targetOrigin || '*'
-      const timeoutMs = Math.max(1, opts.timeoutMs || 10_000)
-      return new Promise((resolve, reject) => {
-        let settled = false
-        const cleanup = () => {
-          global.removeEventListener('message', onMessage)
-          clearTimeout(timer)
-          clearInterval(retryTimer)
+      this.closed = true;
+      this.clearFrames();
+      this.pending.forEach((pending) => {
+        clearTimeout(pending.timer);
+        pending.reject(new SealChatEmbedError({ code: "SESSION_EXPIRED", message: "Embed session closed" }));
+      });
+      this.pending.clear();
+      this.closedHandlers.forEach((handler) => {
+        try {
+          handler(event);
+        } catch {
         }
-        const timer = setTimeout(() => {
-          if (settled) return
-          settled = true
-          cleanup()
-          reject(new SealChatEmbedError({ code: 'HANDSHAKE_FAILED', message: 'Embed handshake timeout' }))
-        }, timeoutMs)
-        const retryTimer = setInterval(() => {
-          if (!settled) global.parent.postMessage({ type: CHANNEL_EMBED_HANDSHAKE, version: CHANNEL_EMBED_VERSION, nonce }, targetOrigin)
-        }, 500)
-        const onMessage = event => {
-          if (event.source !== global.parent ||
-              (targetOrigin !== '*' && event.origin !== targetOrigin) ||
-              !event.data || event.data.type !== CHANNEL_EMBED_HANDSHAKE_ACK ||
-              event.data.version !== CHANNEL_EMBED_VERSION || event.data.nonce !== nonce) return
-          if (settled) return
-          settled = true
-          cleanup()
-          if (!event.data.ok || !event.ports[0] || !event.data.sessionId) {
-            reject(new SealChatEmbedError(event.data.error || { code: 'HANDSHAKE_FAILED', message: 'Embed handshake rejected' }))
-            return
+      });
+      this.closedHandlers.clear();
+      this.handlers.clear();
+      this.port.close();
+    }
+    clearFrames() {
+      clearTimeout(this.frameTimer);
+      this.frameTimer = void 0;
+      this.frames.forEach((frame) => frame.resolve(false));
+      this.frames.clear();
+    }
+    scheduleFrames() {
+      if (this.closed || this.sending || this.frameTimer !== void 0 || !this.frames.size) return;
+      this.frameTimer = setTimeout(async () => {
+        this.frameTimer = void 0;
+        const batch = [...this.frames.values()];
+        this.frames.clear();
+        this.nextFrame = Date.now() + 50;
+        this.sending = true;
+        try {
+          const frames = batch.map(({ topic, payload }) => ({ topic, payload }));
+          const result = await this.request("realtime.send", { frames }, 3500);
+          batch.forEach((frame) => frame.resolve(!result?.dropped));
+        } catch (err) {
+          for (const frame of batch) {
+            if (err.code === "RUNTIME_BUSY") frame.resolve(false);
+            else frame.reject(err);
           }
-          resolve(new ChannelEmbedClient(event.ports[0], event.data.sessionId, event.data.contextVersion || 0, event.data.capabilities || []))
+        } finally {
+          this.sending = false;
+          this.scheduleFrames();
         }
-        global.addEventListener('message', onMessage)
-        global.parent.postMessage({ type: CHANNEL_EMBED_HANDSHAKE, version: CHANNEL_EMBED_VERSION, nonce }, targetOrigin)
-      })
+      }, Math.max(0, this.nextFrame - Date.now()));
     }
-  }
+  };
+  var INTEROP_TARGET_KEYS = ["appId", "instanceId", "channelId", "scope", "binding"];
+  var interopTarget = (value) => {
+    if (typeof value === "string") return { appId: value };
+    if (!value || typeof value !== "object") throw new SealChatEmbedError({ code: "INVALID_PARAMS", message: "target must be an appId or { appId, instanceId?, channelId?, scope?, binding? }" });
+    const out = {};
+    for (const key of INTEROP_TARGET_KEYS) if (typeof value[key] === "string" && value[key]) out[key] = value[key];
+    return out;
+  };
+  var defined = (value) => {
+    const out = {};
+    for (const [key, item] of Object.entries(value)) if (item !== void 0) out[key] = item;
+    return out;
+  };
+  var ChannelAppInteropClient = class {
+    constructor(client) {
+      this.client = client;
+      __publicField(this, "listeners", /* @__PURE__ */ new Map());
+    }
+    request(op, args, timeoutMs) {
+      return this.client.request(op, defined(args), timeoutMs ?? BACKEND_CALL_TIMEOUT_MS);
+    }
+    handle(info, channelId) {
+      if (!info || typeof info !== "object" || !info.instanceId) throw new SealChatEmbedError({ code: "INTERNAL_ERROR", message: "invalid resolve result" });
+      const target = Object.freeze({ appId: info.appId, instanceId: info.instanceId, channelId });
+      const storage = Object.freeze({
+        get: (key) => this.request("apps.storage.get", { target, key }),
+        list: (options) => this.request("apps.storage.list", { target, prefix: options?.prefix, cursor: options?.cursor, limit: options?.limit }),
+        set: (key, value, options) => this.request("apps.storage.set", { target, key, value, ifRevision: options?.ifRevision, requestId: options?.requestId }),
+        delete: (key, options) => this.request("apps.storage.delete", { target, key, ifRevision: options?.ifRevision, requestId: options?.requestId })
+      });
+      return Object.freeze({
+        ...info,
+        channelId: info.channelId ?? null,
+        apiVersion: info.apiVersion ?? null,
+        describe: () => this.describe(target),
+        call: (method, params, options) => this.call(target, method, params, options),
+        on: (topic, handler) => this.on(target, topic, handler),
+        storage
+      });
+    }
+    list(filter) {
+      return this.request("apps.list", { appId: typeof filter === "string" ? filter : filter?.appId });
+    }
+    async resolve(target) {
+      const ref = interopTarget(target);
+      return this.handle(await this.request("apps.resolve", { target: ref }), ref.channelId);
+    }
+    describe(target) {
+      return this.request("apps.describe", { target: interopTarget(target) });
+    }
+    call(target, method, params, options) {
+      const timeout = options?.timeoutMs;
+      return this.request(
+        "apps.call",
+        { target: interopTarget(target), method, params, requestId: options?.requestId },
+        typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0 ? timeout : BACKEND_CALL_TIMEOUT_MS
+      );
+    }
+    bind(alias, target, options) {
+      return this.request("apps.binding.set", { alias, target: interopTarget(target), level: options?.level });
+    }
+    async bound(alias) {
+      return this.handle(await this.request("apps.resolve", { target: { binding: alias } }));
+    }
+    unbind(alias, options) {
+      return this.request("apps.binding.delete", { alias, level: options?.level });
+    }
+    bindings() {
+      return this.request("apps.binding.list", {});
+    }
+    // Opens the host's instance picker. Only call this from a user gesture:
+    // the host shows accessible candidates and may save the choice as a
+    // binding (`save`). Rejects with NOT_SUPPORTED where the host has no UI.
+    async pick(appId, options) {
+      const result = await this.client.request("apps.pick", defined({ appId, save: options?.save }), 0);
+      return result ? this.handle(result) : null;
+    }
+    // Subscribes to an event the target exports. Resolves once the server
+    // accepted the subscription; the returned function unsubscribes.
+    async on(target, topic, handler) {
+      const sub = await this.request("interop.subscribe", { target: interopTarget(target), topic });
+      const key = JSON.stringify([sub.instanceId, sub.topic]);
+      this.listeners.set(key, (this.listeners.get(key) ?? 0) + 1);
+      let active = true;
+      const off = this.client.on(`interop:${sub.appId}:${sub.topic}`, (payload) => {
+        if (payload?.instanceId === sub.instanceId) handler(payload);
+      });
+      return () => {
+        if (!active) return;
+        active = false;
+        off();
+        const remaining = (this.listeners.get(key) ?? 1) - 1;
+        if (remaining) {
+          this.listeners.set(key, remaining);
+          return;
+        }
+        this.listeners.delete(key);
+        void this.request("interop.unsubscribe", { target: { appId: sub.appId, instanceId: sub.instanceId }, topic: sub.topic }).catch(() => void 0);
+      };
+    }
+    // Publishes an event this app exports (interop.exports.events).
+    publish(topic, payload) {
+      return this.request("interop.publish", { topic, payload });
+    }
+  };
+  var SealChatEmbed = {
+    connect(options) {
+      if (typeof window === "undefined" || window.parent === window) return Promise.reject(new SealChatEmbedError({ code: "HANDSHAKE_FAILED", message: "Embed must run inside iframe" }));
+      const nonce = randomEmbedId("nonce");
+      const targetOrigin = options?.targetOrigin || "*";
+      const timeoutMs = Math.max(1, options?.timeoutMs || 1e4);
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        const cleanup = () => {
+          window.removeEventListener("message", onMessage);
+          clearTimeout(timer);
+          clearInterval(retryTimer);
+        };
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(new SealChatEmbedError({ code: "HANDSHAKE_FAILED", message: "Embed handshake timeout" }));
+        }, timeoutMs);
+        const retryTimer = setInterval(() => {
+          if (!settled) window.parent.postMessage({ type: CHANNEL_EMBED_HANDSHAKE, version: 1, nonce }, targetOrigin);
+        }, 500);
+        const onMessage = (event) => {
+          if (event.source !== window.parent || targetOrigin !== "*" && event.origin !== targetOrigin || !event.data || event.data.type !== CHANNEL_EMBED_HANDSHAKE_ACK || event.data.version !== 1 || event.data.nonce !== nonce) return;
+          const ack = event.data;
+          if (settled) return;
+          settled = true;
+          cleanup();
+          if (!ack.ok || !event.ports[0] || !ack.sessionId) {
+            reject(new SealChatEmbedError(ack.error || { code: "HANDSHAKE_FAILED", message: "Embed handshake rejected" }));
+            return;
+          }
+          resolve(new ChannelEmbedClient(event.ports[0], ack.sessionId, ack.contextVersion || 0, ack.capabilities || []));
+        };
+        window.addEventListener("message", onMessage);
+        window.parent.postMessage({ type: CHANNEL_EMBED_HANDSHAKE, version: 1, nonce }, targetOrigin);
+      });
+    }
+  };
 
-  global.SealChatEmbed = SealChatEmbed
-  global.SealChatEmbedError = SealChatEmbedError
-})(window)
+  // ui/channel-sdk/src/iife.ts
+  window.SealChatEmbed = SealChatEmbed;
+  window.SealChatEmbedError = SealChatEmbedError;
+})();

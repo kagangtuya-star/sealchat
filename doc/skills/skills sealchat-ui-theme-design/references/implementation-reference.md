@@ -1,6 +1,6 @@
 # 实现速查
 
-本文件是原有开发指南的**索引和补充**，不是替代。接口细节以 `original/ui-customization-package/ui-customization-package-development-guide.md` 和 `ui/src/services/ui-customization/` 源码为准。下面的内容已在 2026-11-12 对照源码核实；SealChat 升级后先用文末命令复核。
+本文件是原有开发指南的**索引和补充**，不是替代。接口细节以 `../original/ui-customization-package-development-guide.md` 和 `ui/src/services/ui-customization/` 源码为准。下面的内容已在 2026-11-12 对照源码核实；SealChat 升级后先用文末命令复核。
 
 ## 1. 包格式要点
 
@@ -178,7 +178,7 @@
 - `storage.write`、`events.publish`、`messages.send` 还需要频道文本发送权限。
 - `theater.*` 需要宿主注入 provider，普通世界脚本通常拿不到。
 - 能力变化会让所有浏览器重新确认信任。主题脚本默认不申请能力；确实需要时按最小集合声明，并在说明中写清用途。
-- 方法细节见 `original/channel-embed-api-developer-guide.md`。
+- 方法细节见 `../original/channel-embed-api-developer-guide.md`。
 
 ### 6.5 脚本骨架（结构示意，不含视觉）
 

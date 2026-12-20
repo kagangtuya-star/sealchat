@@ -18,6 +18,9 @@ import {
 } from '@/services/log/logApi';
 import {
   newClientOpId,
+  logIcMode,
+  updateMessageMode,
+  type LogIcMode,
   updateMessageAppearance,
   updateMessageContent,
   updateMessageIdentity,
@@ -189,6 +192,27 @@ const saveContent = async (): Promise<void> => {
   // 重新读取：等待期间状态已被异步回调改变。
   const after: string = contentStatus.value;
   if (after === 'dirty' && !composing.value) scheduleSave();
+};
+
+const modeSaving = ref(false);
+const modeDisabled = computed(() => !caps.value?.edit || modeSaving.value || composing.value ||
+  !['idle', 'saved'].includes(contentStatus.value));
+const switchMode = async (mode: LogIcMode) => {
+  const item = props.item;
+  if (!item || modeDisabled.value || inFlight || logIcMode(item.message) === mode) return;
+  const target = { channelId: props.channelId, messageId: item.message.id, expectedVersion: baseVersion.value };
+  modeSaving.value = true;
+  inFlight = updateMessageMode(target, item.message, mode).then((msg) => {
+    if (messageId.value !== msg.id || props.channelId !== target.channelId) return;
+    baseVersion.value = msg.version;
+    emit('saved', msg, msg.version);
+  }).catch((error) => {
+    toast.error(describeLogError(error, '切换场内外失败'));
+  }).finally(() => {
+    modeSaving.value = false;
+    inFlight = null;
+  });
+  await inFlight;
 };
 
 const loadServerVersion = async () => {
@@ -570,6 +594,7 @@ watch([() => props.item, () => props.channelId, () => props.contentOverride], ([
 
 // ---- 关闭 ----
 const close = async () => {
+  if (modeSaving.value) await inFlight;
   if (timer) {
     clearTimeout(timer);
     timer = null;
@@ -624,6 +649,16 @@ const tabModel = computed({
       </n-alert>
       <n-tabs v-model:value="tabModel" type="line" animated>
         <n-tab-pane name="content" tab="正文" :disabled="!caps?.edit">
+          <div v-if="item" class="log-editor__format-switch">
+            <span class="log-editor__format-label">原消息</span>
+            <n-button-group size="tiny">
+              <n-button v-for="mode in (['ic', 'ooc'] as const)" :key="mode" :disabled="modeDisabled"
+                :type="logIcMode(item.message) === mode ? 'primary' : 'default'"
+                :aria-pressed="logIcMode(item.message) === mode" @click="switchMode(mode)">
+                {{ mode === 'ic' ? '场内' : '场外' }}
+              </n-button>
+            </n-button-group>
+          </div>
           <n-alert v-if="contentOverride !== undefined" type="warning" :show-icon="false" class="log-editor__note">
             本条有旧的工程正文，已载入下方。修改并保存会写回聊天原消息，同时清除该工程正文；也可以放弃旧工程正文，恢复显示原消息。
             <n-button size="tiny" quaternary type="primary" :disabled="!canEditDraft || contentStatus === 'saving'" @click="useOriginalContent">改回显示原消息</n-button>

@@ -133,6 +133,9 @@ func (s *s3Backend) upload(ctx context.Context, input UploadInput) (*UploadResul
 	opts := minio.PutObjectOptions{
 		ContentType: strings.TrimSpace(input.ContentType),
 	}
+	if cacheControl := strings.TrimSpace(input.CacheControl); cacheControl != "" {
+		opts.CacheControl = cacheControl
+	}
 	if opts.ContentType == "" {
 		opts.ContentType = "application/octet-stream"
 	}

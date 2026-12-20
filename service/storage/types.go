@@ -20,6 +20,9 @@ type UploadInput struct {
 	ObjectKey   string
 	LocalPath   string
 	ContentType string
+	// CacheControl is optional; only content-addressed embed assets set it, so
+	// existing uploads keep the previous object headers.
+	CacheControl string
 }
 
 type UploadResult struct {
@@ -94,6 +97,12 @@ func BuildPlatformFontSubsetObjectKey(fontID string, relativePath string) string
 		return path.Clean(path.Join("fonts", "subset", cleanFontID))
 	}
 	return path.Clean(path.Join("fonts", "subset", cleanFontID, cleanRelative))
+}
+
+// BuildEmbedAssetObjectKey keeps the frontend tree layout so relative ESM, CSS
+// and asset URLs resolve inside one immutable public tree.
+func BuildEmbedAssetObjectKey(publicHash, relativePath string) string {
+	return path.Join("embed-assets", "v1", sanitizeName(publicHash), "frontend", strings.TrimLeft(relativePath, "/"))
 }
 
 func sanitizeName(value string) string {

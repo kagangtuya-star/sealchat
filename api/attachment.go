@@ -37,7 +37,7 @@ func UploadQuick(c *fiber.Ctx) error {
 
 	db := model.GetDB()
 	var item model.AttachmentModel
-	model.ExcludeTTSAttachments(db).Where("hash = ? and size = ?", hashBytes, body.Size).Limit(1).Find(&item)
+	model.OrdinaryAttachments(db).Where("hash = ? and size = ?", hashBytes, body.Size).Limit(1).Find(&item)
 	if item.ID == "" {
 		return wrapError(c, nil, "此项数据无法进行快速上传")
 	}
@@ -197,8 +197,17 @@ func AttachmentGet(c *fiber.Ctx) (responseErr error) {
 			"message": "附件不存在",
 		})
 	}
-	if att.IsTTSManaged() {
+	if att.IsTTSManaged() || att.IsScreenManaged() {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"message": "附件不存在"})
+	}
+	if att.IsChannelManaged() {
+		c.Set("Cache-Control", "no-store")
+		reader, err := service.OpenAttachmentRead(c.Context(), &att)
+		if err != nil {
+			return c.SendStatus(fiber.StatusNotFound)
+		}
+		setAttachmentContentType(c, &att)
+		return c.SendStream(reader, int(att.Size))
 	}
 	if proxy && att.StorageType == model.StorageS3 {
 		return serveAttachmentProxy(c, &att)
@@ -219,7 +228,7 @@ func serveAttachmentProxy(c *fiber.Ctx, att *model.AttachmentModel) error {
 }
 
 func serveAttachmentRecord(c *fiber.Ctx, att *model.AttachmentModel) error {
-	if att.IsTTSManaged() {
+	if att.IsTTSManaged() || att.IsScreenManaged() {
 		return c.SendStatus(fiber.StatusNotFound)
 	}
 	if att.StorageType == model.StorageS3 {
@@ -295,7 +304,7 @@ func AttachmentMeta(c *fiber.Ctx) error {
 	if err := model.GetDB().Where("id = ?", attachmentID).Limit(1).Find(&att).Error; err != nil {
 		return wrapError(c, err, "读取附件失败")
 	}
-	if att.IsTTSManaged() {
+	if att.IsTTSManaged() || att.IsScreenManaged() {
 		return c.SendStatus(fiber.StatusNotFound)
 	}
 	if att.ID == "" {
