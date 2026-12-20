@@ -165,6 +165,17 @@ func apiChannelExtensionStorageGet(ctx *ChatContext, data *embedStorageGetReques
 	if item == nil {
 		return nil, nil
 	}
+	if resolved.IsPortraitBinding(item.Key) && service.HasChannelExtensionCapability(resolved.Capabilities, "theater.character.read") &&
+		service.CanViewTheater(ctx.User.ID, resolved.WorldID, "") {
+		view, err := service.ResolveTheaterPortrait(resolved.ChannelID, item.UpdatedBy, item.Value, false)
+		if err != nil {
+			return nil, embedPublicError(err)
+		}
+		return struct {
+			*model.ChannelIFormStorageItem
+			SharedPortrait *service.TheaterPortraitView `json:"sharedPortrait"`
+		}{item, view}, nil
+	}
 	return item, nil
 }
 
@@ -225,6 +236,11 @@ func apiChannelExtensionStorageSet(ctx *ChatContext, data *embedStorageSetReques
 	expiresAt, err := parseEmbedStorageExpiresAt(data.ExpiresAt)
 	if err != nil {
 		return nil, err
+	}
+	if resolved.IsPortraitBinding(data.Key) {
+		if _, err := service.ResolveTheaterPortrait(channelID, ctx.User.ID, data.Value, true); err != nil {
+			return nil, embedPublicError(err)
+		}
 	}
 	mutation, err := model.ChannelExtensionStorageSetForOwner(resolved.StorageOwner, data.Key, data.Value, data.IfRevision, ctx.User.ID, expiresAt)
 	if err != nil {

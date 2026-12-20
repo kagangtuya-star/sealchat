@@ -58,7 +58,7 @@ offCreated(); offUpdated(); offRemoved()
 | API / 事件 | Capability | 说明 |
 | --- | --- | --- |
 | `theater.character.get({ identityId })` | `theater.character.read` | 读取指定 identity 的当前 Theater character snapshot |
-| `theater.character.subscribe({ identityId })` | `theater.character.read` | 订阅指定 identity，并返回当前 snapshot；identity 不存在时返回 `NOT_FOUND` |
+| `theater.character.subscribe({ identityId })` | `theater.character.read` | 订阅指定 identity，并返回当前 snapshot；当前用户角色列表中没有该身份时 `character` 为 `null` |
 | `theater.character.unsubscribe()` | `theater.character.read` | 清除当前 Session 的角色订阅 |
 | `theater.character.onChanged(handler)` / `theater.character.changed` | `theater.character.read` | 订阅角色快照变化；返回取消事件监听的函数 |
 
@@ -75,6 +75,8 @@ interface EmbedTheaterCharacterSnapshot {
 返回值直接复用小剧场的 `ChatCharacterSnapshot`。其中 `character.resolvedAppearance.theaterPresentation` 是指定角色已应用当前差分后的演出外观；角色在订阅后被删除时，`theater.character.changed` 仍会定向发送，且 `character` 为 `null`。每个 Session 同时只订阅一个 identity，重复 `subscribe` 会替换旧订阅，Session 关闭或宿主卸载时订阅会释放。
 
 外部组件可以用 `theater.character` 获取角色立绘、装饰与播放配置，但不能假定自己拥有舞台 `StageObject` 的坐标、尺寸、旋转或 `z-index`；这些由宿主舞台管理。此能力复用 `TheaterView` 已有角色快照，不建立新的 Store、WebSocket 或角色事件通道。
+
+内置 `builtin:theater-character-portrait` 的共享展示与上述个人角色接口分离。`theater-character-portrait.settings.v1` 仍保存 `{version: 1, identityId, variantId?}`。仅该模板的 `storage.get` 在具备 `theater.character.read` 和世界小剧场查看权时附加 `sharedPortrait`，只含绑定写入者在该频道拥有的角色已启用的立绘与装饰；无效绑定返回 `null`。旧配置未指定差分时使用基础外观。存储变更、重连和宿主的 `theater.portrait.invalidated` 通知均以重新读取为准，不从频道人物卡或当前发言角色推断绑定。
 
 ### 2.1 内部接入
 

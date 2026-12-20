@@ -662,6 +662,57 @@ func TestWorldTheaterMemberActionUsesComponentGrant(t *testing.T) {
 	}
 }
 
+func TestWorldTheaterPortraitBinding(t *testing.T) {
+	owner, _, channel := initWorldTheaterServiceTest(t)
+	p := protocol.DefaultTheaterPresentation()
+	p.Portrait = &protocol.TheaterVisualLayer{ID: "portrait", Enabled: true, Space: protocol.TheaterLayerSpaceViewport,
+		Media:     protocol.TheaterMediaRef{Kind: "static_image", AssetID: "asset", ResourceAttachmentID: "file", MIMEType: "image/png", Width: 20, Height: 40},
+		Transform: protocol.DefaultTheaterTransform(), Fit: protocol.TheaterObjectFitCover, PlaybackRate: 1, BlendMode: protocol.TheaterBlendModeNormal}
+	identity := &model.ChannelIdentityModel{StringPKBaseModel: model.StringPKBaseModel{ID: "hero"}, ChannelID: channel, UserID: owner, TheaterPresentation: &p}
+	if err := model.GetDB().Create(identity).Error; err != nil {
+		t.Fatal(err)
+	}
+	raw := json.RawMessage(`{"version":1,"identityId":"hero"}`)
+	if _, err := model.ChannelIFormStorageSet(channel, "form", "key", raw, nil, owner); err != nil {
+		t.Fatal(err)
+	}
+	item, err := model.ChannelIFormStorageGet(channel, "form", "key")
+	if err != nil || item == nil || item.UpdatedBy != owner {
+		t.Fatalf("missing writer: %v", err)
+	}
+	view, err := ResolveTheaterPortrait(channel, item.UpdatedBy, item.Value, false)
+	if err != nil || view == nil || view.Portrait == nil || view.Portrait.ID != "portrait" {
+		t.Fatalf("missing portrait: %+v %v", view, err)
+	}
+	layer := *p.Portrait
+	layer.ID = "alternate"
+	patch := worldTheaterPayload(t, map[string]any{"theaterPresentation": map[string]any{"portrait": layer}})
+	if err := model.GetDB().Create(&model.ChannelIdentityVariantModel{
+		StringPKBaseModel: model.StringPKBaseModel{ID: "variant"}, ChannelID: channel, UserID: owner, IdentityID: "hero", Enabled: true, AppearanceJSON: string(patch),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	withVariant := json.RawMessage(`{"version":1,"identityId":"hero","variantId":"variant"}`)
+	if _, err := ResolveTheaterPortrait(channel, owner, withVariant, true); err != nil {
+		t.Fatal(err)
+	}
+	view, err = ResolveTheaterPortrait(channel, owner, withVariant, false)
+	if err != nil || view == nil || view.Portrait == nil || view.Portrait.ID != "alternate" {
+		t.Fatalf("missing variant: %+v %v", view, err)
+	}
+	for _, scope := range [][2]string{{channel, "other"}, {"other", owner}} {
+		if view, err := ResolveTheaterPortrait(scope[0], scope[1], raw, false); err != nil || view != nil {
+			t.Fatal("untrusted binding resolved")
+		}
+		if _, err := ResolveTheaterPortrait(scope[0], scope[1], raw, true); err == nil {
+			t.Fatal("untrusted binding accepted")
+		}
+	}
+	if _, err := ResolveTheaterPortrait(channel, owner, json.RawMessage(`{"version":1,"identityId":"hero","variantId":"missing"}`), true); err == nil {
+		t.Fatal("missing variant accepted")
+	}
+}
+
 func TestWorldTheaterSceneReorderIsAtomic(t *testing.T) {
 	actorID, worldID, _ := initWorldTheaterServiceTest(t)
 	for index, sceneID := range []string{"scene-one", "scene-two", "scene-three"} {

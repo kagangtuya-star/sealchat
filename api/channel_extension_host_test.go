@@ -11,7 +11,8 @@ import (
 	"sealchat/utils"
 )
 
-func TestChannelExtensionHost(t *testing.T) {
+func channelExtensionHostFixture(t *testing.T) *ChatContext {
+	t.Helper()
 	model.DBInit(&utils.AppConfig{DSN: "file:host-" + utils.NewID() + "?mode=memory&cache=shared"})
 	previousChannels, previousUsers := channelUsersMapGlobal, userId2ConnInfoGlobal
 	channelUsersMapGlobal = &utils.SyncMap[string, *utils.SyncSet[string]]{}
@@ -36,6 +37,49 @@ func TestChannelExtensionHost(t *testing.T) {
 		}
 	}
 	pm.Init()
+	return ctx
+}
+
+func TestChannelExtensionPortraitReader(t *testing.T) {
+	ctx := channelExtensionHostFixture(t)
+	presentation := protocol.DefaultTheaterPresentation()
+	presentation.Portrait = &protocol.TheaterVisualLayer{ID: "portrait", Enabled: true}
+	for _, row := range []any{
+		&model.ChannelIFormModel{StringPKBaseModel: model.StringPKBaseModel{ID: "portrait-form"}, ChannelID: "C", TemplateRef: "builtin:theater-character-portrait"},
+		&model.ChannelIdentityModel{StringPKBaseModel: model.StringPKBaseModel{ID: "hero"}, ChannelID: "C", UserID: "U", TheaterPresentation: &presentation},
+		&model.WorldMemberModel{WorldID: "W", UserID: "viewer", Role: model.WorldRoleMember},
+		&model.MemberModel{StringPKBaseModel: model.StringPKBaseModel{ID: "viewer-member"}, UserID: "viewer", ChannelID: "C"},
+	} {
+		if err := model.GetDB().Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	scope := embedScopeRequest{ChannelID: "C", FormID: "portrait-form"}
+	const key = "theater-character-portrait.settings.v1"
+	if _, err := apiIFormStorageSet(ctx, &embedStorageSetRequest{
+		embedScopeRequest: scope, Key: key, Value: json.RawMessage(`{"version":1,"identityId":"hero"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx.User = &model.UserModel{StringPKBaseModel: model.StringPKBaseModel{ID: "viewer"}}
+	scope.Scope = service.ChannelExtensionScope{Type: "iform", ID: scope.FormID}
+	item, err := apiChannelExtensionStorageGet(ctx, &embedStorageGetRequest{embedScopeRequest: scope, Key: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(item)
+	var response struct {
+		SharedPortrait *service.TheaterPortraitView `json:"sharedPortrait"`
+		UpdatedBy      string                       `json:"updatedBy"`
+	}
+	if err != nil || json.Unmarshal(raw, &response) != nil || response.UpdatedBy != "" ||
+		response.SharedPortrait == nil || response.SharedPortrait.Portrait == nil || response.SharedPortrait.Portrait.ID != "portrait" {
+		t.Fatalf("unexpected viewer response: %s", raw)
+	}
+}
+
+func TestChannelExtensionHost(t *testing.T) {
+	ctx := channelExtensionHostFixture(t)
 	scope := embedScopeRequest{ChannelID: "C", Scope: service.ChannelExtensionScope{Type: "iform", ID: "Host"}}
 	call := func(method string, p map[string]any, want string) any {
 		t.Helper()

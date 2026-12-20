@@ -423,6 +423,11 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
         stop()
         return
       }
+      if (name === 'channel-identities-updated' && eventChannelId === deps.channelId
+        && deps.form?.templateRef === 'builtin:theater-character-portrait'
+        && has('theater.character.read') && has('storage.read')) {
+        postEvent('theater.portrait.invalidated', {})
+      }
       if ((name === 'connection.changed' || name === 'connected') && backendConnectionState !== deps.chat.connectState) {
         backendConnectionState = deps.chat.connectState
         discardBackendSession()

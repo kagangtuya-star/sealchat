@@ -45,6 +45,7 @@ type ChannelIFormStorageDocumentModel struct {
 func (*ChannelIFormStorageDocumentModel) TableName() string { return "channel_iform_storage_documents" }
 
 type ChannelIFormStorageItem struct {
+	UpdatedBy string          `json:"-"`
 	Key       string          `json:"key"`
 	Value     json.RawMessage `json:"value"`
 	Revision  uint64          `json:"revision"`
@@ -167,7 +168,7 @@ func ChannelExtensionStorageSnapshotForOwner(owner ChannelExtensionStorageOwner)
 		}
 		items = make([]ChannelIFormStorageItem, 0, len(docs))
 		for _, doc := range docs {
-			items = append(items, ChannelIFormStorageItem{Key: doc.Key, Value: json.RawMessage(doc.JSONValue), Revision: doc.Revision, Seq: namespace.Seq, ExpiresAt: doc.ExpiresAt})
+			items = append(items, ChannelIFormStorageItem{Key: doc.Key, Value: json.RawMessage(doc.JSONValue), Revision: doc.Revision, Seq: namespace.Seq, ExpiresAt: doc.ExpiresAt, UpdatedBy: doc.UpdatedBy})
 		}
 		return nil
 	})
@@ -284,7 +285,7 @@ func ChannelExtensionStorageSetForOwner(owner ChannelExtensionStorageOwner, key 
 			return err
 		}
 		mutation.Namespace = ns
-		mutation.Item = &ChannelIFormStorageItem{Key: key, Value: json.RawMessage(jsonValue), Revision: doc.Revision, Seq: ns.Seq, ExpiresAt: doc.ExpiresAt}
+		mutation.Item = &ChannelIFormStorageItem{Key: key, Value: json.RawMessage(jsonValue), Revision: doc.Revision, Seq: ns.Seq, ExpiresAt: doc.ExpiresAt, UpdatedBy: doc.UpdatedBy}
 		return nil
 	})
 	return &mutation, err
@@ -383,7 +384,7 @@ func ChannelExtensionStorageListForOwner(owner ChannelExtensionStorageOwner, pre
 		}
 		items = make([]ChannelIFormStorageItem, 0, len(docs))
 		for _, doc := range docs {
-			items = append(items, ChannelIFormStorageItem{Key: doc.Key, Value: json.RawMessage(doc.JSONValue), Revision: doc.Revision, Seq: ns.Seq, ExpiresAt: doc.ExpiresAt})
+			items = append(items, ChannelIFormStorageItem{Key: doc.Key, Value: json.RawMessage(doc.JSONValue), Revision: doc.Revision, Seq: ns.Seq, ExpiresAt: doc.ExpiresAt, UpdatedBy: doc.UpdatedBy})
 		}
 		return nil
 	})

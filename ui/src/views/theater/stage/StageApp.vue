@@ -3854,7 +3854,7 @@ const quickAddCharacterIForm = async (kind: 'dialogue' | 'portrait', identityId:
         : THEATER_CHARACTER_PORTRAIT_EMBED_SETTINGS_KEY,
       value: dialogue
         ? normalizeTheaterDialogueEmbedSettings({ version: 1, identityId })
-        : normalizeTheaterCharacterPortraitEmbedSettings({ version: 1, identityId }),
+        : normalizeTheaterCharacterPortraitEmbedSettings({ version: 1, identityId, variantId: character.activeVariantId }),
     } as any)
     if (!isCurrent()) {
       await cleanupForm()

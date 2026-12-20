@@ -10,7 +10,7 @@ import {
   type EmbedTheaterCharacterSnapshot,
 } from '@/bridge/channelEmbedSdk'
 import TheaterMediaFxVisual from '@/components/theater-presentation/TheaterMediaFxVisual.vue'
-import { resolveTheaterTransformStyle, type TheaterVisualLayer } from '@/types/theaterPresentation'
+import { resolveTheaterTransformStyle, theaterPresentationPatchSchema, type TheaterPresentationPatch, type TheaterVisualLayer } from '@/types/theaterPresentation'
 import { resolveTheaterReducedMotion } from '../shared/theater-reduced-motion'
 import '@/components/theater-presentation/theaterComposition.css'
 import {
@@ -27,6 +27,7 @@ const settings = ref(normalizeTheaterCharacterPortraitEmbedSettings(null))
 const draft = ref({ ...settings.value })
 const characters = ref<Array<{ label: string; value: string }>>([])
 const snapshot = ref<EmbedTheaterCharacterSnapshot | null>(null)
+const sharedPortrait = ref<TheaterPresentationPatch | null>(null)
 const panelOpen = ref(false)
 const saving = ref(false)
 const ready = ref(false)
@@ -40,6 +41,7 @@ let reconnectDelay = 1000
 let generation = 0
 let bindingEpoch = 0
 let boundIdentityId = ''
+let latestAppearance: EmbedTheaterCharacterSnapshot | null = null
 let disposed = false
 const disposers: Array<() => void> = []
 type StorageChangeEnqueue = (task: () => Promise<void>, onError?: (error: unknown) => void) => Promise<void>
@@ -55,7 +57,7 @@ const retryableEmbedErrorCodes = new Set([
 const MAX_RECONNECT_DELAY = 30_000
 type IdentityBindingResult = 'bound' | 'unbound' | 'missing'
 
-const presentation = computed(() => snapshot.value?.character?.resolvedAppearance.theaterPresentation || null)
+const presentation = computed(() => snapshot.value?.character?.resolvedAppearance.theaterPresentation ?? sharedPortrait.value)
 const portraitLayer = computed(() => presentation.value?.portrait || null)
 const portrait = computed(() => portraitLayer.value?.enabled ? portraitLayer.value : null)
 const decorations = computed(() => {
@@ -101,14 +103,16 @@ const updateCharacters = (input: unknown) => {
 const currentPortraitNotice = (identityId = settings.value.identityId) => {
   if (!identityId) return ''
   if (!snapshot.value) return '正在同步角色立绘……'
-  if (!snapshot.value.character) return '已配置角色当前没有可用的小剧场角色快照。'
+  if (!snapshot.value.character && !sharedPortrait.value) return '已配置角色当前没有可用的小剧场角色快照。'
   return portrait.value ? '' : '当前角色未配置小剧场立绘。'
 }
 const cleanupSession = () => {
   ready.value = false
   boundIdentityId = ''
+  latestAppearance = null
   bindingEpoch += 1
   snapshot.value = null
+  sharedPortrait.value = null
   storageChangeEnqueue = null
   disposers.splice(0).forEach(dispose => dispose())
   client?.close()
@@ -175,13 +179,17 @@ const readSettings = async (
   const result = await active.storage.get(THEATER_CHARACTER_PORTRAIT_EMBED_SETTINGS_KEY)
   if (!current()) return
   const record = result && typeof result === 'object' ? result as Record<string, unknown> : {}
-  return applyRemoteSettings(
+  const shared = theaterPresentationPatchSchema.safeParse(record.sharedPortrait)
+  sharedPortrait.value = shared.success ? shared.data : null
+  const resultStatus = await applyRemoteSettings(
     normalizeTheaterCharacterPortraitEmbedSettings(record.value),
     normalizeRevision(record.revision),
     active,
     current,
     { syncDraft: options.syncDraft ?? !panelOpen.value },
   )
+  if (current()) notice.value = currentPortraitNotice()
+  return resultStatus
 }
 const applyRemoteStorageChange = async (input: unknown, active: ChannelEmbedClient, current: () => boolean) => {
   if (!current() || !input || typeof input !== 'object') return
@@ -194,9 +202,34 @@ const applyRemoteStorageChange = async (input: unknown, active: ChannelEmbedClie
   const nextRevision = normalizeRevision(change.revision)
   if (change.kind === 'set') {
     if (nextRevision === undefined || (revision !== undefined && nextRevision <= revision)) return
-    await applyRemoteSettings(normalizeTheaterCharacterPortraitEmbedSettings(change.value), nextRevision, active, current)
+    // The broadcast contains only the binding; resolve the view in this session.
+    await readSettings(active, current)
   } else if (change.kind === 'delete') {
+    sharedPortrait.value = null
     await applyRemoteSettings(normalizeTheaterCharacterPortraitEmbedSettings(null), nextRevision, active, current, { forceBind: true })
+  }
+}
+// Variant selection is local. Artwork edits already invalidate readers through
+// the channel identity event, so no media needs to be written to shared storage.
+const publishAppearance = async (active: ChannelEmbedClient, current: () => boolean, value: EmbedTheaterCharacterSnapshot) => {
+  if (!current() || !canWrite.value || !value.character || value !== latestAppearance || value.identityId !== boundIdentityId || revision === undefined) return
+  const next = normalizeTheaterCharacterPortraitEmbedSettings({
+    version: 1, identityId: value.identityId, variantId: value.character.activeVariantId,
+  })
+  try {
+    const result = await active.storage.set(THEATER_CHARACTER_PORTRAIT_EMBED_SETTINGS_KEY, next, { ifRevision: revision })
+    if (!current()) return
+    const record = result && typeof result === 'object' ? result as Record<string, unknown> : {}
+    revision = normalizeRevision(record.revision)
+    settings.value = next
+    if (!panelOpen.value) draftRevision = revision
+  } catch (error) {
+    if (!current()) return
+    if (error instanceof SealChatEmbedError && error.code === 'REVISION_CONFLICT') {
+      await readSettings(active, current)
+      return
+    }
+    throw error
   }
 }
 const connect = async () => {
@@ -228,11 +261,6 @@ const connect = async () => {
         if (current()) canWrite.value = value.canWriteStorage
       }).catch(() => undefined)
     }))
-    disposers.push(active.theater.character.onChanged(value => {
-      if (!current() || value.identityId !== boundIdentityId) return
-      snapshot.value = value
-      notice.value = currentPortraitNotice(value.identityId)
-    }))
     let storageChangeChain: Promise<void> = Promise.resolve()
     const enqueueStorageChange: StorageChangeEnqueue = (task, onError) => {
       const pending = storageChangeChain.then(task)
@@ -240,6 +268,24 @@ const connect = async () => {
       return pending
     }
     storageChangeEnqueue = enqueueStorageChange
+    const syncError = (error: unknown) => {
+      if (current()) notice.value = error instanceof Error ? error.message : '立绘同步失败'
+    }
+    disposers.push(active.on('theater.portrait.invalidated', () => {
+      if (current() && boundIdentityId) void enqueueStorageChange(async () => { await readSettings(active, current) }, syncError)
+    }))
+    disposers.push(active.theater.character.onChanged(value => {
+      if (!current() || value.identityId !== boundIdentityId) return
+      const previous = snapshot.value?.character
+      snapshot.value = value
+      notice.value = currentPortraitNotice(value.identityId)
+      latestAppearance = value
+      if (value.character && previous?.activeVariantId !== value.character.activeVariantId) {
+        void enqueueStorageChange(async () => {
+          if ((settings.value.variantId || '') !== (value.character.activeVariantId || '')) await publishAppearance(active, current, value)
+        }, syncError)
+      }
+    }))
     disposers.push(active.storage.onChanged(value => {
       void enqueueStorageChange(() => applyRemoteStorageChange(value, active, current), error => {
         if (current()) notice.value = error instanceof Error ? error.message : '设置同步失败'
@@ -255,6 +301,11 @@ const connect = async () => {
       canWrite.value = permissions.canWriteStorage
       const bindingResult = await readSettings(active, current, { syncDraft: true })
       if (!current()) return
+      if (snapshot.value?.character && (snapshot.value.character.activeVariantId || '') !== (settings.value.variantId || '')) {
+        latestAppearance = snapshot.value
+        await publishAppearance(active, current, latestAppearance)
+        if (!current()) return
+      }
       ready.value = true
       reconnectDelay = 1000
       if (bindingResult !== 'missing' && settings.value.identityId && !portrait.value) {
@@ -281,7 +332,7 @@ const save = async () => {
   if (!active || !enqueueStorageChange || !ready.value || !canWrite.value || saving.value) return
   const attempt = generation
   const current = () => !disposed && generation === attempt && client === active
-  const next = normalizeTheaterCharacterPortraitEmbedSettings(draft.value)
+  const next = normalizeTheaterCharacterPortraitEmbedSettings({ version: 1, identityId: draft.value.identityId })
   const identityChanged = next.identityId !== settings.value.identityId
   if (identityChanged && next.identityId && !characters.value.some(item => item.value === next.identityId)) {
     notice.value = '请选择当前可用的频道角色。'
@@ -293,9 +344,16 @@ const save = async () => {
     await enqueueStorageChange(async () => {
       if (!current()) return
       try {
-        const result = await active.storage.set(THEATER_CHARACTER_PORTRAIT_EMBED_SETTINGS_KEY, next, { ifRevision: expectedRevision })
+        if (next.identityId) {
+          const selected = await active.theater.character.get({ identityId: next.identityId })
+          if (!current()) return
+          if (!selected.character) throw new Error('请选择当前可用的频道角色。')
+          next.variantId = selected.character.activeVariantId || undefined
+        }
+        const result = await active.storage.set(THEATER_CHARACTER_PORTRAIT_EMBED_SETTINGS_KEY, next, { ifRevision: expectedRevision ?? 0 })
         if (!current()) return
         const record = result && typeof result === 'object' ? result as Record<string, unknown> : {}
+        sharedPortrait.value = null
         const bindingResult = await applyRemoteSettings(next, normalizeRevision(record.revision), active, current, { syncDraft: true })
         if (current()) {
           panelOpen.value = false
