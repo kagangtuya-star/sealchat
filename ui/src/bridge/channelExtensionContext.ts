@@ -13,6 +13,7 @@ import { hostMethods } from '@channel-sdk/hostEvents'
 import { dialogueIdentities } from '@channel-sdk/dialogue'
 import type { EmbedCharacterRosterItem } from '@channel-sdk/types'
 import { createHostSubscriptions } from './channelHostEvents'
+import { listWorldMembers } from './channelWorldMembers'
 
 import { CHANNEL_EXTENSION_CAPABILITIES, isChannelExtensionWriteCapability, requiresChannelTextSendPermission } from './channelExtensionCapabilities'
 const publicErrorCodes = new Set(['ORIGIN_DENIED', 'HANDSHAKE_FAILED', 'SESSION_EXPIRED', 'CONTEXT_CHANGED', 'CAPABILITY_DENIED', 'PERMISSION_DENIED', 'INVALID_PARAMS', 'NOT_FOUND', 'REVISION_CONFLICT', 'QUOTA_EXCEEDED', 'PAYLOAD_TOO_LARGE', 'RATE_LIMITED', 'WS_OFFLINE', 'TIMEOUT', 'INTERNAL_ERROR', 'NOT_SUPPORTED', 'USER_CONTEXT_REQUIRED', 'CHANNEL_CONTEXT_REQUIRED', 'RUNTIME_BUSY', 'CONFIG_REQUIRED', 'APP_ERROR',
@@ -671,6 +672,18 @@ export const createChannelExtensionContext = (deps: ChannelExtensionDeps) => {
       case 'member.getCurrent': if (!has('context.read')) throw new Error('CAPABILITY_DENIED'); return safeMember(deps.chat.curMember)
       case 'members.list': {
         if (!has('members.read')) throw new Error('CAPABILITY_DENIED')
+        if (params.scope === 'world-members') {
+          return listWorldMembers(
+            (page, pageSize) => deps.chat.worldMemberList(deps.worldId, { page, pageSize }),
+            () => {
+              ensureSessionContext()
+              if (sessions.get(request.sessionId) !== session) throw new Error('SESSION_EXPIRED')
+              requireContext(request, true)
+              if (!has('members.read')) throw new Error('CAPABILITY_DENIED')
+              if (!worldAuthorization().canManageWorld) throw new Error('PERMISSION_DENIED')
+            },
+          )
+        }
         if (params.scope !== 'online' && params.scope !== 'guild' && params.scope !== 'world-admins') throw new Error('INVALID_PARAMS')
         const scope = params.scope
         if (scope === 'online') return safeMemberList(deps.chat.curChannelUsers || [])

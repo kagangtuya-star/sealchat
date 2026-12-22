@@ -253,6 +253,7 @@ interface EmbedContext {
 | `members.list({ scope: 'online' })` | `members.read` | 当前频道在线成员数组 |
 | `members.list({ scope: 'guild', cursor? })` | `members.read` | 当前 Guild 可见成员数组 |
 | `members.list({ scope: 'world-admins' })` | `members.read` + `world.admins.read` | 当前 World 的 Owner/Admin 安全摘要 |
+| `members.list({ scope: 'world-members' })` | `members.read` + 调用者具备 `canManageWorld` | 当前世界的拥有者、管理员和普通成员（含离线，不含观察者），仅返回 `{ userId, displayName }[]` |
 | `members.onChanged(handler)` | `members.read` | 在线成员变化；返回取消订阅函数 |
 | `characters.list()` | `characters.read` | 当前频道可用角色数组 |
 | `characters.listRoster()` | `characters.read` + `members.read` | 本人可用角色与当前频道可见角色快照，按 `identityId` 去重，本人列表优先。仅含 `identityId, displayName, isMine, color?, avatar?`，不含角色卡或其他成员未共享的角色。按需重新获取；`isMine` 不可作为授权依据。Dev Runtime 用同频道在线成员的首个角色模拟共享快照。 |

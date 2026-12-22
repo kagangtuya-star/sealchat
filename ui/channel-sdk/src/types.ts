@@ -1,7 +1,7 @@
 // Public SDK data shapes. Theater payloads stay structural (`any`) here so the
 // SDK does not depend on SealChat's internal frontend schemas.
 
-export type EmbedMemberListScope = 'online' | 'guild' | 'world-admins'
+export type EmbedMemberListScope = 'online' | 'guild' | 'world-admins' | 'world-members'
 export type EmbedWorldRole = 'owner' | 'admin' | 'member' | 'spectator'
 export interface EmbedSafeMember {
   userId: string
