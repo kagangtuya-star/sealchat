@@ -1,4 +1,5 @@
 import { INTERNAL_SURFACE_TYPES } from '@/utils/internalSurfaceLink'
+import { normalizeWebPresentation, resolveWebPresentation, isDefaultWebPresentation } from '../web-presentation/webPresentation'
 import {
   WORKBENCH_LAYOUT_VERSION,
   type WorkbenchDevice,
@@ -45,6 +46,16 @@ export const createEmptyWorkbenchLayout = (): WorkbenchLayout => ({
   settings: {},
   panels: [],
 })
+
+/** 呈现设置只对承载网页的面板有意义；聊天、舞台和内置资源面板忽略它。 */
+export const workbenchPanelPresentable = (panel: Pick<WorkbenchPanel, 'source'>) => (
+  panel.source.type === 'web' ? panel.source.display !== 'link' : panel.source.type === 'surface' && panel.source.surface === 'iform'
+)
+
+const normalizeWorkbenchPresentation = (value: unknown): WorkbenchPanel['presentation'] => {
+  const { chrome: _chrome, ...presentation } = normalizeWebPresentation(value)
+  return isDefaultWebPresentation(resolveWebPresentation(presentation)) ? undefined : presentation
+}
 
 export const cloneWorkbenchLayout = (layout: WorkbenchLayout): WorkbenchLayout => JSON.parse(JSON.stringify(layout))
 
@@ -188,7 +199,9 @@ export const sanitizeWorkbenchLayout = (raw: unknown): WorkbenchSanitizeResult =
     const panel: WorkbenchPanel = { id, rect: clampRect(entry.rect, grid), source }
     if (title) panel.title = title
     if (entry.hiddenByDefault === true) panel.hiddenByDefault = true
-    if (entry.chrome === 'minimal') panel.chrome = 'minimal'
+    if (entry.chrome === 'minimal' || entry.chrome === 'frameless') panel.chrome = entry.chrome
+    const presentation = normalizeWorkbenchPresentation(entry.presentation)
+    if (presentation) panel.presentation = presentation
     const devices = text(entry.devices)
     if (devices && PANEL_DEVICES.includes(devices)) panel.devices = devices as WorkbenchPanelDevices
     const mobileSize = text(entry.mobileSize)
@@ -461,6 +474,11 @@ export const updateWorkbenchPanel = (layout: WorkbenchLayout, id: string, patch:
   if (!panel.title) delete panel.title
   if (!panel.hiddenByDefault) delete panel.hiddenByDefault
   if (!panel.chrome) delete panel.chrome
+  if (panel.presentation) {
+    const presentation = normalizeWorkbenchPresentation(panel.presentation)
+    if (presentation) panel.presentation = presentation
+    else delete panel.presentation
+  }
   if (!panel.devices) delete panel.devices
   if (!panel.mobileSize) delete panel.mobileSize
   return next

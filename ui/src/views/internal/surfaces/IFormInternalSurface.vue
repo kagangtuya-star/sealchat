@@ -1,13 +1,18 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import type { ChannelIForm } from '@/types/iform';
 import { useIFormStore } from '@/stores/iform';
 import IFormEmbedFrame from '@/components/iform/IFormEmbedFrame.vue';
+import { resolveWebPresentation } from '@/features/web-presentation/webPresentation';
+import type { WebViewportState } from '@/features/web-presentation/viewportHost';
 
 const props = defineProps<{
   resourceId: string;
   worldId: string;
   channelId: string;
+  /** 上层宿主的视口信息；越界由上层窗口完成，这里只转交给网页。 */
+  hostViewport?: WebViewportState | null;
 }>();
 
 const emit = defineEmits<{
@@ -17,6 +22,12 @@ const emit = defineEmits<{
 }>();
 
 const iformStore = useIFormStore();
+// 作为独立页面打开时没有宿主，链接上的 transparent 只影响本页外壳。
+const route = useRoute();
+const viewport = computed<WebViewportState>(() => props.hostViewport ?? {
+  insets: { left: 0, top: 0, right: 0, bottom: 0 }, bleed: 0, transparent: route.query.transparent === '1', interactive: true,
+});
+const look = resolveWebPresentation();
 const form = computed<ChannelIForm | null>(() => (
   (iformStore.formsByChannel[props.channelId] || []).find(item => item.id === props.resourceId) || null
 ));
@@ -64,6 +75,8 @@ onBeforeUnmount(() => { taskEpoch += 1; });
     :form="form"
     :channel-id="channelId"
     :enable-channel-embed="true"
+    :presentation="look"
+    :inherited-viewport="viewport"
   />
 </template>
 

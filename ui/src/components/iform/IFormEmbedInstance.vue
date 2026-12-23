@@ -1,6 +1,6 @@
 <template>
   <teleport v-if="host && form" :to="host">
-    <IFormEmbedFrame :form="form" :enable-channel-embed="true" :channel-id="iform.visibleChannelId" />
+    <IFormEmbedFrame :form="form" :enable-channel-embed="true" :channel-id="iform.visibleChannelId" :presentation="look" />
   </teleport>
 </template>
 
@@ -9,6 +9,7 @@ import { computed } from 'vue';
 import { useIFormStore } from '@/stores/iform';
 import IFormEmbedFrame from './IFormEmbedFrame.vue';
 import type { ChannelIForm } from '@/types/iform';
+import { useIFormPresentation } from './useIFormPresentation';
 
 const props = defineProps<{
   windowId: string;
@@ -25,4 +26,6 @@ const form = computed<ChannelIForm | undefined>(() => {
   }
   return iform.getForm(iform.visibleChannelId, formId.value);
 });
+const presentation = useIFormPresentation();
+const look = computed(() => presentation.resolve(form.value, iform.getFloatingState(props.windowId) ? 'floating' : 'panel'));
 </script>

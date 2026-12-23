@@ -24,7 +24,18 @@
       "required": ["entry"],
       "properties": {
         "entry": { "type": "string", "pattern": "^frontend/.+\\.html?$" },
-        "capabilities": { "$ref": "#/$defs/frontendCapabilities" }
+        "capabilities": { "$ref": "#/$defs/frontendCapabilities" },
+        "presentation": {
+          "description": "Author recommendation for how hosts present the page; channel and personal settings override single fields.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "background": { "enum": ["default", "transparent"] },
+            "chrome": { "enum": ["default", "minimal", "frameless"] },
+            "bleedPercent": { "type": "number", "minimum": 0, "maximum": 100 },
+            "interaction": { "enum": ["interactive", "display"] }
+          }
+        }
       }
     },
     "backend": {

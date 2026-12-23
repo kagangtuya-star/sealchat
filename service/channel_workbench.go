@@ -61,7 +61,7 @@ var (
 	channelWorkbenchColumns         = map[int]bool{12: true, 24: true}
 	channelWorkbenchSurfaceTypes    = map[string]bool{"character": true, "iform": true, "note": true, "clue": true, "clue-board": true}
 	channelWorkbenchMobileModes     = map[string]bool{"": true, "tabs": true, "stack": true}
-	channelWorkbenchChromes         = map[string]bool{"": true, "default": true, "minimal": true}
+	channelWorkbenchChromes         = map[string]bool{"": true, "default": true, "minimal": true, "frameless": true}
 	channelWorkbenchWebDisplayModes = map[string]bool{"": true, "embed": true, "link": true}
 	channelWorkbenchPanelStyles     = map[string]bool{"": true, "flat": true, "outlined": true, "glass": true}
 	channelWorkbenchAccentPattern   = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
@@ -115,6 +115,8 @@ type ChannelWorkbenchPanel struct {
 	Source          ChannelWorkbenchSource `json:"source"`
 	HiddenByDefault bool                   `json:"hiddenByDefault,omitempty"`
 	Chrome          string                 `json:"chrome,omitempty"`
+	// Presentation 是网页呈现的其余设置（背景、越界、交互）；外观仍由 Chrome 表示。
+	Presentation *model.WebPresentation `json:"presentation,omitempty"`
 	// Devices 为 "mobile" 的面板只出现在手机编排中，rect 仍需在网格内但不占用桌面网格。
 	Devices    string `json:"devices,omitempty"`
 	MobileSize string `json:"mobileSize,omitempty"`
@@ -346,6 +348,10 @@ func normalizeChannelWorkbenchLayout(layout ChannelWorkbenchLayout) (ChannelWork
 		if chrome == "default" {
 			chrome = ""
 		}
+		presentation, err := normalizeChannelWorkbenchPresentation(panel.Presentation)
+		if err != nil {
+			return layout, err
+		}
 		source, err := normalizeChannelWorkbenchSource(panel.Source)
 		if err != nil {
 			return layout, err
@@ -357,11 +363,29 @@ func normalizeChannelWorkbenchLayout(layout ChannelWorkbenchLayout) (ChannelWork
 			Source:          source,
 			HiddenByDefault: panel.HiddenByDefault,
 			Chrome:          chrome,
+			Presentation:    presentation,
 			Devices:         devices,
 			MobileSize:      mobileSize,
 		})
 	}
 	return out, nil
+}
+
+func normalizeChannelWorkbenchPresentation(input *model.WebPresentation) (*model.WebPresentation, error) {
+	if input == nil {
+		return nil, nil
+	}
+	if input.Chrome != "" {
+		return nil, workbenchInvalid("面板外观请使用 chrome 字段")
+	}
+	if err := input.Validate(); err != nil {
+		return nil, workbenchInvalid("%s", err.Error())
+	}
+	presentation := input.Normalized()
+	if presentation.IsZero() {
+		return nil, nil
+	}
+	return &presentation, nil
 }
 
 // migrateChannelWorkbenchLayout upgrades stored/imported documents to the current version.

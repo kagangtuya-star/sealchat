@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
-import { NIcon } from 'naive-ui'
+import { NDropdown, NIcon } from 'naive-ui'
 import { ExternalLink, Pin, Pinned } from '@vicons/tabler'
-import { AppsOutline } from '@vicons/ionicons5'
+import { AppsOutline, CloseOutline, ContractOutline, EllipsisHorizontal, OptionsOutline, ReorderTwoOutline } from '@vicons/ionicons5'
 import { chatEvent } from '@/stores/chat'
 import { useUserStore } from '@/stores/user'
 import { resolveSafeStageIframeUrl } from '../shared/stage-types'
-import { buildEmbedChatWindowUrl, type TheaterFloatingCustomWindowInput, type TheaterFloatingCustomWindowUpdate, type TheaterFloatingWindowSummary } from './theater-floating-window'
+import {
+  buildEmbedChatWindowUrl, floatingWindowStorage, MAX_PERSISTED_WINDOWS, readFloatingWindowEntries,
+  type TheaterFloatingCustomWindowInput, type TheaterFloatingCustomWindowUpdate, type TheaterFloatingWindowSummary,
+} from './theater-floating-window'
 import {
   buildInternalSurfaceResourceKey,
   parseInternalSurfaceLink,
@@ -23,6 +26,16 @@ import {
   type TheaterFloatingTakeoverAck,
   type TheaterFloatingTakeoverRequest,
 } from '@/utils/theaterFloatingBridge'
+import WebPresentationDock from '@/features/web-presentation/WebPresentationDock.vue'
+import WebPresentationEditOverlay, { type WebPresentationResizeDirection } from '@/features/web-presentation/WebPresentationEditOverlay.vue'
+import WebPresentationFields from '@/features/web-presentation/WebPresentationFields.vue'
+import WebPresentationViewport from '@/features/web-presentation/WebPresentationViewport.vue'
+import { useWebPresentationEdit } from '@/features/web-presentation/editSession'
+import { useFloatingPresentation } from '@/features/web-presentation/useFloatingPresentation'
+import {
+  DEFAULT_WEB_PRESENTATION, STANDARD_WEB_PRESENTATION, normalizeWebPresentation, resolveWebPresentation,
+  type WebPresentation, type WebPresentationChrome,
+} from '@/features/web-presentation/webPresentation'
 
 interface TheaterFloatingWindowState extends TheaterFloatingWindowSummary {
   id: string
@@ -39,7 +52,9 @@ interface TheaterFloatingWindowState extends TheaterFloatingWindowSummary {
   expandedY?: number
   minimizedX?: number
   minimizedY?: number
-  chrome: 'default' | 'minimal'
+  chrome: WebPresentationChrome
+  /** 背景、越界与交互，仅网页和频道控件窗口使用；外观由 chrome 表示。 */
+  presentation?: Omit<WebPresentation, 'chrome'>
   ownerUserId?: string
   avatarUrl?: string
 }
@@ -86,6 +101,7 @@ const interaction = ref<{
   startY: number
   startWidth: number
   startHeight: number
+  direction: WebPresentationResizeDirection
   target: HTMLElement
   moved: boolean
   offsetX: number
@@ -101,21 +117,33 @@ const EDGE_PADDING = 8
 const MINIMIZED_HEIGHT = 38
 const MINIMIZED_TITLE_WIDTH = 200
 const MINIMIZED_CHARACTER_SIZE = 52
-const STAGE_STORAGE_PREFIX = 'sealchat:theater-floating-windows:v1:'
-const VIEWPORT_STORAGE_PREFIX = 'sealchat:internal-floating-windows:v1:'
-const WORKBENCH_STORAGE_PREFIX = 'sealchat:workbench-floating-windows:v2:'
 // 与 IForm 外链 iframe 相同；只在布局频道浮窗中启用，不改变小剧场既有网页窗口。
 const WORKBENCH_WEB_SANDBOX = 'allow-same-origin allow-scripts allow-forms allow-pointer-lock allow-popups allow-popups-to-escape-sandbox'
-const MAX_PERSISTED_WINDOWS = 32
 const PERSIST_DELAY = 150
 
 let mounted = false
 let restoring = false
 let restoreEpoch = 0
-let loadedWorldId = ''
-let loadedChannelId = ''
-let loadedUserId = ''
+let loadedStorage: ReturnType<typeof floatingWindowStorage> = null
 let persistTimer: number | null = null
+
+const { editing, isEditing, startEdit, stopEdit } = useWebPresentationEdit()
+
+// 只有承载网页的窗口使用网页呈现；角色卡、便签、线索和聊天窗口保持原有外观。
+const isPresentable = (item: Pick<TheaterFloatingWindowState, 'source' | 'resourceType'>) => (
+  item.source === 'web' || item.resourceType === 'iform'
+)
+const lookOf = (item: TheaterFloatingWindowState) => (
+  isPresentable(item) ? resolveWebPresentation(item.presentation, { chrome: item.chrome }) : STANDARD_WEB_PRESENTATION
+)
+const splitPresentation = (item: Pick<TheaterFloatingWindowState, 'source' | 'resourceType'>, input: unknown) => {
+  const { chrome = DEFAULT_WEB_PRESENTATION.chrome, ...rest } = normalizeWebPresentation(input)
+  if (!isPresentable(item)) return { chrome: chrome === 'minimal' ? chrome : 'default' as const, presentation: undefined }
+  return { chrome, presentation: Object.keys(rest).length ? rest : undefined }
+}
+const updateLook = (item: TheaterFloatingWindowState, value: WebPresentation) => {
+  Object.assign(item, splitPresentation(item, value))
+}
 
 const findWindow = (id: string) => windows.value.find(item => item.id === id)
 const hostRect = () => hostRef.value?.getBoundingClientRect()
@@ -132,14 +160,6 @@ const isDockedCharacter = (item: TheaterFloatingWindowState) => (
 )
 const dockedCharacters = computed(() => windows.value.filter(item => !item.hidden && isDockedCharacter(item)))
 
-const storagePrefix = () => {
-  if (hostMode.value === 'viewport') return VIEWPORT_STORAGE_PREFIX
-  if (hostMode.value === 'workbench') return WORKBENCH_STORAGE_PREFIX
-  return STAGE_STORAGE_PREFIX
-}
-const storageKey = (worldId: string, channelId: string, userId: string) => (
-  `${storagePrefix()}${hostMode.value === 'workbench' ? `${encodeURIComponent(userId)}:` : ''}${encodeURIComponent(worldId)}:${encodeURIComponent(channelId)}`
-)
 // 布局频道可以引用同世界其他频道的内部资源；其他宿主仍要求与当前频道一致。
 const internalChannelAccepted = (resourceChannelId: string, channelId: string) => (
   hostMode.value === 'workbench' || resourceChannelId === channelId
@@ -203,19 +223,18 @@ const normalizeStoredWindow = (value: unknown, worldId: string, channelId: strin
     minimizedX: finiteOptional(stored.minimizedX),
     minimizedY: finiteOptional(stored.minimizedY),
     resourceType,
-    chrome: stored.chrome === 'minimal' ? 'minimal' : 'default',
+    ...splitPresentation({ source, resourceType }, { ...(stored.presentation as object | undefined), chrome: stored.chrome }),
     ownerUserId: resourceType === 'clue' ? ownerUserId : undefined,
     avatarUrl: typeof stored.avatarUrl === 'string' && stored.avatarUrl ? stored.avatarUrl : undefined,
   }
 }
 
 const readStoredWindows = (worldId: string, channelId: string, userId: string) => {
-  if (!worldId || !channelId || (hostMode.value === 'workbench' && !userId)) return []
+  if (!loadedStorage) return []
   try {
-    const value = JSON.parse(window.localStorage.getItem(storageKey(worldId, channelId, userId)) || '[]')
-    if (!Array.isArray(value)) return []
+    const value = readFloatingWindowEntries(window.localStorage, loadedStorage)
     const keys = new Set<string>()
-    return value.slice(0, MAX_PERSISTED_WINDOWS).flatMap((entry) => {
+    return value.flatMap((entry) => {
       const item = normalizeStoredWindow(entry, worldId, channelId, userId)
       if (!item || keys.has(item.key)) return []
       keys.add(item.key)
@@ -227,66 +246,11 @@ const readStoredWindows = (worldId: string, channelId: string, userId: string) =
 }
 
 const persistWindows = () => {
-  if (restoring || !loadedWorldId || !loadedChannelId || (hostMode.value === 'workbench' && !loadedUserId)) return
+  if (restoring || !loadedStorage) return
   try {
-    // 切换账号的 watch 会先 flush；必须使用旧窗口实际所属的 loadedUserId。
-    const key = storageKey(loadedWorldId, loadedChannelId, loadedUserId)
-    let storedEntries: unknown[] = []
-    try {
-      const parsed = JSON.parse(window.localStorage.getItem(key) || '[]')
-      if (Array.isArray(parsed)) storedEntries = parsed
-    } catch {
-      storedEntries = []
-    }
-
-    const merged: unknown[] = []
-    const nonClueKeys = new Set<string>()
-    const clueKeys = new Set<string>()
-    const addWindow = (entry: unknown) => {
-      if (!entry || typeof entry !== 'object') return
-      const stored = entry as Record<string, unknown>
-      const entryKey = typeof stored.key === 'string' ? stored.key : ''
-      if (!entryKey) return
-      if (stored.resourceType === 'clue') {
-        const ownerUserId = typeof stored.ownerUserId === 'string' ? stored.ownerUserId.trim() : ''
-        const dedupeKey = `${ownerUserId}\u0000${entryKey}`
-        if (clueKeys.has(dedupeKey)) return
-        clueKeys.add(dedupeKey)
-      } else {
-        if (nonClueKeys.has(entryKey)) return
-        nonClueKeys.add(entryKey)
-      }
-      merged.push(entry)
-    }
-
-    // 临时窗口只存在于本次页面会话。
-    windows.value.filter(item => !item.transient).forEach(addWindow)
-    const preservedClueKeys = new Set<string>()
-    storedEntries.forEach((entry) => {
-      if (!entry || typeof entry !== 'object') return
-      const stored = entry as Record<string, unknown>
-      if (stored.resourceType !== 'clue') return
-      const entryKey = typeof stored.key === 'string' ? stored.key : ''
-      const url = typeof stored.url === 'string' ? stored.url : ''
-      const ownerUserId = typeof stored.ownerUserId === 'string' ? stored.ownerUserId.trim() : ''
-      const parsed = parseInternalSurfaceLink(url)
-      if (
-        !entryKey
-        || !ownerUserId
-        || ownerUserId === loadedUserId
-        || !parsed
-        || parsed.type !== 'clue'
-        || parsed.worldId !== loadedWorldId
-        || parsed.channelId !== loadedChannelId
-        || buildInternalSurfaceResourceKey(parsed) !== entryKey
-      ) return
-      const dedupeKey = `${ownerUserId}\u0000${entryKey}`
-      if (clueKeys.has(dedupeKey) || preservedClueKeys.has(dedupeKey)) return
-      preservedClueKeys.add(dedupeKey)
-      addWindow(entry)
-    })
-
-    window.localStorage.setItem(key, JSON.stringify(merged.slice(0, MAX_PERSISTED_WINDOWS)))
+    // 切换账号或宿主时先 flush，使用旧窗口加载时捕获的完整键。
+    const entries = windows.value.filter(item => !item.transient).slice(0, MAX_PERSISTED_WINDOWS)
+    window.localStorage.setItem(loadedStorage.key, JSON.stringify(entries))
   } catch {
     // Private browsing or storage policy may disable local persistence.
   }
@@ -301,7 +265,7 @@ const flushPersist = () => {
 }
 
 const schedulePersist = () => {
-  if (restoring || !loadedWorldId) return
+  if (restoring || !loadedStorage) return
   if (persistTimer !== null) window.clearTimeout(persistTimer)
   persistTimer = window.setTimeout(() => {
     persistTimer = null
@@ -364,11 +328,12 @@ const fitWindowsToHost = () => {
 const restoreWindows = async (worldId: string, channelId: string, userId: string) => {
   const epoch = ++restoreEpoch
   restoring = true
-  loadedWorldId = worldId.trim()
-  loadedChannelId = channelId.trim()
-  loadedUserId = userId.trim()
+  loadedStorage = floatingWindowStorage(hostMode.value, worldId.trim(), channelId.trim(), userId.trim())
   windowSummarySignature = ''
-  windows.value = readStoredWindows(loadedWorldId, loadedChannelId, loadedUserId)
+  interaction.value = null
+  resetBar()
+  if (editing.value?.scope === 'theater' && findWindow(editing.value.id)) stopEdit('theater')
+  windows.value = readStoredWindows(worldId.trim(), channelId.trim(), userId.trim())
   zCounter.value = Math.max(40, ...windows.value.map(item => item.zIndex))
   await nextTick()
   if (epoch !== restoreEpoch) return
@@ -402,7 +367,10 @@ const acceptTakeover = (request: TheaterFloatingTakeoverRequest) => {
     existing.hidden = false
     existing.url = request.resource.url
     existing.title = request.resource.title || existing.title
-    existing.chrome = request.resource.presentation?.chrome === 'minimal' ? 'minimal' : 'default'
+    // 重新打开已有窗口时保留其网页呈现；只有明确带来外观的请求才覆盖。
+    if (!isPresentable(existing) || Object.keys(normalizeWebPresentation(request.resource.presentation)).length) {
+      updateLook(existing, request.resource.presentation || {})
+    }
     if (parsed.type === 'clue') existing.ownerUserId = currentUserId.value || undefined
     existing.avatarUrl = request.resource.presentation?.avatarUrl || existing.avatarUrl
     if (requestedTransient !== undefined) existing.transient = requestedTransient || undefined
@@ -430,7 +398,7 @@ const acceptTakeover = (request: TheaterFloatingTakeoverRequest) => {
     zIndex: ++zCounter.value,
     minimized: initiallyMinimized,
     resourceType: parsed.type,
-    chrome: request.resource.presentation?.chrome === 'minimal' ? 'minimal' : 'default',
+    ...splitPresentation({ source: 'internal', resourceType: parsed.type }, request.resource.presentation),
     ownerUserId: parsed.type === 'clue' ? (currentUserId.value || undefined) : undefined,
     avatarUrl: request.resource.presentation?.avatarUrl || undefined,
     transient: requestedTransient || undefined,
@@ -515,7 +483,8 @@ const openCustomWindow = (input: TheaterFloatingCustomWindowInput) => {
     id: key, key, url, source: input.source, targetChannelId,
     title: input.title.trim() || (input.source === 'chat' ? '聊天' : '网页'),
     x: (rect.width - width) / 2, y: (rect.height - height) / 2,
-    width, height, zIndex: ++zCounter.value, hidden: false, minimized: false, chrome: 'default', transient,
+    width, height, zIndex: ++zCounter.value, hidden: false, minimized: false, transient,
+    ...splitPresentation({ source: input.source }, input.source === 'web' ? input.presentation : undefined),
   }
   clampWindowPosition(item)
   windows.value.push(item)
@@ -600,6 +569,7 @@ const startInteraction = (
   kind: 'drag' | 'resize',
   item: TheaterFloatingWindowState,
   event: PointerEvent,
+  direction: WebPresentationResizeDirection = 'se',
 ) => {
   if (event.pointerType === 'mouse' && event.button !== 0) return
   event.preventDefault()
@@ -619,6 +589,7 @@ const startInteraction = (
     startY: item.y,
     startWidth: item.width,
     startHeight: item.height,
+    direction,
     target,
     moved: false,
     offsetX: event.clientX - rect.left - item.x,
@@ -642,8 +613,30 @@ const handlePointerMove = (event: PointerEvent) => {
     clampWindowPosition(item)
     return
   }
-  item.width = clamp(active.startWidth + deltaX, MIN_WIDTH, rect.width - item.x - EDGE_PADDING)
-  item.height = clamp(active.startHeight + deltaY, MIN_HEIGHT, rect.height - item.y - EDGE_PADDING)
+  if (active.direction.includes('w')) {
+    const right = active.startX + active.startWidth
+    item.width = clamp(active.startWidth - deltaX, MIN_WIDTH, right - EDGE_PADDING)
+    item.x = right - item.width
+  } else if (active.direction.includes('e')) {
+    item.width = clamp(active.startWidth + deltaX, MIN_WIDTH, rect.width - item.x - EDGE_PADDING)
+  }
+  if (active.direction.includes('n')) {
+    const bottom = active.startY + active.startHeight
+    item.height = clamp(active.startHeight - deltaY, MIN_HEIGHT, bottom - EDGE_PADDING)
+    item.y = bottom - item.height
+  } else if (active.direction.includes('s')) {
+    item.height = clamp(active.startHeight + deltaY, MIN_HEIGHT, rect.height - item.y - EDGE_PADDING)
+  }
+}
+
+const nudgeWindow = (item: TheaterFloatingWindowState, delta: { x: number; y: number; width: number; height: number }) => {
+  const rect = hostRect()
+  if (!rect) return
+  item.width = clamp(item.width + delta.width, MIN_WIDTH, rect.width - EDGE_PADDING * 2)
+  item.height = clamp(item.height + delta.height, MIN_HEIGHT, rect.height - EDGE_PADDING * 2)
+  item.x += delta.x
+  item.y += delta.y
+  clampWindowPosition(item)
 }
 
 const stopInteraction = (event: PointerEvent) => {
@@ -669,6 +662,7 @@ const stopInteraction = (event: PointerEvent) => {
       url: item.url,
       title: item.title,
       presentation: {
+        ...item.presentation,
         chrome: item.chrome,
         minimized: item.minimized,
         avatarUrl: item.avatarUrl,
@@ -700,8 +694,55 @@ const restoreMinimized = (item: TheaterFloatingWindowState) => {
 const closeWindow = (id: string) => {
   if (interaction.value?.id === id) interaction.value = null
   chatIframeRefs.delete(id)
+  stopEdit('theater', id)
   windows.value = windows.value.filter(item => item.id !== id)
 }
+
+// ---- 网页呈现：极简操作栏、编辑状态与管理入口 ----
+
+const { touchWindowId, menuWindowId, isBarOpen, resetBar, unframedWindows } = useFloatingPresentation(() =>
+  windows.value.filter(item => !item.hidden && !item.minimized && isPresentable(item)).map(item => ({
+    id: item.id, title: item.title, look: lookOf(item), rect: item,
+  })), hostRect)
+const usesOverlayBar = (item: TheaterFloatingWindowState) => isPresentable(item) && item.chrome === 'minimal'
+const showsHeader = (item: TheaterFloatingWindowState) => !isPresentable(item) || item.chrome === 'default'
+
+const editWindow = (id: string, settings = false) => {
+  const item = findWindow(id)
+  if (!item || !isPresentable(item)) return
+  item.hidden = false
+  setMinimized(item, false)
+  startEdit('theater', id, settings)
+}
+const restoreStandard = (id: string) => {
+  const item = findWindow(id)
+  if (item) updateLook(item, { chrome: 'default' })
+}
+const resetWindowPosition = (id: string) => {
+  const item = findWindow(id)
+  const rect = hostRect()
+  if (!item || !rect) return
+  item.x = (rect.width - item.width) / 2
+  item.y = (rect.height - item.height) / 2
+  clampWindowPosition(item)
+  bringToFront(id)
+}
+const moreOptions = [
+  { key: 'settings', label: '呈现设置' },
+  { key: 'edit', label: '编辑位置和大小' },
+  { key: 'popout', label: '独立弹出' },
+]
+const handleMore = (item: TheaterFloatingWindowState, key: string) => {
+  if (key === 'settings') editWindow(item.id, true)
+  else if (key === 'edit') editWindow(item.id)
+  else if (key === 'popout') openExternal(item)
+}
+const overlayZIndex = computed(() => hostMode.value === 'stage' ? 10010 : 24010)
+
+watch(windows, (items) => {
+  const id = editing.value?.scope === 'theater' ? editing.value.id : ''
+  if (id && !items.some(item => item.id === id && !item.hidden && !item.minimized)) stopEdit('theater', id)
+}, { deep: true })
 
 const setChatIframeRef = (id: string, element: unknown) => {
   if (findWindow(id)?.source === 'chat' && element instanceof HTMLIFrameElement) {
@@ -785,8 +826,10 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   flushPersist()
+  restoreEpoch++
   chatIframeRefs.clear()
   mounted = false
+  stopEdit('theater')
   if (hostMode.value === 'stage') window.removeEventListener('message', handleTakeoverMessage)
   if (hostMode.value === 'viewport') chatEvent.off('internal-surface-floating-open' as any, handleInternalSurfaceFloatingOpen as any)
 })
@@ -800,13 +843,21 @@ defineExpose({ openResource, openCustomWindow, updateCustomWindow, setWindowHidd
     <section
       v-for="item in windows"
       v-show="!item.hidden"
-      :key="item.id"
+      :key="JSON.stringify([currentUserId, item.id])"
       class="theater-floating-window"
       :class="{
         'is-minimized': item.minimized,
         'is-character': item.resourceType === 'character',
-        'is-minimal': item.chrome === 'minimal',
-        'is-transparent': parseInternalSurfaceLink(item.url)?.transparent === true,
+        'is-minimal': item.chrome === 'minimal' && !isPresentable(item),
+        'has-overlay-bar': usesOverlayBar(item) && !item.minimized,
+        'is-bar-open': isBarOpen(item.id),
+        // 窗口贴近上沿时操作栏改为盖在窗口内侧，仍不参与布局。
+        'is-bar-below': item.y < 36,
+        'is-frameless': isPresentable(item) && item.chrome === 'frameless' && !item.minimized,
+        'is-bleeding': lookOf(item).bleedPercent > 0 && !item.minimized,
+        'is-display': lookOf(item).interaction === 'display' && !item.minimized,
+        'is-editing': isEditing('theater', item.id) && !item.minimized,
+        'is-transparent': !item.minimized && (lookOf(item).background === 'transparent' || parseInternalSurfaceLink(item.url)?.transparent === true),
         'is-chat': item.source === 'chat',
         'is-docked': isDockedCharacter(item),
         'is-transient': item.transient,
@@ -841,7 +892,32 @@ defineExpose({ openResource, openCustomWindow, updateCustomWindow, setWindowHidd
       >
         {{ item.title }}
       </button>
+      <template v-if="usesOverlayBar(item) && !item.minimized && !isEditing('theater', item.id)">
+        <div
+          class="theater-floating-window__bar"
+          role="toolbar"
+          :aria-label="`${item.title} 窗口操作`"
+          @pointerdown="startInteraction('drag', item, $event)"
+          @pointermove="handlePointerMove"
+          @pointerup="stopInteraction"
+          @pointercancel="stopInteraction"
+        >
+          <NIcon class="theater-floating-window__bar-grip" size="16"><ReorderTwoOutline /></NIcon>
+          <span class="theater-floating-window__title">{{ item.title }}</span>
+          <span class="theater-floating-window__actions" @pointerdown.stop>
+            <button type="button" title="最小化" aria-label="最小化" @click="toggleMinimized(item)"><NIcon><ContractOutline /></NIcon></button>
+            <NDropdown trigger="click" placement="bottom-end" :z-index="overlayZIndex" :options="moreOptions" @select="handleMore(item, $event)" @update:show="menuWindowId = $event ? item.id : null">
+              <button type="button" title="更多" aria-label="更多窗口操作"><NIcon><EllipsisHorizontal /></NIcon></button>
+            </NDropdown>
+            <button type="button" title="关闭" aria-label="关闭" @click="closeWindow(item.id)"><NIcon><CloseOutline /></NIcon></button>
+          </span>
+        </div>
+        <button type="button" class="theater-floating-window__touch-grip" aria-label="显示窗口操作" @click="touchWindowId = touchWindowId === item.id ? null : item.id">
+          <NIcon size="18"><EllipsisHorizontal /></NIcon>
+        </button>
+      </template>
       <header
+        v-if="showsHeader(item)"
         class="theater-floating-window__header"
         :class="{ 'is-hidden': item.minimized }"
         @pointerdown="startInteraction('drag', item, $event)"
@@ -865,6 +941,9 @@ defineExpose({ openResource, openCustomWindow, updateCustomWindow, setWindowHidd
           >
             <NIcon><Pin v-if="item.transient" /><Pinned v-else /></NIcon>
           </button>
+          <button v-if="isPresentable(item)" type="button" title="呈现设置" aria-label="呈现设置" @click="editWindow(item.id, true)">
+            <NIcon><OptionsOutline /></NIcon>
+          </button>
           <button type="button" :title="item.minimized ? '恢复' : '最小化'" @click="toggleMinimized(item)">
             {{ item.minimized ? '□' : '—' }}
           </button>
@@ -875,18 +954,47 @@ defineExpose({ openResource, openCustomWindow, updateCustomWindow, setWindowHidd
         </span>
       </header>
       <div class="theater-floating-window__body" :class="{ 'is-hidden': item.minimized }">
-        <iframe
-          class="theater-floating-window__frame"
-          :ref="element => setChatIframeRef(item.id, element)"
-          :src="item.url"
-          :title="item.title"
-          :sandbox.attr="hostMode === 'workbench' && item.source === 'web' ? WORKBENCH_WEB_SANDBOX : undefined"
-          :referrerpolicy="hostMode === 'workbench' && item.source === 'web' ? 'no-referrer' : undefined"
-          frameborder="0"
-          allow="autoplay; clipboard-read; clipboard-write"
-        />
+        <WebPresentationViewport :presentation="lookOf(item)" :disabled="item.minimized" :internal="item.source !== 'web'">
+          <iframe
+            class="theater-floating-window__frame"
+            :ref="element => setChatIframeRef(item.id, element)"
+            :src="item.url"
+            :title="item.title"
+            :sandbox.attr="hostMode === 'workbench' && item.source === 'web' ? WORKBENCH_WEB_SANDBOX : undefined"
+            :referrerpolicy="hostMode === 'workbench' && item.source === 'web' ? 'no-referrer' : undefined"
+            frameborder="0"
+            allow="autoplay; clipboard-read; clipboard-write"
+          />
+        </WebPresentationViewport>
       </div>
+      <WebPresentationEditOverlay
+        v-if="!item.minimized && isEditing('theater', item.id)"
+        :title="item.title"
+        :width="item.width"
+        :height="item.height"
+        :z-index="overlayZIndex"
+        :open-settings="editing?.settings"
+        @move="startInteraction('drag', item, $event)"
+        @resize="(direction, event) => startInteraction('resize', item, event, direction)"
+        @nudge="nudgeWindow(item, $event)"
+        @restore="restoreStandard(item.id)"
+        @reset-position="resetWindowPosition(item.id)"
+        @close="closeWindow(item.id)"
+        @done="stopEdit('theater', item.id)"
+        @pointermove="handlePointerMove"
+        @pointerup="stopInteraction"
+        @pointercancel="stopInteraction"
+      >
+        <template #settings>
+          <WebPresentationFields
+            :model-value="{ ...item.presentation, ...(item.chrome === DEFAULT_WEB_PRESENTATION.chrome ? {} : { chrome: item.chrome }) }"
+            scope-hint="仅自己生效"
+            @update:model-value="updateLook(item, $event)"
+          />
+        </template>
+      </WebPresentationEditOverlay>
       <div
+        v-if="showsHeader(item) && lookOf(item).interaction === 'interactive' || usesOverlayBar(item) && lookOf(item).interaction === 'interactive'"
         class="theater-floating-window__resize"
         :class="{ 'is-hidden': item.minimized }"
         @pointerdown="startInteraction('resize', item, $event)"
@@ -895,6 +1003,16 @@ defineExpose({ openResource, openCustomWindow, updateCustomWindow, setWindowHidd
         @pointercancel="stopInteraction"
       />
     </section>
+    <div class="theater-floating-presentation-dock">
+      <WebPresentationDock
+        :windows="unframedWindows"
+        :z-index="overlayZIndex"
+        @edit="editWindow"
+        @restore="restoreStandard"
+        @reset-position="resetWindowPosition"
+        @close="closeWindow"
+      />
+    </div>
     <div v-if="dockedCharacters.length" class="theater-floating-character-dock" aria-label="已最小化的人物卡">
       <button
         v-for="item in dockedCharacters"
@@ -937,7 +1055,30 @@ defineExpose({ openResource, openCustomWindow, updateCustomWindow, setWindowHidd
 .theater-floating-window__body.is-hidden { visibility: hidden; pointer-events: none; }
 .theater-floating-window__frame { display: block; width: 100%; height: 100%; margin: 0; border: 0; outline: 0; background: var(--sc-bg-surface, #fff); }
 .theater-floating-window.is-minimal .theater-floating-window__frame { background: transparent; }
-.theater-floating-window.is-transparent, .theater-floating-window.is-transparent .theater-floating-window__frame { background: transparent; }
+.theater-floating-window.is-transparent, .theater-floating-window.is-transparent .theater-floating-window__frame { background: transparent; border-color: transparent; box-shadow: none; }
+.theater-floating-window.has-overlay-bar, .theater-floating-window.is-frameless, .theater-floating-window.is-bleeding, .theater-floating-window.is-editing { overflow: visible; }
+.theater-floating-window.is-editing { --sc-web-edit-outline: block; }
+.theater-floating-window.has-overlay-bar { border-color: transparent; background: transparent; box-shadow: none; }
+.theater-floating-window.has-overlay-bar:not(.is-bleeding) .theater-floating-window__body { overflow: hidden; border-radius: 10px; }
+.theater-floating-window.is-frameless { border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+.theater-floating-window.is-display { pointer-events: none; }
+.theater-floating-window.is-display .theater-floating-window__header { pointer-events: auto; }
+.theater-floating-window.is-bleeding .theater-floating-window__header { position: relative; z-index: 2; background: var(--sc-bg-elevated, #26262c); }
+.theater-floating-window__bar { position: absolute; z-index: 5; right: 0; bottom: 100%; box-sizing: border-box; display: flex; align-items: center; gap: 6px; max-width: 100%; height: 32px; padding: 0 2px 0 8px; border: 1px solid var(--sc-border-strong, rgba(127, 127, 127, .35)); border-radius: 8px; color: var(--sc-text-primary, #f4f4f5); background: var(--sc-bg-elevated, #26262c); cursor: move; touch-action: none; user-select: none; opacity: 0; pointer-events: none; transition: opacity .12s ease; }
+.theater-floating-window.is-bar-below > .theater-floating-window__bar { top: 0; bottom: auto; }
+.theater-floating-window:hover > .theater-floating-window__bar, .theater-floating-window.is-bar-open > .theater-floating-window__bar, .theater-floating-window__bar:focus-within { opacity: 1; pointer-events: auto; }
+.theater-floating-window__bar-grip { flex: none; opacity: .6; }
+.theater-floating-window__bar .theater-floating-window__title { font-size: 12px; }
+.theater-floating-window__bar button:focus-visible { outline: 2px solid var(--primary-color, #3388de); outline-offset: -2px; }
+.theater-floating-window__touch-grip { display: none; }
+@media (hover: none) {
+  .theater-floating-window__touch-grip { position: absolute; z-index: 4; right: 0; bottom: 100%; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 28px; padding: 0; border: 1px solid var(--sc-border-strong, rgba(127, 127, 127, .35)); border-radius: 8px 8px 0 0; color: var(--sc-text-primary, #f4f4f5); background: var(--sc-bg-elevated, #26262c); opacity: .75; pointer-events: auto; touch-action: manipulation; }
+  .theater-floating-window.is-bar-below > .theater-floating-window__touch-grip { top: 0; bottom: auto; border-radius: 0 0 0 8px; }
+  .theater-floating-window.is-bar-open > .theater-floating-window__touch-grip { display: none; }
+  .theater-floating-window__bar { height: 44px; }
+  .theater-floating-window__bar .theater-floating-window__actions button { width: 40px; height: 40px; }
+}
+.theater-floating-presentation-dock { position: absolute; z-index: 1000000; top: 42%; right: 0; pointer-events: none; }
 .theater-floating-window__resize { position: absolute; z-index: 2; right: 0; bottom: 0; width: 18px; height: 18px; cursor: nwse-resize; touch-action: none; }
 .theater-floating-window__resize.is-hidden { display: none; }
 .theater-floating-window.is-minimized { min-width: 0; }

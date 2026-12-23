@@ -961,6 +961,9 @@ func ValidateTheaterMCPObjectFields(actorID string, scope TheaterScope, fields T
 	if !theaterFinite(frame.Scale) || frame.Scale < 0.25 || frame.Scale > 5 {
 		return theaterPayloadError("iframe.scale 范围 0.25..5")
 	}
+	if err := (model.WebPresentation{Background: frame.Background, BleedPercent: frame.BleedPercent}).Validate(); err != nil {
+		return theaterPayloadError(err.Error())
+	}
 	return ValidateTheaterMCPIframeURL(actorID, scope, frame.URL, cfg)
 }
 

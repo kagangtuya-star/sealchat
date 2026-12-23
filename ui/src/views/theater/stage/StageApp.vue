@@ -4,6 +4,8 @@ import type { Filter as KonvaFilter } from 'konva/lib/Node'
 import StageSurfaceVariants from './StageSurfaceVariants.vue'
 import { surfaceVariantsFor, type SurfaceVariantOperation } from '../shared/stage-surface-variants'
 import { stageSurfaceTransitionTypes, type StageSurfaceVariants as SurfaceVariants } from '../shared/stage-types'
+import WebPresentationFields from '@/features/web-presentation/WebPresentationFields.vue'
+import type { WebPresentation } from '@/features/web-presentation/webPresentation'
 import { captureTheaterViewport, waitForCaptureReady } from './theater-mcp-capture'
 import type { TheaterRendererCommand, TheaterRendererView } from '../shared/theater-renderer-protocol'
 import { Howl, Howler } from 'howler'
@@ -3972,6 +3974,22 @@ const updateSelectedIframeScalePercent = (value: number | null) => {
   const scale = normalizeStageIframeContent({ ...iframe, scale: value / 100 }).scale
   if (iframe.scale === scale) return
   object.content = { ...object.content, iframe: { ...iframe, scale } }
+}
+
+const selectedIframePresentation = computed<WebPresentation>(() => {
+  const object = selectedObject.value
+  if (object?.type !== 'iframe') return {}
+  const { background, bleedPercent } = normalizeStageIframeContent(object.content?.iframe)
+  return { background, bleedPercent }
+})
+
+const updateSelectedIframePresentation = (value: WebPresentation) => {
+  const object = selectedObject.value
+  if (!object || object.type !== 'iframe' || !canEditAllObjects.value) return
+  const current = normalizeStageIframeContent(object.content?.iframe)
+  const next = normalizeStageIframeContent({ url: current.url, scale: current.scale, background: value.background, bleedPercent: value.bleedPercent })
+  if (current.background === next.background && current.bleedPercent === next.bleedPercent) return
+  object.content = { ...object.content, iframe: next }
 }
 
 const isStaticImageObject = (object: StageObject | null | undefined): object is StageObject & { type: 'image' } => (
@@ -11326,6 +11344,15 @@ onBeforeUnmount(() => {
               >
                 <template #suffix>%</template>
               </n-input-number>
+              <WebPresentationFields
+                class="theater-iframe-presentation"
+                :model-value="selectedIframePresentation"
+                :fields="['background', 'bleedPercent']"
+                :preset="false"
+                scope-hint="交互由下方「可交互」决定"
+                bleed-hint="越界画面在舞台边缘裁剪。"
+                @update:model-value="updateSelectedIframePresentation"
+              />
             </template>
             <template v-if="selectedObject.type === 'image' && canEditObject(selectedObject)">
               <label>图片</label>

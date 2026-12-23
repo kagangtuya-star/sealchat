@@ -23,12 +23,16 @@ import { AppsOutline } from '@vicons/ionicons5'
 import { WORKBENCH_WEB_SANDBOX, workbenchSourceTypeLabel, type WorkbenchResolvedSource } from './sources'
 import type { WorkbenchPanel } from './types'
 import type { WorkbenchMinimalToolbarOrientation, WorkbenchPanelToolbarPref } from './viewState'
+import WebPresentationViewport from '../web-presentation/WebPresentationViewport.vue'
+import { resolveWebPresentation } from '../web-presentation/webPresentation'
+import { workbenchPanelPresentable } from './layout'
 
 // 单个面板：内容 iframe + 个人操作。iframe 在折叠、展开、聚焦时保持同一元素不重载；
 // 弹出到浮窗时卸载，避免同一资源同时运行两个 SealChat 运行时。
 
 const props = defineProps<{
   panel: WorkbenchPanel
+  showFramelessActions?: boolean
   minimalActionsPlacement: 'inside' | 'outside'
   title: string
   resolved: WorkbenchResolvedSource
@@ -91,7 +95,10 @@ type DragSession = {
 }
 let dragSession: DragSession | null = null
 
-const isMinimal = computed(() => props.panel.chrome === 'minimal')
+// 非网页面板兼容旧布局中的 frameless，仍保留极简操作入口。
+const isFrameless = computed(() => props.panel.chrome === 'frameless' && workbenchPanelPresentable(props.panel))
+const isMinimal = computed(() => props.panel.chrome === 'minimal' || props.panel.chrome === 'frameless')
+const look = computed(() => resolveWebPresentation(workbenchPanelPresentable(props.panel) ? props.panel.presentation : null))
 const isMinimalFloating = computed(() => isMinimal.value && !props.collapsed)
 const toolbarOrientation = computed<WorkbenchMinimalToolbarOrientation>(() => (
   props.toolbarPref?.orientation === 'vertical' ? 'vertical' : 'horizontal'
@@ -104,6 +111,7 @@ const actionsVisible = computed(() => {
   if (!isMinimal.value) return true
   return (
     props.collapsed
+    || (isFrameless.value && !!props.showFramelessActions)
     || actionsHovered.value
     || headerFocused.value
     || menuVisible.value
@@ -353,6 +361,9 @@ const frameUrl = computed(() => {
 })
 const showFrame = computed(() => props.mounted && !props.poppedOut && !props.missingChannel && !!frameUrl.value)
 const isWeb = computed(() => props.resolved.kind === 'web')
+const isTransparent = computed(() => showFrame.value && look.value.background === 'transparent')
+const isDisplay = computed(() => showFrame.value && look.value.interaction === 'display')
+const isBleeding = computed(() => showFrame.value && look.value.bleedPercent > 0)
 const canPopout = computed(() => props.resolved.kind === 'surface' || props.resolved.kind === 'chat' || (props.resolved.kind === 'web' && props.resolved.display !== 'link'))
 const canOpenWindow = computed(() => props.resolved.kind !== 'unbound' && props.resolved.kind !== 'invalid' && !props.missingChannel)
 const state = computed(() => {
@@ -467,6 +478,10 @@ const handleMenu = (key: string) => {
       'is-focused': focused,
       'is-spotlighted': spotlighted,
       'is-minimal': isMinimal,
+      'is-frameless': isFrameless,
+      'is-transparent': isTransparent,
+      'is-display': isDisplay,
+      'is-bleeding': isBleeding,
       'is-actions-open': menuVisible,
       'is-actions-visible': actionsVisible,
       'is-dragging-toolbar': isDragging,
@@ -475,7 +490,7 @@ const handleMenu = (key: string) => {
     :aria-label="`${title}${hiddenForPlayers ? '（对玩家隐藏）' : ''}${spotlighted ? '（GM 聚焦中）' : ''}`"
   >
     <div
-      v-if="isMinimalFloating"
+      v-if="isMinimalFloating && !isFrameless"
       class="wb-panel__hotzone"
       :style="hotzoneStyle"
       aria-hidden="true"
@@ -600,18 +615,20 @@ const handleMenu = (key: string) => {
         <NButton size="small" type="primary" secondary @click="emit('open-window')">在新窗口打开</NButton>
       </div>
       <template v-else-if="showFrame">
-        <iframe
-          ref="frameRef"
-          class="wb-panel__frame"
-          :src="frameUrl"
-          :title="title"
-          :sandbox.attr="isWeb ? WORKBENCH_WEB_SANDBOX : undefined"
-          :referrerpolicy="isWeb ? 'no-referrer' : undefined"
-          :loading="isWeb ? 'lazy' : undefined"
-          frameborder="0"
-          allow="autoplay; clipboard-read; clipboard-write; fullscreen"
-          @load="handleLoad"
-        />
+        <WebPresentationViewport :presentation="look" :internal="!isWeb">
+          <iframe
+            ref="frameRef"
+            class="wb-panel__frame"
+            :src="frameUrl"
+            :title="title"
+            :sandbox.attr="isWeb ? WORKBENCH_WEB_SANDBOX : undefined"
+            :referrerpolicy="isWeb ? 'no-referrer' : undefined"
+            :loading="isWeb ? 'lazy' : undefined"
+            frameborder="0"
+            allow="autoplay; clipboard-read; clipboard-write; fullscreen"
+            @load="handleLoad"
+          />
+        </WebPresentationViewport>
         <div v-if="isWeb && loadTimedOut" class="wb-panel__web-hint" role="status">
           <NIcon><AlertTriangle /></NIcon>
           <span>网页长时间未加载，可能拒绝被嵌入（X-Frame-Options / CSP）。</span>
@@ -657,7 +674,8 @@ const handleMenu = (key: string) => {
 .wb-panel.is-dragging-toolbar .wb-panel__frame { pointer-events: none; }
 @media (hover: none), (max-width: 699px) {
   .wb-panel.is-minimal .wb-panel__hotzone { display: none; }
-  .wb-panel.is-minimal .wb-panel__header, .wb-panel.is-minimal[data-sc-actions-placement='outside'] .wb-panel__header { top: 6px; right: 6px; opacity: 1; pointer-events: auto; transform: none; }
+  .wb-panel.is-minimal .wb-panel__header, .wb-panel.is-minimal[data-sc-actions-placement='outside'] .wb-panel__header { top: 6px; right: 6px; transform: none; }
+  .wb-panel.is-minimal:not(.is-frameless) .wb-panel__header { opacity: 1; pointer-events: auto; }
 }
 @media (pointer: coarse) {
   .wb-panel__header { flex-basis: 40px; }
@@ -675,6 +693,13 @@ const handleMenu = (key: string) => {
 .wb-panel__body { position: relative; flex: 1; min-height: 0; }
 .wb-panel__frame { display: block; width: 100%; height: 100%; border: 0; background: var(--sc-bg-surface, transparent); }
 .wb-panel.is-minimal .wb-panel__frame { background: transparent; }
+.wb-panel.is-transparent, .wb-panel.is-transparent .wb-panel__frame { background: transparent; }
+.wb-panel.is-transparent { box-shadow: none; }
+.wb-panel.is-transparent:not(.is-spotlighted, .is-hidden-for-players) { border-color: transparent; }
+.wb-panel.is-frameless { border-radius: 0; }
+.wb-panel.is-minimal.is-bleeding .wb-panel__body { overflow: visible; }
+.wb-panel.is-display { pointer-events: none; }
+.wb-panel.is-display .wb-panel__web-hint, .wb-panel.is-display:not(.is-minimal) .wb-panel__header { pointer-events: auto; }
 .wb-panel__placeholder { display: flex; height: 100%; min-height: 96px; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 12px; color: var(--sc-text-secondary, #888); font-size: 13px; text-align: center; }
 .wb-panel__placeholder p { margin: 0; }
 .wb-panel__placeholder.is-error { color: var(--sc-color-error, #d03050); }

@@ -200,9 +200,11 @@ type channelIFormTemplateWriteRequest struct {
 	AllowPopout      bool                           `json:"allowPopout"`
 	MediaOptions     model.ChannelIFormMediaOptions `json:"mediaOptions"`
 	BridgePolicy     model.ChannelIFormBridgePolicy `json:"bridgePolicy"`
-	Enabled          *bool                          `json:"enabled"`
-	ManifestURL      *string                        `json:"manifestUrl"`
-	AutoCheck        *bool                          `json:"autoCheck"`
+	// A submitted presentation replaces the stored one; omitted keeps it.
+	Presentation *model.ChannelIFormPresentation `json:"presentation"`
+	Enabled      *bool                           `json:"enabled"`
+	ManifestURL  *string                         `json:"manifestUrl"`
+	AutoCheck    *bool                           `json:"autoCheck"`
 }
 
 func requirePlatformAdmin(c *fiber.Ctx) error {
@@ -358,8 +360,13 @@ func createPlatformIFormTemplate(user *model.UserModel, payload *channelIFormTem
 	if err != nil {
 		return nil, newIFormMutationError(fiber.StatusBadRequest, err, err.Error())
 	}
+	presentation, err := normalizeIFormPresentation(payload.Presentation)
+	if err != nil {
+		return nil, newIFormMutationError(fiber.StatusBadRequest, err, err.Error())
+	}
 	template := &model.ChannelIFormTemplateModel{
-		Name: strings.TrimSpace(payload.Name), Description: strings.TrimSpace(payload.Description),
+		Presentation: presentation,
+		Name:         strings.TrimSpace(payload.Name), Description: strings.TrimSpace(payload.Description),
 		Url: normalizedURL, EmbedCode: strings.TrimSpace(payload.EmbedCode),
 		DefaultWidth: payload.DefaultWidth, DefaultHeight: payload.DefaultHeight,
 		DefaultCollapsed: payload.DefaultCollapsed, DefaultFloating: payload.DefaultFloating,
@@ -425,6 +432,13 @@ func updatePlatformIFormTemplate(user *model.UserModel, templateID string, apply
 	template.DefaultWidth, template.DefaultHeight = payload.DefaultWidth, payload.DefaultHeight
 	template.DefaultCollapsed, template.DefaultFloating = payload.DefaultCollapsed, payload.DefaultFloating
 	template.AllowPopout, template.MediaOptions, template.BridgePolicy = payload.AllowPopout, normalizeMediaOptions(payload.MediaOptions), normalizeBridgePolicy(&payload.BridgePolicy)
+	if payload.Presentation != nil {
+		presentation, err := normalizeIFormPresentation(payload.Presentation)
+		if err != nil {
+			return nil, newIFormMutationError(fiber.StatusBadRequest, err, err.Error())
+		}
+		template.Presentation = presentation
+	}
 	if payload.Enabled != nil {
 		template.Enabled = *payload.Enabled
 	}

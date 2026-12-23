@@ -4,7 +4,11 @@
       v-for="panel in panels"
       :key="panel.windowId"
       class="iform-panel"
-      :class="{ 'is-collapsed': panel.collapsed }"
+      :class="{
+        'is-collapsed': panel.collapsed,
+        'is-transparent': lookOf(panel).background === 'transparent',
+        'is-display': lookOf(panel).interaction === 'display',
+      }"
       :data-pill="pillLabel(panel)"
       :data-sync="panel.fromPush ? '1' : null"
       @click="handleSectionClick(panel, $event)"
@@ -66,6 +70,25 @@
               </template>
               <span>推送到频道</span>
             </n-tooltip>
+            <n-popover trigger="click" placement="bottom-end">
+              <template #trigger>
+                <n-button quaternary size="tiny" title="呈现设置" aria-label="呈现设置" @click.stop>
+                  <template #icon>
+                    <n-icon :component="OptionsOutline" />
+                  </template>
+                </n-button>
+              </template>
+              <WebPresentationFields
+                class="iform-panel__presentation"
+                :model-value="presentation.personal(panel.formId, 'panel')"
+                :inherited="presentation.shared(resolveForm(panel.formId), 'panel')"
+                :fields="PANEL_FIELDS"
+                :preset="false"
+                scope-hint="仅自己生效"
+                bleed-hint="越界画面在面板边缘处裁剪。"
+                @update:model-value="presentation.setPersonal(panel.formId, 'panel', $event)"
+              />
+            </n-popover>
             <n-button quaternary size="tiny" @click="closePanel(panel.windowId)">
               <template #icon>
                 <n-icon :component="CloseOutline" />
@@ -97,7 +120,7 @@ import { computed, ref, nextTick } from 'vue';
 import { useEventListener } from '@vueuse/core';
 import { useIFormStore } from '@/stores/iform';
 import IFormEmbedPortal from './IFormEmbedPortal.vue';
-import { ChevronDown, ChevronUp, CloseOutline, CopyOutline, OpenOutline, ResizeOutline, ShareOutline, VolumeHighOutline } from '@vicons/ionicons5';
+import { ChevronDown, ChevronUp, CloseOutline, CopyOutline, OpenOutline, OptionsOutline, ResizeOutline, ShareOutline, VolumeHighOutline } from '@vicons/ionicons5';
 import type { ChannelIForm } from '@/types/iform';
 import { useMessage } from 'naive-ui';
 import { useChatStore } from '@/stores/chat';
@@ -108,6 +131,8 @@ import {
   openInternalSurfaceLink,
   resolveInternalSurfaceLinkBase,
 } from '@/utils/internalSurfaceLink';
+import WebPresentationFields from '@/features/web-presentation/WebPresentationFields.vue';
+import { useIFormPresentation } from './useIFormPresentation';
 
 const iform = useIFormStore();
 const chat = useChatStore();
@@ -126,6 +151,9 @@ const formMap = computed<Map<string, ChannelIForm>>(() => {
 });
 
 const resolveForm = (formId: string) => formMap.value.get(formId);
+const PANEL_FIELDS = ['background', 'bleedPercent', 'interaction'] as const;
+const presentation = useIFormPresentation();
+const lookOf = (panel: { formId: string }) => presentation.resolve(resolveForm(panel.formId), 'panel');
 const message = useMessage();
 
 const getInternalLink = (formId: string) => {
@@ -366,6 +394,30 @@ useEventListener(window, 'blur', () => {
   height: 1px !important;
   padding-top: 0;
   padding-bottom: 0;
+}
+
+/* 透明面板只保留标题栏底色，管理入口始终可见。 */
+.iform-panel.is-transparent:not(.is-collapsed) .iform-panel__card {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.iform-panel.is-transparent .iform-panel__header {
+  border-radius: 12px;
+  background: var(--sc-bg-elevated, rgba(255, 255, 255, 0.95));
+}
+
+.iform-panel.is-display:not(.is-collapsed) .iform-panel__card {
+  pointer-events: none;
+}
+
+.iform-panel.is-display:not(.is-collapsed) :is(.iform-panel__header, .iform-panel__resize) {
+  pointer-events: auto;
+}
+
+.iform-panel__presentation {
+  width: min(320px, calc(100vw - 48px));
 }
 
 .iform-panel__resize {

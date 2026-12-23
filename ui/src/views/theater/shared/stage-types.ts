@@ -1,4 +1,5 @@
 import { compactMediaFxSpec, normalizeMediaFxSpec, type MediaFxSpec } from '../../../features/media-fx/media-fx'
+import { normalizeWebPresentation } from '../../../features/web-presentation/webPresentation'
 
 export const WORLD_UNIT_PX = 24
 
@@ -18,11 +19,15 @@ export interface StageAudioRef {
 export interface StageIframeContent {
   url: string
   scale: number
+  /** 网页呈现；默认值不写入，旧场景数据保持原样。是否可交互由对象的 interactive 决定。 */
+  background?: 'transparent'
+  bleedPercent?: number
 }
 
+/** 前景 / 背景网页铺满舞台，没有组件边界，只接受地址与缩放。 */
 export interface StageSurfaceEmbed {
   type: 'iframe'
-  iframe: StageIframeContent
+  iframe: Pick<StageIframeContent, 'url' | 'scale'>
   interactive: boolean
 }
 
@@ -35,7 +40,8 @@ export const normalizeStageSurfaceEmbed = (input: unknown): StageSurfaceEmbed | 
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null
   const value = input as Partial<StageSurfaceEmbed>
   if (value.type !== 'iframe') return null
-  return { type: 'iframe', iframe: normalizeStageIframeContent(value.iframe), interactive: value.interactive === true }
+  const { url, scale } = normalizeStageIframeContent(value.iframe)
+  return { type: 'iframe', iframe: { url, scale }, interactive: value.interactive === true }
 }
 
 export const normalizeStageSurfaceEmbeds = (input: unknown): Record<StageSurfaceTarget, StageSurfaceEmbed | null> => {
@@ -54,9 +60,12 @@ export const normalizeStageIframeContent = (input: unknown): StageIframeContent 
   const scale = typeof value.scale === 'number' && Number.isFinite(value.scale)
     ? Math.min(STAGE_IFRAME_MAX_SCALE, Math.max(STAGE_IFRAME_MIN_SCALE, value.scale))
     : 1
+  const { background, bleedPercent } = normalizeWebPresentation(value)
   return {
     url: typeof value.url === 'string' ? value.url.trim() : '',
     scale,
+    ...(background === 'transparent' ? { background } : {}),
+    ...(bleedPercent ? { bleedPercent } : {}),
   }
 }
 

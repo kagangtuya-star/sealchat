@@ -67,6 +67,9 @@ func embedPackageErr(format string, args ...any) error {
 type ChannelAppManifestFrontend struct {
 	Entry        string   `json:"entry"`
 	Capabilities []string `json:"capabilities,omitempty"`
+	// Presentation is the author recommendation; channel and personal settings
+	// override single fields.
+	Presentation *model.WebPresentation `json:"presentation,omitempty"`
 }
 
 type ChannelAppManifestBackend struct {
@@ -217,6 +220,13 @@ func parseChannelAppManifest(data []byte) (ChannelAppManifest, []byte, error) {
 	}
 	if err := validateCapabilityList(manifest.Frontend.Capabilities, ChannelAppFrontendCapabilities, "frontend"); err != nil {
 		return manifest, nil, err
+	}
+	if manifest.Frontend.Presentation != nil {
+		if err := manifest.Frontend.Presentation.Validate(); err != nil {
+			return manifest, nil, embedPackageErr("frontend.presentation 无效：%s", err.Error())
+		}
+		presentation := manifest.Frontend.Presentation.Normalized()
+		manifest.Frontend.Presentation = &presentation
 	}
 	if manifest.Backend != nil {
 		backend := manifest.Backend

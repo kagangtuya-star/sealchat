@@ -20,6 +20,9 @@ type TheaterMCPImage struct {
 type TheaterMCPIframe struct {
 	URL   string  `json:"url"`
 	Scale float64 `json:"scale"`
+	// 仅普通 iframe 对象接受；surfaceEmbeds 没有组件边界可越。
+	Background   string   `json:"background,omitempty" jsonschema:"default | transparent"`
+	BleedPercent *float64 `json:"bleedPercent,omitempty" jsonschema:"每侧越界百分比 0..100，省略为 0"`
 }
 type TheaterMCPTransitionPhase struct {
 	Type       string `json:"type"`

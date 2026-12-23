@@ -5,6 +5,8 @@ import { NButton, NSpace, NTag, useMessage, useDialog } from 'naive-ui'
 import { api } from '@/stores/_config'
 import { triggerBlobDownload } from '@/utils/download'
 import { readHtmlFile } from '@/utils/htmlFile'
+import WebPresentationFields from '@/features/web-presentation/WebPresentationFields.vue'
+import { normalizeChannelIFormPresentation, type ChannelIFormPresentation, type WebPresentation } from '@/features/web-presentation/webPresentation'
 import ChannelAppRemoteInstall from '@/features/channel-app/ChannelAppRemoteInstall.vue'
 import ChannelAppUpdates from '@/features/channel-app/ChannelAppUpdates.vue'
 import { batchHint, releaseLabel } from '@/features/channel-app/appUpdates'
@@ -119,7 +121,7 @@ const defaultBridgeCapabilities = 'context.read,user.read,members.read,world.adm
 const form = reactive({
   name: '', description: '', url: '', embedCode: '', defaultWidth: 640, defaultHeight: 360,
   defaultCollapsed: false, defaultFloating: true, allowPopout: true, enabled: true,
-  manifestUrl: '', autoCheck: true,
+  manifestUrl: '', autoCheck: true, presentation: {} as ChannelIFormPresentation,
   mediaOptions: { autoPlay: false, autoUnmute: false, autoExpand: false, allowAudio: true, allowVideo: true },
   bridgePolicy: { enabled: true, allowedOrigins: '', capabilities: defaultBridgeCapabilities },
 })
@@ -139,7 +141,7 @@ const setImageUploadCapability = (enabled: boolean) => toggleBridgeCapability('a
 const reset = () => {
   editingId.value = ''
   editingAppPackage.value = false
-  Object.assign(form, { name: '', description: '', url: '', embedCode: '', defaultWidth: 640, defaultHeight: 360, defaultCollapsed: false, defaultFloating: true, allowPopout: true, enabled: true, manifestUrl: '', autoCheck: true, mediaOptions: { autoPlay: false, autoUnmute: false, autoExpand: false, allowAudio: true, allowVideo: true }, bridgePolicy: { enabled: true, allowedOrigins: '', capabilities: defaultBridgeCapabilities } })
+  Object.assign(form, { name: '', description: '', url: '', embedCode: '', defaultWidth: 640, defaultHeight: 360, defaultCollapsed: false, defaultFloating: true, allowPopout: true, enabled: true, manifestUrl: '', autoCheck: true, presentation: {}, mediaOptions: { autoPlay: false, autoUnmute: false, autoExpand: false, allowAudio: true, allowVideo: true }, bridgePolicy: { enabled: true, allowedOrigins: '', capabilities: defaultBridgeCapabilities } })
 }
 
 const toStringArray = (value: unknown) => {
@@ -173,8 +175,14 @@ const buildPayload = (source: any) => {
       allowedOrigins: toStringArray(source?.bridgePolicy?.allowedOrigins),
       capabilities: toStringArray(source?.bridgePolicy?.capabilities),
     },
+    presentation: normalizeChannelIFormPresentation(source?.presentation),
     enabled: source?.enabled !== false,
   }
+}
+
+const updatePresentation = (value: WebPresentation) => {
+  const { panel } = form.presentation
+  form.presentation = panel ? { ...value, panel } : value
 }
 
 const listTemplates = async () => {
@@ -254,6 +262,7 @@ const openEdit = async (item: TemplateItem) => {
       ...detail,
       manifestUrl: detail.manifestUrl || item.manifestUrl || '',
       autoCheck: item.autoCheck !== false,
+      presentation: normalizeChannelIFormPresentation(detail.presentation),
       mediaOptions: {
         autoPlay: !!detail.mediaOptions?.autoPlay,
         autoUnmute: !!detail.mediaOptions?.autoUnmute,
@@ -598,6 +607,9 @@ onMounted(load)
           </n-space>
         </n-form-item>
         <template v-if="!editingAppPackage">
+        <n-form-item label="网页呈现">
+          <WebPresentationFields :model-value="form.presentation" scope-hint="模板默认值，频道可覆盖" style="width: 100%" @update:model-value="updatePresentation" />
+        </n-form-item>
         <n-form-item label="媒体">
           <n-space size="small" :wrap="true">
             <n-switch v-model:value="form.mediaOptions.allowAudio">

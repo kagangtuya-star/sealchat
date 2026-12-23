@@ -26,6 +26,7 @@
   "threeVersion": "0.185.1",
   "manifests": {
     "valid": [
+      { "name": "presentation", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "hud", "name": "HUD", "frontend": { "entry": "frontend/index.html", "presentation": { "background": "transparent", "chrome": "frameless", "bleedPercent": 15, "interaction": "display" } } } },
       { "name": "minimal", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "hello", "name": "Hello", "frontend": { "entry": "frontend/index.html" } } },
       { "name": "full", "manifest": {
         "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "com.example.board_1", "name": "Board", "version": "1.2.3",
@@ -58,6 +59,9 @@
       } }
     ],
     "invalid": [
+      { "name": "presentation bleed out of range", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "hud", "name": "HUD", "frontend": { "entry": "frontend/index.html", "presentation": { "bleedPercent": 101 } } } },
+      { "name": "presentation unknown value", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "hud", "name": "HUD", "frontend": { "entry": "frontend/index.html", "presentation": { "background": "red" } } } },
+      { "name": "presentation unknown field", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "hud", "name": "HUD", "frontend": { "entry": "frontend/index.html", "presentation": { "opacity": 0.5 } } } },
       { "name": "unknown top-level field", "manifest": { "schemaVersion": 1, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" }, "permissions": [] } },
       { "name": "schema version", "manifest": { "schemaVersion": 2, "kind": "sealchat-channel-app", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" } } },
       { "name": "kind", "manifest": { "schemaVersion": 1, "kind": "iform", "id": "x", "name": "X", "frontend": { "entry": "frontend/index.html" } } },

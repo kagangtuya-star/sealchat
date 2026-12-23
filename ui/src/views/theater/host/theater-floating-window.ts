@@ -1,6 +1,42 @@
 import type { InternalSurfaceType } from '@/utils/internalSurfaceLink'
+import type { WebPresentation } from '@/features/web-presentation/webPresentation'
 
 export type TheaterFloatingWindowSource = 'internal' | 'web' | 'chat'
+
+export const MAX_PERSISTED_WINDOWS = 32
+
+const storageNames = {
+  stage: 'theater-floating-windows',
+  viewport: 'internal-floating-windows',
+  workbench: 'workbench-floating-windows',
+}
+
+export const floatingWindowStorage = (mode: keyof typeof storageNames, worldId: string, channelId: string, userId: string) => {
+  if (!worldId || !channelId || !userId) return null
+  const prefix = `sealchat:${storageNames[mode]}`
+  const scope = `${encodeURIComponent(worldId)}:${encodeURIComponent(channelId)}`
+  return {
+    key: `${prefix}:v2:${encodeURIComponent(userId)}:${scope}`,
+    legacyKey: mode === 'workbench' ? null : `${prefix}:v1:${scope}`,
+  }
+}
+
+export const readFloatingWindowEntries = (storage: Storage, keys: NonNullable<ReturnType<typeof floatingWindowStorage>>): unknown[] => {
+  const current = storage.getItem(keys.key)
+  const raw = current ?? (keys.legacyKey && storage.getItem(keys.legacyKey))
+  if (!raw) return []
+  const entries: unknown = JSON.parse(raw)
+  if (!Array.isArray(entries)) return []
+  const windows: unknown[] = entries.slice(0, MAX_PERSISTED_WINDOWS)
+  if (current !== null) return windows
+  // v1 仅线索记录标明归属。保留旧窗口和位置，不继承无主网页的个人外观。
+  return windows.map(entry => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry
+    const { presentation: _presentation, chrome, ...rest } = entry as Record<string, unknown>
+    const nonWeb = rest.source === 'chat' || (rest.source !== 'web' && rest.resourceType && rest.resourceType !== 'iform')
+    return nonWeb && chrome === 'minimal' ? { ...rest, chrome } : rest
+  })
+}
 
 export interface TheaterFloatingWindowSummary {
   id: string
@@ -26,6 +62,7 @@ export type TheaterFloatingCustomWindowInput = ({
   url: string
   width?: number
   height?: number
+  presentation?: WebPresentation
 } | {
   source: 'chat'
   title: string

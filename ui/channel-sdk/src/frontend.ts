@@ -42,6 +42,7 @@ import type {
 import { BACKEND_CALL_TIMEOUT_MS, type ChannelAppState } from './backend'
 import { hostDomain, type HostPattern, type HostEvent, type HostNote, type NoteInput, type HostClue,
   type HostClueSummary, type ClueInput, type PresentationInput, type HostNotification, type NotificationTarget } from './hostEvents'
+import { embedViewport } from './viewport'
 export type * from './hostEvents'
 
 export class SealChatEmbedError extends Error {
@@ -566,8 +567,12 @@ export const interopAmbiguousCandidates = (error: unknown): ChannelAppInteropCan
 }
 
 export const SealChatEmbed = {
+  /** Rendered size, safe area and transparency of this page; needs no session. */
+  viewport: embedViewport,
   connect(options?: { timeoutMs?: number; targetOrigin?: string }): Promise<ChannelEmbedClient> {
     if (typeof window === 'undefined' || window.parent === window) return Promise.reject(new SealChatEmbedError({ code: 'HANDSHAKE_FAILED', message: 'Embed must run inside iframe' }))
+    // Keeps the --sc-safe-* variables current for every connected page.
+    embedViewport.get()
     const nonce = randomEmbedId('nonce')
     const targetOrigin = options?.targetOrigin || '*'
     const timeoutMs = Math.max(1, options?.timeoutMs || 10_000)

@@ -868,6 +868,29 @@ body .sc-fluid-modal .sc-modal-table-scroll {
   color: #a8b4ff;
 }
 
+/* 透明是网页宿主的功能设置。分层的 important 优先于后加载的主题装饰；
+   只清理外壳和渲染层，保留操作栏、编辑框、错误提示及网页自身的绘制。 */
+@layer sc-web-transparency {
+  :is(.iform-floating, .theater-floating-window, .iform-frame, .theater-iframe-frame, .wb-panel:not(.is-spotlighted, .is-hidden-for-players)).is-transparent,
+  .iform-panel.is-transparent:not(.is-collapsed) .iform-panel__card,
+  :is(.iform-floating, .iform-panel, .theater-floating-window, .theater-iframe-frame, .iform-frame, .wb-panel).is-transparent
+    :is(.iform-floating__body, .iform-panel__body, .iform-embed-portal, .iform-frame__html,
+        .theater-floating-window__body, .theater-iframe-visual-object__media-fx, .theater-iframe-visual-object__scale,
+        .wb-panel__body, .web-presentation-viewport, .web-presentation-viewport__render, iframe) {
+    background: transparent !important;
+    border-color: transparent !important;
+    border-image: none !important;
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  :is(.iform-floating, .theater-floating-window, .iform-frame, .theater-iframe-frame, .wb-panel).is-transparent::before,
+  :is(.iform-floating, .theater-floating-window, .iform-frame, .theater-iframe-frame, .wb-panel).is-transparent::after {
+    content: none !important;
+  }
+}
+
 .sc-glass-panel {
   background-color: var(--sc-glass-bg, rgba(255, 255, 255, 0.85));
   border: 1px solid var(--sc-glass-border, rgba(255, 255, 255, 0.3));

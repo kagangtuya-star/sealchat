@@ -72,6 +72,20 @@
           你当前没有管理权限，仅可查看与打开应用和控件。
         </n-alert>
 
+        <section v-if="iform.currentFloatingWindows.length" class="iform-section" aria-label="已打开的浮窗">
+          <div class="iform-section__title">
+            <span>已打开的浮窗</span>
+            <span class="iform-section__hint">无框或仅展示的浮窗也可在此编辑和关闭</span>
+          </div>
+          <div v-for="item in iform.currentFloatingWindows" :key="item.windowId" class="iform-floating-row">
+            <span class="iform-floating-row__name">{{ floatingTitle(item.formId) }}</span>
+            <n-button size="tiny" secondary @click="editFloating(item.windowId)">编辑</n-button>
+            <n-button size="tiny" quaternary @click="floating.restoreStandard(item.windowId)">恢复标准</n-button>
+            <n-button size="tiny" quaternary @click="floating.resetPosition(item.windowId)">重置位置</n-button>
+            <n-button size="tiny" quaternary @click="floating.close(item.windowId)">关闭</n-button>
+          </div>
+        </section>
+
         <n-spin :show="iform.loading">
           <template v-if="forms.length">
             <section v-for="section in formSections" :key="section.key" class="iform-section">
@@ -267,6 +281,25 @@
             </n-space>
           </n-form-item>
           </template>
+          <div class="iform-form__presentation">
+            <WebPresentationFields
+              :model-value="formModel.presentation"
+              :inherited="recommendedPresentation"
+              scope-hint="频道成员共用"
+              @update:model-value="updateSharedPresentation"
+            />
+            <n-checkbox :checked="!!formModel.presentation.panel" @update:checked="togglePanelPresentation">单独覆盖固定面板设置</n-checkbox>
+            <WebPresentationFields
+              v-if="formModel.presentation.panel"
+              :model-value="formModel.presentation.panel"
+              :inherited="panelPresentation"
+              :fields="['background', 'bleedPercent', 'interaction']"
+              :preset="false"
+              scope-hint="固定面板"
+              bleed-hint="越界画面在面板边缘处裁剪。"
+              @update:model-value="formModel.presentation.panel = $event"
+            />
+          </div>
           <n-button v-if="editingForm?.templateRef" size="small" tertiary @click="resetTemplateOverrides">恢复模板默认</n-button>
         </n-form>
       </n-modal>
@@ -325,6 +358,15 @@ import {
   resolveInternalSurfaceLinkBase,
 } from '@/utils/internalSurfaceLink';
 import { readHtmlFile } from '@/utils/htmlFile';
+import WebPresentationFields from '@/features/web-presentation/WebPresentationFields.vue';
+import {
+  editableIFormPresentation,
+  normalizeChannelIFormPresentation,
+  resolveWebPresentation,
+  type ChannelIFormPresentation,
+  type WebPresentation,
+} from '@/features/web-presentation/webPresentation';
+import { useFloatingWindowManagement } from './useFloatingWindowManagement';
 import ChannelAppAddDialog from '@/features/channel-app/ChannelAppAddDialog.vue';
 import ChannelAppUpdates from '@/features/channel-app/ChannelAppUpdates.vue';
 import { managedRemoteApps, releaseLabel } from '@/features/channel-app/appUpdates';
@@ -351,6 +393,13 @@ const message = useMessage();
 const dialog = useDialog();
 
 const forms = computed(() => [...iform.currentForms]);
+const floating = useFloatingWindowManagement();
+const floatingTitle = (formId: string) => forms.value.find((form) => form.id === formId)?.name || '嵌入窗口';
+const editFloating = (windowId: string) => {
+  // 抽屉带有遮罩，先收起才能操作浮窗。
+  iform.closeDrawer();
+  floating.edit(windowId);
+};
 const updates = ref<InstanceType<typeof ChannelAppUpdates>>();
 const updatesVisible = ref(false);
 const remoteApps = ref<WorldChannelApp[]>([]);
@@ -476,6 +525,7 @@ const formModel = reactive({
   defaultCollapsed: false,
   defaultFloating: true,
   allowPopout: true,
+  presentation: {} as ChannelIFormPresentation,
   mediaOptions: {
     autoPlay: false,
     autoUnmute: false,
@@ -537,6 +587,7 @@ const resetFormModel = () => {
     defaultCollapsed: false,
     defaultFloating: true,
     allowPopout: true,
+    presentation: {},
     mediaOptions: {
       autoPlay: false,
       autoUnmute: false,
@@ -567,6 +618,7 @@ const openFormModal = (form?: ChannelIForm) => {
       defaultCollapsed: !!form.defaultCollapsed,
       defaultFloating: form.defaultFloating ?? true,
       allowPopout: form.allowPopout !== false,
+      presentation: editableIFormPresentation(form),
       mediaOptions: {
         autoPlay: !!form.mediaOptions?.autoPlay,
         autoUnmute: !!form.mediaOptions?.autoUnmute,
@@ -584,6 +636,27 @@ const openFormModal = (form?: ChannelIForm) => {
     resetFormModel();
   }
   formModalVisible.value = true;
+};
+
+const recommendedPresentation = computed(() => resolveWebPresentation(
+  editingForm.value?.app?.presentation, editingForm.value?.templatePresentation,
+));
+const panelPresentation = computed(() => resolveWebPresentation(
+  recommendedPresentation.value, formModel.presentation, editingForm.value?.templatePresentation?.panel,
+));
+const updateSharedPresentation = (value: WebPresentation) => {
+  const panel = formModel.presentation.panel;
+  formModel.presentation = panel ? { ...value, panel } : value;
+};
+const togglePanelPresentation = (enabled: boolean) => {
+  const { panel: _panel, ...shared } = formModel.presentation;
+  formModel.presentation = enabled ? { ...shared, panel: {} } : shared;
+};
+
+/** 只在有改动时提交；整体替换，空对象表示恢复默认。 */
+const presentationPayload = (original?: ChannelIForm) => {
+  const next = normalizeChannelIFormPresentation(formModel.presentation);
+  return JSON.stringify(next) === JSON.stringify(editableIFormPresentation(original)) ? {} : { presentation: next };
 };
 
 const triggerHtmlUpload = () => {
@@ -621,7 +694,7 @@ const appInstancePayload = (original: ChannelIForm) => {
   if (formModel.defaultCollapsed !== !!original.defaultCollapsed) payload.defaultCollapsed = formModel.defaultCollapsed;
   if (formModel.defaultFloating !== (original.defaultFloating ?? true)) payload.defaultFloating = formModel.defaultFloating;
   if (formModel.allowPopout !== (original.allowPopout !== false)) payload.allowPopout = formModel.allowPopout;
-  return payload;
+  return { ...payload, ...presentationPayload(original) };
 };
 
 const handleSubmit = async () => {
@@ -676,6 +749,7 @@ const handleSubmit = async () => {
         payload.url = formModel.url.trim();
         payload.embedCode = formModel.embedCode.trim();
       }
+      Object.assign(payload, presentationPayload(editingForm.value));
       await iform.updateForm(editingForm.value.id, payload);
       message.success('控件已更新');
     } else {
@@ -690,6 +764,7 @@ const handleSubmit = async () => {
         allowPopout: formModel.allowPopout,
         mediaOptions: formModel.mediaOptions,
         bridgePolicy: normalizeBridgePolicyForm(),
+        ...presentationPayload(),
       });
       message.success('控件已创建');
     }
@@ -902,7 +977,7 @@ const refresh = async () => {
 const resetTemplateOverrides = async () => {
   if (!editingForm.value?.templateRef) return;
   try {
-    await iform.updateForm(editingForm.value.id, { templateOverrides: {} });
+    await iform.updateForm(editingForm.value.id, { templateOverrides: null });
     message.success('已恢复模板默认');
     formModalVisible.value = false;
     resetFormModel();
@@ -920,6 +995,7 @@ const exportForms = () => {
       name: form.name, url: form.url || '', embedCode: form.embedCode || '', defaultWidth: form.defaultWidth,
       defaultHeight: form.defaultHeight, defaultCollapsed: form.defaultCollapsed, defaultFloating: form.defaultFloating,
       allowPopout: form.allowPopout, mediaOptions: form.mediaOptions, bridgePolicy: form.bridgePolicy,
+      ...(form.presentation ? { presentation: form.presentation } : {}),
     } });
   const blob = new Blob([JSON.stringify({ schemaVersion: 1, type: 'sealchat-channel-iforms', items }, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
@@ -1121,6 +1197,30 @@ const handleMigration = async () => {
 
 .iform-form__size > .n-input-number {
   min-width: 0;
+}
+
+.iform-form__presentation {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.iform-floating-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 0;
+}
+
+.iform-floating-row__name {
+  flex: 1 1 8rem;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.85rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .iform-section + .iform-section {

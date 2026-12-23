@@ -131,13 +131,22 @@ export interface ChannelAppConfigField {
   secret?: boolean
   default?: string | number | boolean
 }
+/** Author recommendation; channel and personal settings override single fields. */
+export interface ChannelAppPresentation {
+  background?: 'default' | 'transparent'
+  chrome?: 'default' | 'minimal' | 'frameless'
+  /** Extra size per side in percent of the logical window, 0-100. */
+  bleedPercent?: number
+  interaction?: 'interactive' | 'display'
+}
+
 export interface ChannelAppManifestV1 {
   schemaVersion: 1
   kind: 'sealchat-channel-app'
   id: string
   name: string
   version?: string
-  frontend: { entry: string; capabilities?: string[] }
+  frontend: { entry: string; capabilities?: string[]; presentation?: ChannelAppPresentation }
   backend?: {
     entry: 'backend/worker.js'
     defaultScope?: 'world' | 'channel'

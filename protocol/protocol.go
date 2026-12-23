@@ -304,6 +304,11 @@ type ChannelIForm struct {
 	TemplateMissing   bool                      `json:"templateMissing,omitempty"`
 	TemplateArchived  bool                      `json:"templateArchived,omitempty"`
 	BridgePolicy      *ChannelIFormBridgePolicy `json:"bridgePolicy,omitempty"`
+	// Presentation is the shared web presentation (model.ChannelIFormPresentation);
+	// it is omitted while nothing is configured.
+	Presentation any `json:"presentation,omitempty"`
+	// TemplatePresentation excludes channel overrides so editors can restore inherited values.
+	TemplatePresentation any `json:"templatePresentation,omitempty"`
 	// App marks a Channel App instance; old clients ignore it and see a form
 	// without legacy bridge capabilities.
 	App *ChannelIFormApp `json:"app,omitempty"`
@@ -328,6 +333,8 @@ type ChannelIFormApp struct {
 	BackendStatus       string   `json:"backendStatus"`
 	Generation          string   `json:"generation,omitempty"`
 	Interop             bool     `json:"interop,omitempty"`
+	// Presentation is the author recommendation from the app manifest.
+	Presentation any `json:"presentation,omitempty"`
 }
 
 type ChannelIFormBridgePolicy struct {
