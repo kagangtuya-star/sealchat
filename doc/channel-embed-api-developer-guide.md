@@ -653,6 +653,18 @@ Host 使用已登录会话代理 `POST /api/v1/channel-extension/attachments/:ac
 
 替换和删除在数据库提交后同步清理旧存储对象。`cleanupPending: true` 表示操作已提交但物理清理待重试，不应重发写请求。正式服务器定期重试，本地可使用 `assets verify` 和 `assets gc`。
 
+### 视口与安全区
+
+宿主开启“越界展示”时，iframe 的实际视口大于逻辑窗口。主界面应放在 `safeArea` 内，动画和装饰可以画到外面。该能力不需要握手、Session 或 Capability，`connect()` 之前即可使用：
+
+```js
+const stop = SealChatEmbed.viewport?.onChanged(({ width, height, safeArea, bleed, transparent, interactive, hosted }) => {
+  // 400×300 的窗口越界 25%：width 600、height 450、safeArea { x: 100, y: 75, width: 400, height: 300 }
+})
+```
+
+`SealChatEmbed.viewport.get()` 读取当前值；SDK 同时写入 `--sc-safe-left/top/width/height`。旧版 SDK 没有 `viewport`，请保留可选链和 CSS 回退值。设置项、协议、透明背景限制和完整示例见 [网页呈现](web-presentation.md)。
+
 ### Client 通用方法
 
 命名空间 API 足够覆盖常规开发。底层方法用于封装或调试：

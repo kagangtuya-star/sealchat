@@ -244,6 +244,10 @@ appearance_import 的 purpose 还支持 portrait-decoration、dialogue-frame，�
 
 `embed_save` 使用 `{"worldId":"WORLD","channelId":"CHAT","name":"面板","sourceUploadId":"TEXT_UPLOAD"}`。只消费本人 text profile 上传，验证真实文本/HTML MIME、UTF-8、无 NUL 字节及 embedCode 大小；与直接 embedCode 互斥。继续执行 URL 校验、模板约束、iForm 管理权限、BridgePolicy、世界共享源修改与原生广播。上传来源写入返回最小 item.id/worldId/channelId，再用 embed_read 读取详情；原 url/embedCode/templateRef 接口不变。
 
+`embed_save` 和频道应用实例接口接受 `presentation`（背景、窗口样式、越界、交互，以及固定面板的 `panel` 覆盖），提交时整体替换，`{}` 恢复默认；布局面板的 `chrome` 可取 `default`、`minimal`、`frameless`。字段见 [网页呈现](web-presentation.md)。
+
+`channel_app_manage` 的 `instance_create`、`instance_update`、`widget_save`、普通网页模板的 `platform_template_create` / `platform_template_update` 支持顶层 `presentation`。`world_install` 仅在安装或复用实例时接受该字段，需要指定 `installScope` 且 `instanceStrategy` 不能为 `none`。
+
 ### 从背景/BGM 到切换场景
 
 1. 分别调用 `file_upload_info` 的 theater_media 和 audio profile，按返回路径执行 multipart HTTP 上传背景与 BGM，保存两个响应 id。
@@ -300,8 +304,8 @@ appearance_import 的 purpose 还支持 portrait-decoration、dialogue-frame，�
 | --- | --- | --- |
 | `grid.update` | `columns`（12/24）、`rows`（4–60）、`gap`（0–32） | 改列数按比例缩放 `x/w`，缩放后重叠自动重排；行数不能小于桌面面板占用的最低行，仅手机面板被夹回网格 |
 | `settings.update` | `mobileMode`、`panelStyle`、`minimalActionsPlacement`、`accent` | 空字符串清除 |
-| `panel.add` | `source`（必填）、`id`、`title`、`rect`、`hiddenByDefault`、`chrome`、`devices`、`mobileSize` | `id` 省略自动生成 `p-xxxxxx`；`chrome` 省略为 `minimal`；`rect` 只给 `w/h`（或省略，按来源默认 chat 6×6、theater 12×7、其他 8×6，12 列减半）时首次适配找空位，放不下先减半再扩行（最多 60 行）；同时给 `x/y` 则按指定位置放置，越界或重叠报错；`devices: mobile` 不占桌面网格 |
-| `panel.update` | `panelId`（必填）及 `title`、`rect`（可部分）、`source`（整体替换）、`hiddenByDefault`、`chrome`、`devices`、`mobileSize` | `devices` 从 `mobile` 切回桌面且原位置冲突、又未给 `rect` 时自动找空位/扩行，仍放不下报错 |
+| `panel.add` | `source`（必填）、`id`、`title`、`rect`、`hiddenByDefault`、`chrome`、`presentation`、`devices`、`mobileSize` | `id` 省略自动生成 `p-xxxxxx`；省略 `chrome` 时频道嵌入窗与嵌入式网页为 `frameless`，其他为 `minimal`；`rect` 只给 `w/h`（或省略，按来源默认 chat 6×6、theater 12×7、其他 8×6，12 列减半）时首次适配找空位，放不下先减半再扩行（最多 60 行）；同时给 `x/y` 则按指定位置放置，越界或重叠报错；`devices: mobile` 不占桌面网格 |
+| `panel.update` | `panelId`（必填）及 `title`、`rect`（可部分）、`source`（整体替换）、`hiddenByDefault`、`chrome`、`presentation`（整体替换，`{}` 清除）、`devices`、`mobileSize` | `devices` 从 `mobile` 切回桌面且原位置冲突、又未给 `rect` 时自动找空位/扩行，仍放不下报错 |
 | `panel.remove` | `panelId` | 面板不存在报错 |
 | `panel.reorder` | `panelIds` | 必须与全部面板一一对应；只改数组顺序（手机标签/堆叠顺序），不改桌面位置 |
 | `layout.auto_arrange` | — | 按桌面阅读顺序无重叠重排，必要时扩行；保留数组顺序与仅手机面板 |

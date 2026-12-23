@@ -39,7 +39,8 @@
       "rect": { "x": 0, "y": 0, "w": 6, "h": 8 },            // 必须完全落在网格内
       "source": { "type": "surface", "surface": "character", "resourceId": "snapshot:<channelId>:<identityId>" },
       "hiddenByDefault": false,
-      "chrome": "minimal",                                   // 省略为标准外观
+      "chrome": "minimal",                                   // 省略为标准外观；minimal 极简；frameless 无框
+      "presentation": { "background": "transparent", "bleedPercent": 15, "interaction": "display" }, // 可选，仅嵌入控件与网页
       "devices": "desktop",                                  // 省略 = 两端；desktop / mobile = 仅该端编排
       "mobileSize": "compact"                                // 手机纵向堆叠高度：省略 = 中，compact / tall / fill
     }
@@ -47,9 +48,11 @@
 }
 ```
 
-新添加的 Panel 与当前内置预设中的 Panel 都明确使用 `chrome: 'minimal'`。复制继承原外观；旧布局或导入模板省略 `chrome` 时仍为标准外观，不做迁移。
+新添加的频道嵌入窗和嵌入式网页默认使用 `chrome: 'frameless'`，其他面板默认使用 `chrome: 'minimal'`。复制和弹出网页面板时沿用面板外观；旧布局或导入模板省略 `chrome` 时仍为标准外观，不做迁移。
 
 极简 Panel 无边框、背景、阴影或占高的标题栏，内容铺满 Panel；标题和状态保留无障碍语义。右上悬浮操作区在 hover / 键盘焦点时显示，触屏常驻可操作。布局级 `settings.minimalActionsPlacement` 缺失、空值或 `inside` 表示内部覆盖；`outside` 表示右上角轻微外展，不改变 Grid rect。移动端退化为内部覆盖。服务端可将 `inside` 规范化为空值；该可选字段保持 layout version 1。布局面板风格和全局玻璃主题不为极简 Panel 添加卡片材质。
+
+`chrome: 'frameless'` 不会因悬停显示操作区。所有成员都可用「更多布局操作 → 显示无框面板操作栏」临时显示操作区，也可用键盘聚焦。该开关不修改共享布局。非网页面板兼容已有的无框配置，按极简模式显示。`presentation` 可设置背景、越界和交互，仅对嵌入控件与嵌入式网页生效；默认值不写入布局。标准外观在面板边缘裁剪越界画面，极简与无框可延伸到布局区域边缘。面板外观只由 `chrome` 决定，`presentation` 中不接受 `chrome`。两个字段都保持 layout version 1，详见 [网页呈现](web-presentation.md)。
 
 ### 2.1 两端编排（桌面 / 手机）
 
@@ -57,7 +60,7 @@
 
 | 内容 | 归属 |
 | --- | --- |
-| 标题、`source` 资源绑定、`chrome`、`hiddenByDefault`、`devices`、布局级 `panelStyle` / `accent` / `minimalActionsPlacement` | 两端共享 |
+| 标题、`source` 资源绑定、`chrome`、`presentation`、`hiddenByDefault`、`devices`、布局级 `panelStyle` / `accent` / `minimalActionsPlacement` | 两端共享 |
 | `grid`、`rect` | 桌面编排 |
 | `panels` 数组顺序、`mobileSize`、`settings.mobileMode`（`tabs` 底部标签页 / `stack` 纵向堆叠） | 手机编排 |
 
