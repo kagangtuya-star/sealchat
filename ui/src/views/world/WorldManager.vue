@@ -22,6 +22,11 @@ const props = defineProps<{ worldId: string, visible: boolean }>();
 const emit = defineEmits(['update:visible', 'deleted']);
 const chat = useChatStore();
 const utils = useUtilsStore();
+const messageSortOptions = computed(() => [
+  { label: `跟随平台（${resolveMessageSortBasis([], utils.config?.messageSortBasis) === 'send_time' ? '发送时间' : '开始输入时间'}）`, value: 'inherit' },
+  { label: '开始输入时间', value: 'typing_start' },
+  { label: '发送时间', value: 'send_time' },
+]);
 const message = useMessage();
 const dialog = useDialog();
 const form = ref<any>({});
@@ -69,7 +74,7 @@ watch(() => [props.worldId, props.visible] as const, async ([id, visible]) => {
       name: detail.world?.name,
       description: detail.world?.description,
       visibility: detail.world?.visibility,
-      messageSortBasis: resolveMessageSortBasis([detail.world?.messageSortBasis], utils.config?.messageSortBasis),
+      messageSortBasis: messageSortOptions.value.find(option => option.value === detail.world?.messageSortBasis)?.value ?? 'inherit',
       allowAdminEditMessages: detail.world?.allowAdminEditMessages ?? false,
       allowMemberAccessLogLayout: (detail.world as any)?.allowMemberAccessLogLayout ?? false,
       allowManageOtherUserChannelIdentities: detail.world?.allowManageOtherUserChannelIdentities ?? false,
@@ -211,18 +216,9 @@ const getDescriptionCountLabel = (value?: string) => {
         <header class="sc-manage-section__head">
           <h3 class="sc-manage-section__title">消息与权限</h3>
         </header>
-        <div class="sc-manage-row">
-          <div class="sc-manage-row__text">
-            <div class="sc-manage-row__label">按开始输入时间排序新消息</div>
-            <div class="sc-manage-row__hint">关闭后按发送时间排序，只影响之后的新消息。</div>
-          </div>
-          <n-switch
-            v-model:value="form.messageSortBasis"
-            class="sc-manage-row__control"
-            checked-value="typing_start"
-            unchecked-value="send_time"
-          />
-        </div>
+        <n-form-item label="新消息排序方式" feedback="只影响之后的新消息，不会重排历史消息。">
+          <n-select v-model:value="form.messageSortBasis" :options="messageSortOptions" />
+        </n-form-item>
         <div class="sc-manage-row">
           <div class="sc-manage-row__text">
             <div class="sc-manage-row__label">允许管理员编辑其他成员发言</div>

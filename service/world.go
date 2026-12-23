@@ -46,7 +46,7 @@ var (
 	ErrWorldCoverInvalid          = errors.New("世界封面无效")
 )
 
-var ErrWorldMessageSortBasisInvalid = errors.New("世界消息排序配置无效，仅支持 typing_start / send_time")
+var ErrWorldMessageSortBasisInvalid = errors.New("世界消息排序配置无效，仅支持 inherit / typing_start / send_time")
 
 const (
 	worldDescriptionMaxLength     = 100
@@ -734,7 +734,7 @@ func WorldUpdate(worldID, actorID string, params WorldUpdateParams) (*model.Worl
 	}
 	if params.MessageSortBasis != nil {
 		switch *params.MessageSortBasis {
-		case utils.MessageSortBasisTypingStart, utils.MessageSortBasisSendTime:
+		case model.WorldMessageSortBasisInherit, utils.MessageSortBasisTypingStart, utils.MessageSortBasisSendTime:
 			updates["message_sort_basis"] = *params.MessageSortBasis
 		default:
 			return nil, ErrWorldMessageSortBasisInvalid

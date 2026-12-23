@@ -2349,7 +2349,7 @@ export const useChatStore = defineStore({
       visibility?: string;
       avatar?: string;
       enforceMembership?: boolean;
-      messageSortBasis?: 'typing_start' | 'send_time';
+      messageSortBasis?: 'inherit' | 'typing_start' | 'send_time';
       allowAdminEditMessages?: boolean;
       allowMemberAccessLogLayout?: boolean;
       exportRespectMessageVisibility?: boolean;
