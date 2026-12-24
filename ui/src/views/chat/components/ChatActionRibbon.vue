@@ -20,6 +20,7 @@ import {
   Photo as PhotoIcon,
   Star as StarIcon,
   Stars as PresentationIcon,
+  LetterT,
   Upload as UploadIcon,
   Users as UsersIcon,
   Volume as SpeechIcon,
@@ -83,6 +84,8 @@ interface Props {
   theaterEnabled?: boolean
   theaterActive?: boolean
   worldPresentationEnabled?: boolean
+  textEffectEnabled?: boolean
+  textEffectActive?: boolean
   worldPresentationActive?: boolean
   icOocSplitEnabled?: boolean
   icOocSplitActive?: boolean
@@ -135,6 +138,7 @@ interface Emits {
   (e: 'open-split'): void
   (e: 'open-theater', mode: 'standard' | 'pip'): void
   (e: 'open-world-presentation'): void
+  (e: 'open-text-effect'): void
   (e: 'open-ic-ooc-split', side: 'left' | 'right'): void
   (e: 'open-inline-chat-split'): void
   (e: 'toggle-sticky-note'): void
@@ -261,6 +265,9 @@ const defaultActionButtons = computed<ActionButton[]>(() => {
 
   if (props.worldPresentationEnabled) {
     buttons.push({ key: 'world-presentation', label: '演出管理器', icon: PresentationIcon, emitEvent: 'open-world-presentation', activeKey: 'worldPresentationActive' })
+  }
+  if (props.textEffectEnabled) {
+    buttons.push({ key: 'text-effect', label: '特效文字', icon: LetterT, emitEvent: 'open-text-effect', activeKey: 'textEffectActive' })
   }
 
   buttons.push(

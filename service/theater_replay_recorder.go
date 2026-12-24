@@ -83,6 +83,7 @@ type theaterReplayAudioPayload struct {
 }
 
 type theaterReplayFXPayload struct {
+	Stop      bool   `json:"stop,omitempty"`
 	V         int    `json:"v"`
 	EffectID  string `json:"effectId"`
 	SceneID   string `json:"sceneId"`
@@ -916,6 +917,7 @@ func RecordTheaterReplayFX(worldID, channelID string, fx *TheaterEffectActionRes
 		return
 	}
 	payload := theaterReplayFXPayload{
+		Stop:      fx.Stop,
 		V:         theaterReplayPayloadVersion,
 		EffectID:  strings.TrimSpace(fx.EffectID),
 		SceneID:   strings.TrimSpace(fx.SceneID),

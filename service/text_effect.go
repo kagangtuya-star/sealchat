@@ -63,8 +63,12 @@ func safeTextEffectImageURL(url string) bool {
 // parseTextEffect returns the images the document and backdrop really show; the stored
 // resource list is only trusted when the document backs it up.
 func parseTextEffect(raw json.RawMessage) ([]textEffectImage, bool) {
+	return parseTextEffectImages(raw, false)
+}
+
+func parseTextEffectImages(raw json.RawMessage, stage bool) ([]textEffectImage, bool) {
 	var text textEffect
-	if json.Unmarshal(raw, &text) != nil || text.Version != 1 || len(text.Doc) > textEffectDocMaxBytes {
+	if json.Unmarshal(raw, &text) != nil || text.Version != 1 || len(text.Doc) > textEffectDocMaxBytes || len(text.Images) > textEffectMaxImages {
 		return nil, false
 	}
 	var doc textEffectNode
@@ -84,7 +88,7 @@ func parseTextEffect(raw json.RawMessage) ([]textEffectImage, bool) {
 			source = node.Attrs.TextValue
 		}
 		if url, _ := source.(string); url != "" {
-			if !safeTextEffectImageURL(url) {
+			if !safeTextEffectImageURL(url) || (stage && !theaterResourceURLPattern.MatchString(url)) {
 				return false
 			}
 			shown[url] = true
@@ -115,6 +119,9 @@ func parseTextEffect(raw json.RawMessage) ([]textEffectImage, bool) {
 		}
 	}
 	if image := text.Backdrop.Image; image != nil {
+		if match := theaterResourceURLPattern.FindStringSubmatch(image.URL); stage && (match == nil || match[1] != image.ResourceID) {
+			return nil, false
+		}
 		if !safeTextEffectImageURL(image.URL) {
 			return nil, false
 		}

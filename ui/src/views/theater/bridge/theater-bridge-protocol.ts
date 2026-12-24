@@ -316,7 +316,7 @@ const effectPlayActionSchema = z.strictObject({
   id: nonEmptyIdSchema,
   type: z.literal('effect.play'),
   schedule: stageActionScheduleSchema,
-  payload: z.strictObject({ effectId: nonEmptyIdSchema }),
+  payload: z.strictObject({ effectId: nonEmptyIdSchema, stop: z.boolean().optional() }),
 })
 
 const objectToggleActionSchema = z.strictObject({
@@ -396,6 +396,7 @@ const stageSequenceActionSchema = z.strictObject({
     steps: z.array(z.strictObject({
       id: nonEmptyIdSchema,
       sceneId: nonEmptyIdSchema.nullable(),
+      disabled: z.boolean().optional(),
       timing: z.discriminatedUnion('mode', [
         z.strictObject({ mode: z.literal('after') }),
         z.strictObject({ mode: z.literal('delay'), delayMs: z.number().int().min(0).max(60_000) }),

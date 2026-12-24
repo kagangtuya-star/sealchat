@@ -62,12 +62,13 @@ export interface TheaterEffectConfig {
   durationMs: number
   fadeOut: boolean
   cooldownMs: number
+  threshold?: number
+  every?: number
   media: StageImageRef | null
   mediaLoopCount?: number
   audio: TheaterEffectAudioRef | null
   builtin: TheaterEffectBuiltinConfig
   web?: TheaterEffectWebConfig
-  // World presentations and personal scene overlays only; stage objects have text of their own.
   text?: TextEffectConfig
 }
 
@@ -192,6 +193,8 @@ export const normalizeTheaterEffectConfig = (input: unknown): TheaterEffectConfi
     durationMs: Math.round(finiteRange(value.durationMs, fallback.durationMs, 300, 30_000)),
     fadeOut: value.fadeOut === true,
     cooldownMs: Math.round(finiteRange(value.cooldownMs, fallback.cooldownMs, 0, 300_000)),
+    ...(value.threshold !== undefined ? { threshold: Math.round(finiteRange(value.threshold, 1, 1, 65535)) } : {}),
+    ...(value.every !== undefined ? { every: Math.round(finiteRange(value.every, 1, 1, 65535)) } : {}),
     media,
     ...(mediaLoopCount ? { mediaLoopCount } : {}),
     audio,

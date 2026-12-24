@@ -264,7 +264,7 @@ const triggerRecordedEffect = (ev: ReplayBeatEvent) => {
   if (sceneId && activeSceneId && sceneId !== activeSceneId) return
   const rawTriggerId = typeof payload.triggerId === 'string' ? payload.triggerId.trim() : ''
   const triggerId = rawTriggerId || `replay-fx:${ev.id}`
-  stageAppRef.value?.playEffect(effectId, triggerId)
+  stageAppRef.value?.playEffect(effectId, triggerId, payload.stop === true)
 }
 
 const syncEngineStateToViews = (state: ReplayEngineState) => {

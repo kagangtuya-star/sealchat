@@ -529,7 +529,7 @@ const handleAudioInput = (event: Event) => {
           >
             <button class="theater-pointer-sort-handle" type="button" aria-label="拖拽特效排序" @pointerdown="beginEffectSort($event, object.id)" @pointermove="pointerSort.move" @pointerup="pointerSort.end" @pointercancel="pointerSort.cancel"><n-icon><GripVertical /></n-icon></button>
             <n-checkbox :checked="checkedEffectIds.includes(object.id)" @update:checked="$event ? checkedEffectIds.push(object.id) : checkedEffectIds = checkedEffectIds.filter(id => id !== object.id)" />
-            <button type="button" class="theater-effect-row__select" @click="selectEffect(object)"><n-icon :component="effectKindIcon(object)" /><span>{{ object.name }}</span><small>{{ theaterEffectConfigFromObject(object).keywords.length }}</small></button>
+            <button type="button" class="theater-effect-row__select" @click="selectEffect(object)"><n-icon :component="effectKindIcon(object)" /><span>{{ object.name }}<small v-if="textSummaries.has(object.id)" class="text-summary" :title="textSummaries.get(object.id)">{{ textSummaries.get(object.id) }}</small></span><small>{{ theaterEffectConfigFromObject(object).keywords.length }}</small></button>
             <button v-if="canEdit && adapter.scene" type="button" class="theater-effect-row__icon" :aria-label="adapter.scene.isFixed(object.id) ? '改为仅当前场景生效' : '设为跨场景生效'" :title="adapter.scene.isFixed(object.id) ? '跨场景：已启用' : '跨场景：未启用'" @click="setEffectCrossScene(object, !adapter.scene.isFixed(object.id))"><n-icon :component="adapter.scene.isFixed(object.id) ? Pinned : Pin" /></button>
             <button v-if="canEdit" type="button" class="theater-effect-row__icon" @click="toggleEffectVisibility(object)"><n-icon :component="object.visible ? Eye : EyeOff" /></button>
           </div>
@@ -616,6 +616,13 @@ const handleAudioInput = (event: Event) => {
 
       <label>冷却时间</label>
       <n-input-number :value="config.cooldownMs" :min="0" :max="300000" :step="500" @update:value="value => value !== null && editConfig('修改特效冷却', next => { next.cooldownMs = value })" />
+      <template v-if="adapter.scene && config.kind === 'text'">
+        <template v-for="key in (['threshold', 'every'] as const)" :key="key">
+          <label>{{ key === 'threshold' ? '第 N 次开始' : '每 N 次' }}</label>
+          <n-input-number :value="config[key] ?? 1" :min="1" :max="65535" :precision="0" :disabled="!canEdit"
+            @update:value="value => editConfig('修改特效计数', next => { next[key] = value ?? 1 })" />
+        </template>
+      </template>
 
       <template v-if="config.kind === 'web'">
         <label>网页代码</label>
@@ -742,7 +749,7 @@ const handleAudioInput = (event: Event) => {
         <n-checkbox :checked="adapter.scene.isFixed(selectedEffect.id)" :disabled="!canEdit" @update:checked="value => setEffectCrossScene(selectedEffect!, value)">跨场景</n-checkbox>
       </template>
 
-      <template v-if="adapter.scene && config.kind !== 'web'">
+      <template v-if="adapter.scene && hasMediaField">
         <label>画布控制</label>
         <n-button-group size="small">
           <n-button :type="editingTarget === 'frame' ? 'primary' : 'default'" @click="emit('update:editingTarget', 'frame')">特效框</n-button>
@@ -811,6 +818,7 @@ const handleAudioInput = (event: Event) => {
 .theater-effect-editor > label { color: var(--sc-text-secondary); font-size: 12px; }
 .theater-effect-editor__option { grid-column: 1 / -1; min-width: 0; }
 .theater-effect-media-row, .theater-effect-actions { display: flex; gap: 5px; }
+.theater-effect-actions { flex-wrap: wrap; }
 .theater-effect-media-fx { grid-column: 1 / -1; min-width: 0; padding: 6px 8px; border: 1px solid var(--theater-border); border-radius: 6px; }
 .theater-effect-media-fx > summary { color: var(--sc-text-secondary); font-size: 12px; cursor: pointer; }
 .theater-effect-media-fx > summary small { margin-left: 6px; color: var(--theater-accent); }

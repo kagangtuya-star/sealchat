@@ -29,6 +29,12 @@ export const hashTheaterEffectSeed = (triggerId: string): number => {
   return hash >>> 0
 }
 
+export const stageTextScope = (channel: string, scene: string) =>
+  `stage-auto:${hashTheaterEffectSeed(JSON.stringify([channel, scene]))}:`
+
+export const stageTextTrigger = (channel: string, scene: string, ...parts: string[]) =>
+  stageTextScope(channel, scene) + hashTheaterEffectSeed(JSON.stringify(parts)) + ':' + hashTheaterEffectSeed(JSON.stringify(parts.reverse()))
+
 interface TheaterEffectScheduler {
   setTimeout(callback: () => void, delayMs: number): ReturnType<typeof setTimeout>
   clearTimeout(timer: ReturnType<typeof setTimeout>): void
@@ -43,6 +49,8 @@ interface TheaterEffectRuntimeOptions {
   onStart?: (playback: TheaterEffectPlayback) => void
   // An authority may publish the result instead of starting playback locally.
   onMessageTrigger?: (effectId: string, messageId: string) => void
+  // Stage text uses the scene sequence counter and its live-only message source.
+  separateTextTriggers?: boolean
 }
 
 const defaultScheduler: TheaterEffectScheduler = {
@@ -111,6 +119,11 @@ export class TheaterEffectRuntime {
     return true
   }
 
+  stopTriggered = (effectId: string, triggerId: string) => {
+    if (triggerId && !rememberPresentationId(this.playedTriggerIds, triggerId)) return
+    this.stop(effectId)
+  }
+
   stop = (effectId: string) => {
     const timer = this.timers.get(effectId)
     if (timer) this.scheduler.clearTimeout(timer)
@@ -140,7 +153,7 @@ export class TheaterEffectRuntime {
   }
 
   reconcile = () => {
-    const validIds = new Set(this.options.getObjects().filter(isTheaterEffectObject).map((object) => object.id))
+    const validIds = new Set(this.options.getObjects().filter(object => isTheaterEffectObject(object) && object.visible).map((object) => object.id))
     this.active.filter((item) => !validIds.has(item.effectId)).forEach((item) => this.stop(item.effectId))
     for (const effectId of this.lastTriggeredMessageId.keys()) {
       if (!validIds.has(effectId)) this.lastTriggeredMessageId.delete(effectId)
@@ -180,6 +193,7 @@ export class TheaterEffectRuntime {
       .sort(compareStageLayersBottomToTop)
       .forEach((object) => {
         const config = theaterEffectConfigFromObject(object)
+        if (this.options.separateTextTriggers && config.kind === 'text') return
         const lastTriggeredAt = this.lastTriggeredAt.get(object.id)
         if (
           this.lastTriggeredMessageId.get(object.id) === message.messageId

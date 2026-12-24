@@ -229,7 +229,7 @@ const normalizeAtomicDescriptor = (value: unknown): StageAtomicActionDescriptor 
   }
   if (action.type === 'effect.play') {
     const effectId = typeof action.payload.effectId === 'string' ? action.payload.effectId.trim() : ''
-    return effectId ? { type: action.type, payload: { effectId } } : null
+    return effectId ? { type: action.type, payload: { effectId, ...(action.payload.stop === true ? { stop: true } : {}) } } : null
   }
   if (action.type === 'clue.execute') {
     const payload = normalizeStageClueExecutePayload(action.payload)
@@ -247,7 +247,7 @@ export const normalizeStageSequenceSteps = (value: unknown): StageSequenceStep[]
   const seen = new Set<string>()
   return rawSteps.reduce<StageSequenceStep[]>((result, raw) => {
     if (result.length >= STAGE_SEQUENCE_MAX_STEPS || !raw || typeof raw !== 'object') return result
-    const step = raw as { id?: unknown, sceneId?: unknown, timing?: unknown, action?: unknown }
+    const step = raw as { id?: unknown, sceneId?: unknown, timing?: unknown, action?: unknown, disabled?: unknown }
     const stepId = typeof step.id === 'string' ? step.id.trim() : ''
     const descriptor = normalizeAtomicDescriptor(step.action)
     if (!stepId || seen.has(stepId) || !descriptor) return result
@@ -260,6 +260,7 @@ export const normalizeStageSequenceSteps = (value: unknown): StageSequenceStep[]
     seen.add(stepId)
     result.push({
       id: stepId,
+      ...(step.disabled === true ? { disabled: true } : {}),
       sceneId,
       timing: normalizeTiming(step.timing),
       action: descriptor,

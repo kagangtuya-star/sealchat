@@ -1,4 +1,5 @@
 import { computed, reactive, watch, type ComputedRef } from 'vue'
+import { THEATER_SEQUENCES_STATE_KEY, theaterSequencesFromServerState } from '../sequences/theater-sequence-types'
 import {
   createDefaultStageSurfaceStyle,
   createDefaultStageSceneTransition,
@@ -381,7 +382,7 @@ const normalizeActions = (input: unknown): StageAction[] => {
       if (sceneId) result.push({ id, type: action.type, schedule, payload: { sceneId } })
     } else if (action.type === 'effect.play') {
       const effectId = typeof action.payload.effectId === 'string' ? action.payload.effectId.trim() : ''
-      if (effectId) result.push({ id, type: action.type, schedule, payload: { effectId } })
+      if (effectId) result.push({ id, type: action.type, schedule, payload: { effectId, ...(action.payload.stop === true ? { stop: true } : {}) } })
     } else if (action.type === 'clue.execute') {
       const payload = normalizeStageClueExecutePayload(action.payload)
       if (payload) result.push({ id, type: action.type, schedule, payload })
@@ -569,7 +570,7 @@ export interface TheaterStageStore {
   setScenePublished: (sceneId: string, published: boolean) => boolean
   reorderScenes: (sceneId: string, targetId: string, placement: 'before' | 'after') => boolean
   moveScene: (sceneId: string, target: StageSceneMoveTarget) => boolean
-  addObject: (type: StageInsertableObjectType, scope?: StageObjectScope, placement?: StageObjectPlacement) => StageObject
+  addObject: (type: StageInsertableObjectType, scope?: StageObjectScope, placement?: StageObjectPlacement, initialize?: (object: StageObject) => void) => StageObject
   addDrawing: (
     drawing: StageDrawing,
     transform: Pick<StageObjectTransform, 'x' | 'y' | 'width' | 'height' | 'rotation'>,
@@ -1099,6 +1100,22 @@ export const createTheaterStageStore = (_storageKey?: string): TheaterStageStore
     }
     state.scenes[scene.id] = scene
     const sceneIdMap = new Map([[source.id, scene.id]])
+    const sequences = theaterSequencesFromServerState(scene.state.serverState)
+    if (scene.state.serverState && sequences.length) {
+      for (const sequence of sequences) {
+        for (const trigger of sequence.triggers) {
+          if (trigger.type === 'component.click') trigger.objectId = idMap.get(trigger.objectId) ?? trigger.objectId
+        }
+        for (const step of sequence.steps) {
+          if (step.sceneId === source.id) step.sceneId = scene.id
+          const action = step.action
+          if (action.type === 'effect.play') action.payload.effectId = idMap.get(action.payload.effectId) ?? action.payload.effectId
+          if (action.type === 'object.trigger') action.payload.objectId = idMap.get(action.payload.objectId) ?? action.payload.objectId
+          if (action.type === 'scene.apply' && action.payload.sceneId === source.id) action.payload.sceneId = scene.id
+        }
+      }
+      scene.state.serverState[THEATER_SEQUENCES_STATE_KEY] = sequences
+    }
     Object.values(scene.state.sceneObjects).forEach((object) => {
       copyStageObjectActions(object, uid, idMap, sceneIdMap)
     })
@@ -1170,6 +1187,7 @@ export const createTheaterStageStore = (_storageKey?: string): TheaterStageStore
     type: StageInsertableObjectType,
     scope: StageObjectScope = 'scene',
     placement?: StageObjectPlacement,
+    initialize?: (object: StageObject) => void,
   ) => runObjectEdit('添加对象', () => {
     const objects = objectCollectionForScope(type === 'group' ? 'scene' : scope)
     const object = makeObject(
@@ -1189,6 +1207,7 @@ export const createTheaterStageStore = (_storageKey?: string): TheaterStageStore
       type,
       Object.keys(objects).length,
     )
+    initialize?.(object)
     objects[object.id] = object
     placeObjectAbove(object, objects)
     if (placement) applyObjectPlacement(object, placement)

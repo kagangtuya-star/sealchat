@@ -16,6 +16,7 @@ import type { ChatClueAccessReadResult, ChatClueOptionsReadResult } from '../bri
 
 const props = defineProps<{
   show: boolean
+  worldId?: string
   componentName: string
   action: StageSequenceAction | null
   scenes: StageScene[]
@@ -30,12 +31,14 @@ const emit = defineEmits<{
 }>()
 
 const addActionOptions = stageSequenceActionTypeOptions.map(({ label, value }) => ({ label, key: value }))
+const stepOptions = [...addActionOptions, { label: '特效文字', key: 'text' }]
 const sequenceDropdownMenuProps = () => ({
   class: 'theater-sequence-select-menu',
 })
 const stepsEditorRef = ref<InstanceType<typeof TheaterSequenceStepsEditor> | null>(null)
 
 const handleAddStepSelect = (key: string | number) => {
+  if (key === 'text') return stepsEditorRef.value?.addStep('effect.play', true)
   const type = String(key) as StageAtomicAction['type']
   if (stageSequenceActionTypeOptions.some((option) => option.value === type)) void stepsEditorRef.value?.addStep(type)
 }
@@ -87,7 +90,7 @@ const saveClue = (payload: Extract<StageAtomicAction, { type: 'clue.execute' }>[
         <div class="theater-sequence-editor__name">
           <span>组合名称</span>
           <n-input v-model:value="action.payload.name" maxlength="128" placeholder="点击动作组合" />
-          <n-dropdown :options="addActionOptions" trigger="click" :menu-props="sequenceDropdownMenuProps" @select="handleAddStepSelect">
+          <n-dropdown :options="stepOptions" trigger="click" :menu-props="sequenceDropdownMenuProps" @select="handleAddStepSelect">
             <n-button size="small" secondary :disabled="action.payload.steps.length >= STAGE_SEQUENCE_MAX_STEPS">
               <template #icon><n-icon><Plus /></n-icon></template>添加
             </n-button>
@@ -95,6 +98,7 @@ const saveClue = (payload: Extract<StageAtomicAction, { type: 'clue.execute' }>[
         </div>
 
         <TheaterSequenceStepsEditor
+          :world-id="worldId"
           ref="stepsEditorRef"
           :steps="action.payload.steps"
           :scenes="scenes"

@@ -670,12 +670,23 @@ const canManageWorldClues = computed(() => {
 });
 
 const worldPresentationHost = ref<InstanceType<typeof WorldPresentationHost> | null>(null);
+const stageSession = (window.frameElement as HTMLIFrameElement | null)?.dataset.stageSession;
+const stageTools = computed(() => !!stageSession && isEmbedMode.value && !chat.observerMode &&
+  chat.curChannel?.worldId === chat.currentWorldId && !!user.info.id &&
+  (canManageWorldClues.value || chat.worldDetailMap[chat.currentWorldId]?.memberRole === 'member'));
+const openPresentationTool = (panel: 'world-presentation' | 'text-effect') => {
+  if (stageTools.value) {
+    window.parent.postMessage({ type: 'sealchat.theater.open-presentation', panel, sessionId: stageSession,
+      worldId: chat.currentWorldId, channelId: chat.curChannel?.id }, location.origin);
+  } else if (panel === 'world-presentation') worldPresentationHost.value?.open();
+  else worldPresentationHost.value?.openText();
+};
 const presentationManager = computed(() => canManageWorldClues.value && (!isEmbedMode.value ||
   (window.parent !== window && (route.query.paneId === 'A' || route.query.paneId === 'B') &&
    window.frameElement?.id === `sc-split-iframe-${route.query.paneId}`)));
 const worldPresentationChannel = computed(() => {
   const channel = chat.curChannel;
-  return !isTheaterEmbedMode.value && (chat.observerMode || user.info.id) &&
+  return !stageSession && !isTheaterEmbedMode.value && (chat.observerMode || user.info.id) &&
     channel?.worldId && channel.worldId === chat.currentWorldId ? { worldId: channel.worldId, channelId: channel.id } : null;
 });
 
@@ -17414,9 +17425,12 @@ onBeforeUnmount(() => {
           :split-active="false"
           :theater-enabled="theaterEntryEnabled"
           :theater-active="false"
-          :world-presentation-enabled="!!worldPresentationChannel && presentationManager"
+          :world-presentation-enabled="stageTools ? canManageWorldClues : !!worldPresentationChannel && presentationManager"
+          :text-effect-enabled="stageTools || (!isEmbedMode && !!worldPresentationChannel && !chat.observerMode && (canManageWorldClues || chat.worldDetailMap[chat.currentWorldId]?.memberRole === 'member'))"
           :world-presentation-active="!!worldPresentationHost?.isOpen"
-          @open-world-presentation="worldPresentationHost?.open()"
+          :text-effect-active="!!worldPresentationHost?.isTextOpen"
+          @open-world-presentation="openPresentationTool('world-presentation')"
+          @open-text-effect="openPresentationTool('text-effect')"
           :ic-ooc-split-enabled="splitEntryEnabled"
           :ic-ooc-split-active="false"
           :sticky-note-enabled="true"

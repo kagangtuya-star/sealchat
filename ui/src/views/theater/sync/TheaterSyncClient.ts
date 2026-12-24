@@ -135,7 +135,7 @@ interface TheaterSyncOptions {
   onSyncingChange?: (syncing: boolean) => void
   onPreloadRequested?: (sceneIds: string[], requestId: string) => void
   onPointerTrace?: (trace: StagePointerTrace) => void
-  onEffectTriggered?: (effectId: string, triggerId: string, sceneId?: string) => boolean | void
+  onEffectTriggered?: (effectId: string, triggerId: string, sceneId?: string, stop?: boolean) => boolean | void
   onSceneAudioTriggered?: (assetId: string, volume: number, triggerId: string, sceneId: string) => void
   onVisibilityTriggered?: (changes: TheaterVisibilityChange[], triggerId: string) => void
   onError?: (message: string) => void
@@ -911,6 +911,13 @@ export class TheaterSyncClient {
     const triggerId = typeof payload.triggerId === 'string' ? payload.triggerId.trim() : ''
     const sceneId = typeof payload.sceneId === 'string' ? payload.sceneId.trim() : ''
     if (!effectId || !triggerId) return
+    if (payload.stop === true) {
+      for (const [id, pending] of this.pendingEffectTriggers) {
+        if (pending.effectId === effectId) this.pendingEffectTriggers.delete(id)
+      }
+      this.options.onEffectTriggered?.(effectId, triggerId, sceneId, true)
+      return
+    }
     if (this.options.onEffectTriggered?.(effectId, triggerId, sceneId) === false) {
       if (this.pendingEffectTriggers.size >= 256) this.pendingEffectTriggers.delete(this.pendingEffectTriggers.keys().next().value || '')
       this.pendingEffectTriggers.set(triggerId, { effectId, sceneId, revision: finite(theater.revision, 0), expiresAt: Date.now() + 15_000 })
@@ -1103,6 +1110,19 @@ export class TheaterSyncClient {
     } finally {
       release()
     }
+  }
+
+  async triggerLiveText(effectId: string, stop: boolean, requestId?: string) {
+    const sceneId = this.options.store.state.activeSceneId
+    const channel = this.inputChannelId
+    return this.queueMutationAction(async () => {
+      await this.flushPendingChanges()
+      if (!this.started || this.options.readOnly || channel !== this.inputChannelId || sceneId !== this.options.store.state.activeSceneId) throw new Error('场景或频道已切换')
+      await api.post(`${this.theaterBase()}/actions/trigger`, {
+        actionRequestId: requestId || mutationId('effect'), inputChannelId: channel,
+        expectedRevision: this.revision, liveEffect: { effectId, stop },
+      })
+    })
   }
 
   async triggerSequenceScene({ sequenceId, triggerId, executionId }: StageSequenceTriggeredPayload, sceneId: string, stepId: string, loop: number) {

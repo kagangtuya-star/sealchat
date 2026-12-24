@@ -344,6 +344,7 @@ type StageAtomicActionData =
     type: 'effect.play'
     payload: {
       effectId: string
+      stop?: boolean
     }
   }
   | {
@@ -402,6 +403,7 @@ export interface StageSequenceStep {
   // scene.apply uses the destination scene; object/effect actions use the target owning scene; null means scene-independent/cross-scene.
   sceneId: string | null
   timing: StageSequenceTiming
+  disabled?: boolean
   action: StageAtomicActionDescriptor
 }
 

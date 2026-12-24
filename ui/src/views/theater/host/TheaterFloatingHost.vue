@@ -68,6 +68,7 @@ interface InternalSurfaceFloatingOpenPayload {
 
 const props = withDefaults(defineProps<{
   chatFrame?: HTMLIFrameElement | null
+  stageSession?: string
   worldId: string
   channelId: string
   /** workbench：布局频道的个人浮窗层，内部窗口按世界校验，支持临时（不持久化）窗口。 */
@@ -834,7 +835,10 @@ onBeforeUnmount(() => {
   if (hostMode.value === 'viewport') chatEvent.off('internal-surface-floating-open' as any, handleInternalSurfaceFloatingOpen as any)
 })
 
-defineExpose({ openResource, openCustomWindow, updateCustomWindow, setWindowHidden, toggleWindowMinimized, focusWindow, closeWindow, closeAllWindows })
+const ownsChatSource = (source: MessageEventSource | null) => windows.value.some(item =>
+  item.source === 'chat' && item.targetChannelId === props.channelId && !item.minimized &&
+  source && chatIframeRefs.get(item.id)?.contentWindow === source)
+defineExpose({ ownsChatSource, openResource, openCustomWindow, updateCustomWindow, setWindowHidden, toggleWindowMinimized, focusWindow, closeWindow, closeAllWindows })
 </script>
 
 <template>
@@ -956,6 +960,8 @@ defineExpose({ openResource, openCustomWindow, updateCustomWindow, setWindowHidd
       <div class="theater-floating-window__body" :class="{ 'is-hidden': item.minimized }">
         <WebPresentationViewport :presentation="lookOf(item)" :disabled="item.minimized" :internal="item.source !== 'web'">
           <iframe
+            :key="item.source === 'chat' ? `${item.id}:${item.targetChannelId === channelId}` : item.id"
+            :data-stage-session="item.source === 'chat' && item.targetChannelId === channelId ? stageSession : undefined"
             class="theater-floating-window__frame"
             :ref="element => setChatIframeRef(item.id, element)"
             :src="item.url"

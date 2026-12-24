@@ -14,8 +14,8 @@ export const stageSequenceActionTypeOptions: Array<{ label: string, value: Stage
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { NButton, NIcon, NInput, NInputNumber } from 'naive-ui'
-import { GripVertical, Trash } from '@vicons/tabler'
+import { NButton, NIcon, NInput, NInputNumber, NSwitch, useMessage } from 'naive-ui'
+import { Copy, GripVertical, PlayerPlay, PlayerTrackNext, PlayerStop, Trash } from '@vicons/tabler'
 import NSelect from '@/components/NSelect.vue'
 import {
   createStageAtomicActionDescriptor,
@@ -30,11 +30,19 @@ import {
   type StageSequenceStep,
 } from '../shared/stage-types'
 import { stageActionSchema, type ChatClueOptionsReadResult } from '../bridge/theater-bridge-protocol'
-import { isTheaterEffectObject } from '../effects/theater-effect-types'
+import { isTheaterEffectObject, theaterEffectConfigFromObject } from '../effects/theater-effect-types'
+import { TheaterEffectRuntime, type TheaterEffectPlayback } from '../effects/theater-effect-runtime'
+import { createTextImageResolver } from '@/features/text-effect/text-effect-media'
+import { useTextEffectSource } from '@/features/text-effect/text-effect-layer'
+import { cloneStageData } from './stage-editing'
+import { runStageActionSequence, STAGE_ACTION_CANCELLED } from './theater-action-sequence-runtime'
 
 // Steps are edited in place, matching the existing auto-saving action editor contract.
 const props = withDefaults(defineProps<{
   steps: StageSequenceStep[]
+  draftMode?: boolean
+  worldId?: string
+  loops?: number
   scenes: StageScene[]
   persistentObjects: Record<string, StageObject>
   activeSceneId: string
@@ -120,23 +128,63 @@ const objectTargetOptions = (type: StageAtomicAction['type'], sceneId: string | 
   type === 'object.trigger' ? triggerObjectOptions(sceneId) : objectOptions(sceneId)
 )
 
-const effectOptions = (sceneId: string | null) => {
-  if (props.worldEffects) return props.worldEffects.map((object) => ({ label: object.name, value: object.id }))
-  if (!sceneId) {
-    return Object.values(props.persistentObjects)
-      .filter(isTheaterEffectObject)
-      .map((object) => ({ label: `${object.name} · 跨场景`, value: object.id }))
+const message = useMessage()
+const textSteps = ref(new Set<string>())
+const targets = (sceneId: string | null) => props.worldEffects ?? Object.values(sceneId
+  ? props.scenes.find(scene => scene.id === sceneId)?.state.sceneObjects ?? {}
+  : props.persistentObjects)
+const targetOf = (step: StageSequenceStep) => {
+  const action = step.action
+  return action.type === 'effect.play' ? targets(step.sceneId).find(o => isTheaterEffectObject(o) && o.id === action.payload.effectId) : undefined
+}
+const isText = (step: StageSequenceStep) => {
+  const target = targetOf(step)
+  return target ? theaterEffectConfigFromObject(target).kind === 'text' : textSteps.value.has(step.id)
+}
+const effectOptions = (sceneId: string | null, text = false) => targets(sceneId)
+  .filter(isTheaterEffectObject)
+  .filter(o => (theaterEffectConfigFromObject(o).kind === 'text') === text)
+  .map(o => ({ label: `${o.name}${!sceneId && !props.worldEffects ? ' · 跨场景' : ''}${o.visible ? '' : ' · 已停用'}`, value: o.id, disabled: !o.visible }))
+const invalid = computed(() => props.steps.some(step => step.action.type === 'effect.play' &&
+  (!step.action.payload.effectId || (!step.disabled && !targetOf(step)?.visible))))
+const copyStep = (step: StageSequenceStep, index: number) => {
+  if (props.steps.length >= STAGE_SEQUENCE_MAX_STEPS) return
+  const copy = cloneStageData(step)
+  copy.id = createStageSequenceStep('').id
+  if (isText(step)) textSteps.value.add(copy.id)
+  props.steps.splice(index + 1, 0, copy)
+}
+const preview = new TheaterEffectRuntime({ getObjects: () => [] })
+const previews = ref<TheaterEffectPlayback[]>([])
+preview.subscribe(list => { previews.value = list })
+useTextEffectSource(previews, () => ({ scope: 'local', resolveImage: createTextImageResolver(props.worldId ?? '') }))
+const running = ref(false)
+let task: AbortController | undefined
+const cancel = () => { task?.abort(); running.value = false; preview.stopAll() }
+const previewSteps = async (index: number, rest: boolean) => {
+  cancel()
+  const current = task = new AbortController()
+  running.value = true
+  const steps = cloneStageData(props.steps.slice(index, rest ? undefined : index + 1))
+  try {
+    for (let i = 0; i < (rest ? props.loops || 1 : 1); i++) {
+      const result = await runStageActionSequence(steps, async step => {
+        if (current.signal.aborted) return STAGE_ACTION_CANCELLED
+        if (step.action.type !== 'effect.play' || !isText(step)) return
+        const target = targetOf(step)
+        if (!target?.visible) { message.warning('特效目标不可用'); return STAGE_ACTION_CANCELLED }
+        if (step.action.payload.stop) preview.stop(target.id)
+        else preview.preview(target)
+      }, current.signal)
+      if (result === STAGE_ACTION_CANCELLED) break
+    }
+  } finally {
+    if (current === task) running.value = false
   }
-  const scene = props.scenes.find((item) => item.id === sceneId)
-  return scene
-    ? Object.values(scene.state.sceneObjects)
-      .filter(isTheaterEffectObject)
-      .map((object) => ({ label: object.name, value: object.id }))
-    : []
 }
 
-const targetSceneOptions = (type: StageAtomicAction['type']) => {
-  const persistentOptions = type === 'effect.play' ? effectOptions(null) : objectTargetOptions(type, null)
+const targetSceneOptions = (type: StageAtomicAction['type'], text: boolean) => {
+  const persistentOptions = type === 'effect.play' ? effectOptions(null, text) : objectTargetOptions(type, null)
   return persistentOptions.length
     ? [...sceneOptions.value, { label: '跨场景', value: '' }]
     : sceneOptions.value
@@ -148,21 +196,26 @@ const objectSceneId = (objectId: string) => {
   return props.scenes.find((scene) => Boolean(scene.state.sceneObjects[objectId]))?.id || null
 }
 
-const addStep = async (type: StageAtomicAction['type']) => {
+const addStep = async (type: StageAtomicAction['type'], text = false) => {
   if (props.worldEffects && type !== 'effect.play') return
   const steps = props.steps
   if (steps.length >= STAGE_SEQUENCE_MAX_STEPS) return
   const sceneId = props.activeSceneId || props.scenes[0]?.id || ''
-  const localTargetId = type === 'effect.play' ? effectOptions(sceneId)[0]?.value || '' : objectTargetOptions(type, sceneId)[0]?.value || ''
-  const persistentTargetId = type === 'effect.play' ? effectOptions(null)[0]?.value || '' : objectTargetOptions(type, null)[0]?.value || ''
+  const localTargetId = type === 'effect.play' ? effectOptions(sceneId, text).find(o => !o.disabled)?.value || '' : objectTargetOptions(type, sceneId)[0]?.value || ''
+  const persistentTargetId = type === 'effect.play' ? effectOptions(null, text).find(o => !o.disabled)?.value || '' : objectTargetOptions(type, null)[0]?.value || ''
   const targetId = localTargetId || persistentTargetId
   const action = createStageAtomicActionDescriptor(type, sceneId, targetId)
-  if ((type === 'effect.play' || isObjectTargetAction(action)) && !targetId) return
+  if (isObjectTargetAction(action) && !targetId) return
+  if (type === 'effect.play' && !targetId && !props.draftMode) {
+    message.warning(text ? '当前场景没有可用的特效文字' : '当前场景没有可用的普通特效')
+    return
+  }
   if (type === 'clue.execute' && !props.readClueOptions) return
   const step = createStageSequenceStep(sceneId, targetId)
   step.action = action
+  if (text) textSteps.value.add(step.id)
   if (type === 'scene.apply') step.sceneId = sceneId || null
-  else if (type === 'effect.play' || isObjectTargetAction(action)) step.sceneId = objectSceneId(targetId)
+  else if (type === 'effect.play' || isObjectTargetAction(action)) step.sceneId = targetId ? objectSceneId(targetId) : sceneId || null
   else step.sceneId = null
   if (type === 'clue.execute' && props.readClueOptions) {
     let result: ChatClueOptionsReadResult
@@ -198,8 +251,9 @@ const updateStepScene = (step: StageSequenceStep, sceneId: string) => {
     return
   }
   const targetSceneId = sceneId || null
-  const options = step.action.type === 'effect.play' ? effectOptions(targetSceneId) : objectTargetOptions(step.action.type, targetSceneId)
+  const options = step.action.type === 'effect.play' ? effectOptions(targetSceneId, isText(step)).filter(o => !o.disabled) : objectTargetOptions(step.action.type, targetSceneId)
   if (!options.length) {
+    message.warning('该范围没有可用目标')
     openSelectKey.value = ''
     return
   }
@@ -306,13 +360,15 @@ const moveStep = (stepId: string, offset: number) => {
 }
 
 onBeforeUnmount(() => {
+  cancel()
+  preview.dispose()
   window.removeEventListener('pointermove', handlePointerMove)
   window.removeEventListener('pointerup', stopDragging)
   window.removeEventListener('pointercancel', stopDragging)
   if (dragFrame) cancelAnimationFrame(dragFrame)
 })
 
-defineExpose({ addStep })
+defineExpose({ addStep, invalid })
 </script>
 
 <template>
@@ -367,10 +423,10 @@ defineExpose({ addStep })
         v-else-if="step.action.type === 'effect.play'"
         :value="step.action.payload.effectId"
         :show="isSequenceSelectOpen('effect', step.id)"
-        :options="effectOptions(step.sceneId)"
+        :options="effectOptions(step.sceneId, isText(step))"
         filterable
         :menu-props="sequenceSelectMenuProps"
-        placeholder="选择特效"
+        :placeholder="isText(step) ? '选择特效文字' : '选择特效'"
         @update:show="updateSelectShow('effect', step, $event)"
         @update:value="updateStepEffect(step, $event)"
       />
@@ -379,7 +435,20 @@ defineExpose({ addStep })
       </n-button>
       <span v-else class="theater-sequence-row__operation">切换至所选场景</span>
 
-      <span class="theater-sequence-row__type">{{ actionTypeLabel(step.action.type) }}</span>
+      <div class="theater-sequence-row__type">
+        {{ isText(step) ? '特效文字' : actionTypeLabel(step.action.type) }}
+        <template v-if="step.action.type === 'effect.play'">
+          <n-switch v-model:value="step.action.payload.stop" size="small"><template #checked>停止</template><template #unchecked>播放</template></n-switch>
+          <small v-if="!targetOf(step)?.visible">目标已删除、停用或不可用</small>
+        </template>
+        <div class="step-tools">
+          <n-switch size="small" :value="!step.disabled" aria-label="启用步骤" @update:value="step.disabled = !$event" />
+          <n-button text title="复制步骤" :disabled="steps.length >= STAGE_SEQUENCE_MAX_STEPS" @click="copyStep(step, index)"><n-icon><Copy /></n-icon></n-button>
+          <n-button v-if="isText(step)" text title="单步预览" :disabled="step.disabled" @click="previewSteps(index, false)"><n-icon><PlayerPlay /></n-icon></n-button>
+          <n-button text title="从此步预览文字" @click="previewSteps(index, true)"><n-icon><PlayerTrackNext /></n-icon></n-button>
+          <n-button v-if="running || previews.length" text title="停止预览" @click="cancel"><n-icon><PlayerStop /></n-icon></n-button>
+        </div>
+      </div>
 
       <span v-if="worldEffects" class="theater-sequence-row__operation">{{ step.action.type === 'effect.play' && !step.sceneId ? '当前世界' : '场景' }}</span>
       <n-select
@@ -397,7 +466,7 @@ defineExpose({ addStep })
         v-else-if="isObjectTargetAction(step.action) || step.action.type === 'effect.play'"
         :value="step.sceneId || ''"
         :show="isSequenceSelectOpen('scene', step.id)"
-        :options="targetSceneOptions(step.action.type)"
+        :options="targetSceneOptions(step.action.type, isText(step))"
         filterable
         :menu-props="sequenceSelectMenuProps"
         placeholder="目标所属场景"
@@ -436,6 +505,8 @@ defineExpose({ addStep })
 </template>
 
 <style scoped>
+.step-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 5px; }
+.theater-sequence-row__type small { display: block; color: #ffb498; }
 .theater-sequence-grid { display: grid; grid-template-columns: 34px minmax(140px, .8fr) minmax(220px, 1.5fr) minmax(150px, 1fr) minmax(160px, .9fr) 34px; align-items: center; gap: 8px; }
 .theater-sequence-grid--heading { padding: 0 8px 7px; color: var(--sc-text-secondary, #a1a1aa); font-size: 10px; }
 .theater-sequence-editor__rows { min-height: 80px; overflow: auto; padding: 2px; }

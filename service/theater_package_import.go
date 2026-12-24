@@ -1038,6 +1038,20 @@ func remapTheaterPackageJSON(raw []byte, remap theaterPackageRemap) (json.RawMes
 				if path == "effect.web" && key == "html" {
 					continue
 				}
+				if strings.HasPrefix(path, "effect.text.") {
+					if key == "effectId" || key == "text" {
+						continue
+					}
+					if key == "src" || (key == "textValue" && typed["textType"] == "image") {
+						source, _ := child.(string)
+						if match := theaterResourceURLPattern.FindStringSubmatch(source); match != nil && remap.resources[match[1]] != "" {
+							ref := map[string]any{"resourceId": remap.resources[match[1]], "url": source}
+							canonicalizeImportedTheaterResourceURL(ref, remap)
+							typed[key], changed = ref["url"], true
+						}
+						continue
+					}
+				}
 				if _, clear := identityFields[key]; clear {
 					if child != nil && child != "" {
 						changed = true

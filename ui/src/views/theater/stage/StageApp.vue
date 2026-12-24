@@ -269,8 +269,13 @@ import type { TheaterEditorCommand, TheaterSection, TheaterSelection } from '@/c
 import type { TheaterPresentation, TheaterTransform, TheaterVisualStyle } from '@/types/theaterPresentation'
 import TheaterPresentationPreview from '@/components/theater-presentation/TheaterPresentationPreview.vue'
 import TheaterEffectOverlay from '../effects/TheaterEffectOverlay.vue'
+import { openTextEffectEditor, textEffectEditorRequest } from '@/features/text-effect/text-effect-editor'
+import { createWorldEffect } from '@/features/presentation/world-presentation-config'
+import { textEffectImageSources, textEffectResourceId } from '@/features/text-effect/text-effect-config'
+import { useTextEffectSource } from '@/features/text-effect/text-effect-layer'
+import TextEffectLayer from '@/features/text-effect/TextEffectLayer.vue'
 import SceneOverlayStageHost from '../overlays/SceneOverlayStageHost.vue'
-import { TheaterEffectRuntime, type TheaterEffectPlayback } from '../effects/theater-effect-runtime'
+import { stageTextScope, stageTextTrigger, TheaterEffectRuntime, type TheaterEffectPlayback } from '../effects/theater-effect-runtime'
 import type { TheaterEffectPanelAdapter } from '../effects/theater-effect-panel-adapter'
 import { TheaterSequenceRuntime } from '../sequences/theater-sequence-runtime'
 import { theaterSequencesFromServerState, THEATER_SEQUENCES_STATE_KEY, type TheaterSequence } from '../sequences/theater-sequence-types'
@@ -366,6 +371,7 @@ const emit = defineEmits<{
   floatingWindowAction: [action: TheaterFloatingWindowAction]
   actionTriggered: [payload: StageActionTriggeredPayload]
   sequenceTriggered: [payload: StageSequenceTriggeredPayload]
+  liveText: [effectId: string, stop: boolean, requestId?: string]
   pointerTrace: [trace: StagePointerTraceInput]
   selectCharacter: [identityId: string]
   selectCharacterVariant: [payload: { identityId: string, variantId: string | null }]
@@ -417,6 +423,7 @@ const stageActionDescriptions: Record<StageAction['type'], string> = {
 const containerRef = ref<HTMLDivElement | null>(null)
 const stageAppRef = ref<HTMLElement | null>(null)
 const viewportRef = ref<HTMLDivElement | null>(null)
+const embeddedStage = window !== window.top
 const sceneVisualRef = ref<HTMLDivElement | null>(null)
 const sceneMorphContainerRef = ref<HTMLDivElement | null>(null)
 const viewportSize = ref({ width: 1, height: 1 })
@@ -1269,6 +1276,7 @@ const deleteTheaterAudioBatch = async (assets: AudioAsset[]) => {
 const effectMessageSource = theaterDialogueMessageSource(props.dialogueRuntime, { includeCurrent: true })
 const sequenceMessageSource = theaterDialogueMessageSource(props.dialogueRuntime)
 const effectRuntime = new TheaterEffectRuntime({
+  separateTextTriggers: true,
   // ReplayApp owns both recorded FX and keyword-derived FX so jumps and fast-forward skip effects cleanly.
   messageSource: props.replayMode ? undefined : effectMessageSource,
   getObjects: () => Object.values(props.store.activeObjects.value),
@@ -1279,6 +1287,60 @@ const effectRuntime = new TheaterEffectRuntime({
   },
 })
 const unsubscribeEffectRuntime = effectRuntime.subscribe((playbacks) => { effectPlaybacks.value = playbacks })
+const previewRuntime = new TheaterEffectRuntime({ getObjects: () => [] })
+const previewPlaybacks = ref<TheaterEffectPlayback[]>([])
+previewRuntime.subscribe(list => { previewPlaybacks.value = list })
+const resolveStageTextImage = (url: string, resourceId?: string) => {
+  const id = resourceId || textEffectResourceId(url)
+  return id ? `${String(urlBase).replace(/\/$/, '')}${theaterResourceContentPath(theaterMediaScope(), id)}` : ''
+}
+useTextEffectSource(effectPlaybacks, () => ({ scope: 'local', frame: viewportRef.value ?? undefined, resolveImage: resolveStageTextImage }))
+useTextEffectSource(previewPlaybacks, () => ({ scope: 'local', resolveImage: resolveStageTextImage }))
+let closeStageEditor: (() => void) | undefined
+const insertStageText = (draft: StageObject, fixed = false) => {
+  props.store.addObject('effect', fixed ? 'scene-fixed' : 'scene', undefined, object => {
+    object.name = draft.name
+    object.visible = draft.visible
+    object.transform = { ...draft.transform, order: object.transform.order }
+    setTheaterEffectConfig(object, theaterEffectConfigFromObject(draft))
+  })
+}
+const editStageText = (source?: StageObject) => {
+  if (!canEditAllObjects.value || textEffectEditorRequest.value || props.scopeType !== 'world') return
+  const sceneId = props.store.state.activeSceneId
+  const scope = captureTheaterRequestScope()
+  const fixed = !!source && props.store.isSceneFixedObject(source.id)
+  const before = JSON.stringify(source)
+  closeStageEditor = openTextEffectEditor({
+    object: source ?? createWorldEffect(actionId(), 'text', 0), isNew: !source,
+    worldId: props.worldId, scopeLabel: fixed ? '小剧场 · 跨场景' : '小剧场 · 当前场景',
+    save: async draft => {
+      const current = source && props.store.activeObjects.value[source.id]
+      if (!isCurrentTheaterRequestScope(scope) || sceneId !== props.store.state.activeSceneId || !canEditAllObjects.value ||
+        (source && (!current || JSON.stringify(current) !== before || props.store.isSceneFixedObject(source.id) !== fixed))) {
+        packageMessage.warning('场景、权限或特效已变化，请重新打开编辑器')
+        return false
+      }
+      const text = theaterEffectConfigFromObject(draft).text!
+      const urls = [...textEffectImageSources(text.doc), ...(text.backdrop.image ? [text.backdrop.image.url] : [])]
+      if (urls.some(url => !textEffectResourceId(url) || url !== theaterResourceContentPath(theaterMediaScope(), textEffectResourceId(url)))) {
+        packageMessage.warning('请上传当前小剧场的图片')
+        return false
+      }
+      if (new TextEncoder().encode(JSON.stringify(draft.content)).length > 65536) {
+        packageMessage.warning('小剧场特效内容不能超过 64 KiB')
+        return false
+      }
+      if (!current) insertStageText(draft)
+      else sceneEffectAdapter.edit('编辑特效文字', [current.id], object => {
+        object.name = draft.name
+        object.transform = { ...draft.transform }
+        setTheaterEffectConfig(object, theaterEffectConfigFromObject(draft))
+      })
+      return true
+    },
+  })
+}
 const sceneEffectAdapter: TheaterEffectPanelAdapter = {
   add(kind) {
     const object = props.store.addObject('effect')
@@ -1294,7 +1356,7 @@ const sceneEffectAdapter: TheaterEffectPanelAdapter = {
   },
   select: (id) => props.store.selectObject(id),
   remove: (ids) => props.store.removeObjects(ids),
-  preview: effectRuntime.preview,
+  preview: object => theaterEffectConfigFromObject(object).kind === 'text' ? previewRuntime.preview(object) : effectRuntime.preview(object),
   move: (id, direction) => props.store.moveOrder(id, direction),
   scene: {
     isFixed: (id) => props.store.isSceneFixedObject(id),
@@ -1305,6 +1367,19 @@ const sceneEffectAdapter: TheaterEffectPanelAdapter = {
   },
 }
 const activeTheaterSequences = computed(() => theaterSequencesFromServerState(props.store.state.liveState.serverState))
+const textTriggers = computed(() => Object.values(props.store.activeObjects.value).filter(isTheaterEffectObject).flatMap(object => {
+  const config = theaterEffectConfigFromObject(object)
+  if (!object.visible || config.kind !== 'text' || !config.keywords.length) return []
+  return [{ id: object.id, enabled: true, triggers: [{ type: 'message' as const, id: object.id, keywords: config.keywords,
+    targetActorName: config.targetActorName, threshold: config.threshold ?? 1, every: config.every ?? 1, cooldownMs: config.cooldownMs }] }]
+}))
+const textTriggerRuntime = new TheaterSequenceRuntime({
+  messageSource: props.replayMode ? undefined : sequenceMessageSource,
+  getSequences: () => textTriggers.value,
+  onTrigger: (id, _, messageId) => {
+    if (messageId) playAutomaticText(id, messageId, false)
+  },
+})
 const commitSceneTheaterSequences = (sequences: TheaterSequence[]) => {
   props.store.updateSceneServerStateExtension(props.store.state.activeSceneId, THEATER_SEQUENCES_STATE_KEY, sequences)
 }
@@ -1313,8 +1388,9 @@ const sequenceClickObjectIds = computed(() => new Set(activeTheaterSequences.val
   .flatMap((sequence) => sequence.triggers.flatMap((trigger) => (
     trigger.type === 'component.click' ? [trigger.objectId] : []
   )))))
-const emitSequenceTriggered = (sequenceId: string, triggerId: string) => {
-  emit('sequenceTriggered', { sequenceId, triggerId, executionId: actionId() })
+const emitSequenceTriggered = (sequenceId: string, triggerId: string, messageId?: string) => {
+  emit('sequenceTriggered', { sequenceId, triggerId, executionId: messageId
+    ? stageTextTrigger(props.channelId, props.store.state.activeSceneId, sequenceId, messageId) : actionId() })
 }
 const sequenceRuntime = new TheaterSequenceRuntime({
   messageSource: props.replayMode ? undefined : sequenceMessageSource,
@@ -6482,7 +6558,21 @@ const settleSceneMedia = (key: string, url: string, reveal?: () => void, activat
   if (batch.settled.size >= batch.expected.size) releaseSceneMediaBatch(batch)
 }
 
-const playEffect = (effectId: string, triggerId = '') => effectRuntime.play(effectId, triggerId)
+const playEffect = (effectId: string, triggerId = '', stop = false) => {
+  if (!props.replayMode && triggerId.startsWith('stage-auto:') && !triggerId.startsWith(stageTextScope(props.channelId, props.store.state.activeSceneId))) return true
+  if (!stop) return effectRuntime.play(effectId, triggerId)
+  effectRuntime.stopTriggered(effectId, triggerId)
+  return true
+}
+const playAutomaticText = (id: string, execution: string, stop: boolean) => {
+  const object = props.store.activeObjects.value[id]
+  if (!object?.visible || !isTheaterEffectObject(object) || theaterEffectConfigFromObject(object).kind !== 'text') return false
+  const requestId = stageTextTrigger(props.channelId, props.store.state.activeSceneId, execution, id, String(stop))
+  if (canEditAllObjects.value && hasPermission('stage.action.trigger') && !props.presentationOnly && !props.replayMode) {
+    emit('liveText', id, stop, requestId)
+  }
+  return playEffect(id, requestId, stop)
+}
 const stopEffects = (clearHistory = true) => {
   effectRuntime.stopAll({ clearHistory })
   Array.from(new Set([...theaterAudioPlayers.keys(), ...publicAudioRequests.keys()]))
@@ -6608,7 +6698,7 @@ const captureRenderer = async (command: TheaterRendererCommand, signal: AbortSig
 }
 defineExpose({
   zoomView, fitSceneView,
-  preloadScenes, appendPointerTrace, playEffect, stopEffects, playSceneAudio, playVisibilityTransitions,
+  preloadScenes, appendPointerTrace, playEffect, playAutomaticText, stopEffects, playSceneAudio, playVisibilityTransitions,
   getRendererView, applyRendererView, captureRenderer, setRendererDisplayStream,
   ...(import.meta.env.DEV ? { getMainStageLayerCount } : {}),
 })
@@ -9892,6 +9982,7 @@ watch(() => props.store.state.activeSceneId, (sceneId, previousSceneId) => {
   hideImageAnnotation()
   closeImageAnnotationEditor()
   effectRuntime.invalidateCurrentMessage()
+  effectPlaybacks.value.filter(item => item.config.kind === 'text').forEach(item => effectRuntime.stop(item.effectId))
   beginSceneMediaBatch(sceneId, true, previousSceneId)
 }, { flush: 'sync' })
 watch(() => surfaceIframeInteractive('background'), (interactive) => {
@@ -9900,6 +9991,7 @@ watch(() => surfaceIframeInteractive('background'), (interactive) => {
 watch(
   () => Object.fromEntries(Object.values(props.store.activeObjects.value).map((object) => [object.id, object.visible])),
   (next, previous) => {
+    previewPlaybacks.value.filter(item => !(item.effectId in next)).forEach(item => previewRuntime.stop(item.effectId))
     if (!props.syncReady) return
     networkVisibilityTargets.forEach((visible, objectId) => {
       if (!visible && next[objectId] === undefined) networkVisibilityTargets.delete(objectId)
@@ -9972,9 +10064,18 @@ watch(() => props.store.state.persistentObjects, () => {
   else syncObjects()
   effectRuntime.reconcile()
 }, { deep: true })
-watch(() => [props.store.state.activeSceneId, activeTheaterSequences.value] as const, ([sceneId]) => {
-  sequenceRuntime.reconcile(sceneId)
+watch(() => [props.channelId, props.store.state.activeSceneId, activeTheaterSequences.value, textTriggers.value] as const, ([channel, sceneId]) => {
+  sequenceRuntime.reconcile(`${channel}:${sceneId}`)
+  textTriggerRuntime.reconcile(`${channel}:${sceneId}`)
 }, { immediate: true })
+watch([() => props.worldId, () => props.channelId, () => props.store.state.activeSceneId, canEditAllObjects, effectPanelOpen], () => {
+  closeStageEditor?.()
+  previewRuntime.stopAll()
+})
+watch([() => props.worldId, () => props.channelId, () => props.syncReady], () => {
+  effectRuntime.invalidateCurrentMessage()
+  stopEffects()
+})
 // Click-triggered sequences make otherwise action-less components hit-testable.
 watch(sequenceClickObjectIds, () => syncObjects())
 watch(() => props.store.state.camera, () => {
@@ -10124,6 +10225,9 @@ onBeforeUnmount(() => {
   sceneDragSession = null
   stopPackagePolling()
   unsubscribeEffectRuntime()
+  closeStageEditor?.()
+  previewRuntime.dispose()
+  textTriggerRuntime.dispose()
   effectRuntime.dispose()
   sequenceRuntime.dispose()
   theaterAudioSequences.clear()
@@ -10214,6 +10318,9 @@ onBeforeUnmount(() => {
 
 <template>
   <section ref="stageAppRef" class="theater-stage-app" :class="{ 'is-pip-compact': props.pipCompact, 'is-pip-minimal': props.pipMinimal, 'is-presentation-only': props.presentationOnly }">
+    <Teleport v-if="publicReplaySlug || (presentationOnly && !replayMode) || embeddedStage" to="body">
+      <div style="position:fixed; inset:0; pointer-events:none; z-index:885"><TextEffectLayer /></div>
+    </Teleport>
     <input ref="imageInputRef" class="theater-image-input" type="file" accept="image/png,image/apng,image/jpeg,image/webp,image/gif,video/webm,.apng,.webm" @change="handleImageInput">
     <input ref="sceneAudioInputRef" class="theater-image-input" type="file" accept="audio/ogg,audio/mpeg,audio/wav,.ogg,.mp3,.wav" @change="handleSceneAudioInput">
     <input ref="packageInputRef" class="theater-image-input" type="file" accept=".zip,application/zip" @change="handlePackageInput">
@@ -12006,6 +12113,9 @@ onBeforeUnmount(() => {
           :objects="Object.values(store.activeObjects.value)"
           :selected-id="store.state.selectedObjectId"
           :adapter="sceneEffectAdapter"
+          :text-effects="scopeType === 'world'"
+          @add-text="editStageText()"
+          @edit-text="editStageText"
           :can-edit="canEditAllObjects"
           :can-upload="canUploadResources"
           :editing-target="effectEditingTarget"
@@ -12024,7 +12134,16 @@ onBeforeUnmount(() => {
           @collapse-folder="setTheaterPanelFolderCollapsed"
           @reorder-folders="folderIds => reorderTheaterPanelFolders('effect', folderIds)"
           @reorder-items="(folderId, targetIds) => reorderTheaterPanelItems('effect', folderId, targetIds)"
-        />
+        >
+          <template #actions="{ object }">
+            <template v-if="canEditAllObjects && theaterEffectConfigFromObject(object).kind === 'text'">
+              <n-button size="small" @click="insertStageText({ ...object, name: `${object.name} 副本` }, store.isSceneFixedObject(object.id))">复制</n-button>
+              <n-button v-if="previewPlaybacks.some(p => p.effectId === object.id)" size="small" @click="previewRuntime.stop(object.id)">停止预览</n-button>
+              <n-button size="small" type="primary" :disabled="!object.visible" @click="emit('liveText', object.id, false)">现场播放</n-button>
+              <n-button size="small" @click="emit('liveText', object.id, true)">现场停止</n-button>
+            </template>
+          </template>
+        </TheaterEffectPanel>
       </aside>
 
       <aside v-if="sequencePanelOpen && canOpenPanel('sequence')" class="theater-floating-panel" data-panel-id="sequence" :style="panelStyle('sequence')" @pointerdown.capture="bringPanelToFront('sequence')" @focusin="bringPanelToFront('sequence')">
@@ -12036,6 +12155,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <TheaterSequencePanel
+          :world-id="worldId"
           :scope-id="store.state.activeSceneId"
           :sequences="activeTheaterSequences"
           :scene="{ scenes: store.scenes.value, objects: store.activeObjects.value, persistentObjects: store.state.persistentObjects }"
@@ -12173,6 +12293,7 @@ onBeforeUnmount(() => {
       @save="saveImageAnnotation"
     />
     <TheaterActionSequenceEditor
+      :world-id="worldId"
       v-model:show="sequenceEditorVisible"
       :component-name="selectedObject?.name || ''"
       :action="editingSequenceAction"

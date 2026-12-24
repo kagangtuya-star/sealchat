@@ -55,7 +55,7 @@ export function useSceneOverlayRuntime() {
   const chat = useChatStore();
   const overlay = useScreenOverlayStore();
   const active = computed(() => !!user.info.id && !chat.observerMode &&
-    (['home', 'world-channel', 'split'].includes(String(route.name)) ||
+    (['home', 'world-channel', 'split', 'theater'].includes(String(route.name)) ||
       (route.name === 'embed' && route.query.mode !== 'theater')));
   foregroundWorld.useRuntime(() => active.value ? user.info.id : '');
   useParticles(() => active.value ? user.info.id : '');

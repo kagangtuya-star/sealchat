@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { useDialog, useMessage } from 'naive-ui'
+import { NModal, useDialog, useMessage } from 'naive-ui'
+import { textEffectEditorRequest } from '@/features/text-effect/text-effect-editor'
 import { useDocumentVisibility } from '@vueuse/core'
 import { nanoid } from 'nanoid'
 import { chatEvent, useChatStore } from '@/stores/chat'
@@ -62,6 +63,11 @@ const PresentationBoard = defineAsyncComponent(() => import('./PresentationBoard
 const board = computed(() => owns('board') ? liveScene.value?.layers.board?.preset : undefined)
 const boardSource = computed(() => `${scenes.channel.value?.layers.board ? 'presentation' : 'presentation-world'}:${scope.channelId}`)
 const showConsole = ref(false)
+const TextEffectPanel = defineAsyncComponent(() => import('@/features/text-effect/TextEffectPanel.vue'))
+const showText = ref(false)
+const openText = () => {
+  if (!props.observer && !props.shared && !props.embed && !showConsole.value) showText.value = true
+}
 watch(() => props.canManage, allowed => {
   if (!allowed) showConsole.value = false
 })
@@ -135,7 +141,14 @@ watch(readyToControl, (enabled) => {
   registerControl(enabled)
 })
 watch(() => chat.connectState, (state) => {
-  if (state !== 'connected') stopAuthority()
+  if (state !== 'connected') {
+    stopAuthority()
+    pendingAutomaticMessages.length = 0
+    for (const key of ['world', 'channel'] as const) {
+      pending[key].forEach(request => request.abort())
+      players[key].stop()
+    }
+  }
 })
 
 const onChannelEnter = async (event?: { argv?: { channelId?: string } }) => {
@@ -386,11 +399,11 @@ const onConsoleSaved = (revision: string) => {
 }
 
 const open = () => {
-  if (!props.canManage) return
+  if (!props.canManage || showText.value || textEffectEditorRequest.value) return
   showConsole.value = true
   if (!settings.value || failed.value) void refresh()
 }
-defineExpose({ open, isOpen: showConsole, onPlayback, refreshScene, worldEffects })
+defineExpose({ open, openText, isOpen: showConsole, isTextOpen: showText, onPlayback, refreshScene, worldEffects })
 if (!viewer && !props.shared) chatEvent.on('message-created', onMessage)
 if (!viewer) chatEvent.on('world-presentation-updated', onConfigChanged)
 chatEvent.on('world-presentation-play', onPlayback)
@@ -416,6 +429,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <NModal v-model:show="showText" preset="card" title="特效文字" :trap-focus="!textEffectEditorRequest"
+    :close-on-esc="!textEffectEditorRequest" style="width:min(640px, 96vw); max-width:96vw; max-height:92dvh; overflow:auto">
+    <TextEffectPanel v-if="showText" />
+  </NModal>
   <Teleport to="body">
     <div v-if="(embed || observer) && visibility === 'visible'" style="position: fixed; inset: 0; z-index: 880; pointer-events: none" inert>
       <ParticleHost v-if="owns('particles') && !hideParticles && visibleParticles.length" :viewer="viewer" :key="liveScene?.layers.particles?.execution" />

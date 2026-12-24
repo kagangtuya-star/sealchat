@@ -282,7 +282,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <NModal :show="show" display-directive="show" :mask-closable="false" :close-on-esc="false" :auto-focus="false">
+  <NModal :show="show" display-directive="show" :mask-closable="false" :close-on-esc="false">
     <div ref="root" class="tfx-editor" :inert="saving" :aria-busy="saving" :class="{ 'is-narrow': !wide }" :style="{ '--tfx-accent': themeVars.primaryColor }" role="dialog" aria-modal="true" aria-label="特效文字编辑器" @keydown="onKeydown">
       <input ref="fileInput" type="file" accept="image/png,image/apng,image/jpeg,image/webp,image/gif" hidden @change="onFiles">
       <header class="tfx-editor__top">

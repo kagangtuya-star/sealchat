@@ -208,6 +208,7 @@ type TheaterResourceProcessing struct {
 }
 
 type TheaterActionCommand struct {
+	LiveEffect    *theaterEffectPlayPayload    `json:"liveEffect,omitempty"`
 	SceneSequence *TheaterSceneSequenceTrigger `json:"sceneSequence,omitempty"`
 
 	IdentityID        string                    `json:"identityId,omitempty"`
@@ -253,6 +254,7 @@ type TheaterActionResult struct {
 }
 
 type TheaterEffectActionResult struct {
+	Stop      bool   `json:"stop,omitempty"`
 	TriggerID string `json:"triggerId"`
 	EffectID  string `json:"effectId"`
 	SceneID   string `json:"sceneId,omitempty"`
