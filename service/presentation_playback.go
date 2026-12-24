@@ -32,6 +32,7 @@ func presentationRoomFor(channel string) *presentationRoom {
 type presentationRun struct {
 	world, channel, user, key, revision, sequence string
 	origin                                        string
+	triggerMessage                                string
 	plan                                          presentationPlan
 	step, cursor, serial                          int
 	paused                                        bool
@@ -63,6 +64,7 @@ func (r *presentationRun) send(kind, target string, version int64, progress *pro
 	if kind == "effect" || kind == "stop" {
 		presentationRoomFor(r.channel).recordEffect(r.channel, event)
 	}
+	recordReplayPresentation(event, r.triggerMessage)
 	r.publish(event)
 }
 
@@ -242,6 +244,14 @@ func PlayPresentation(world, channel, user, key, revision, kind, id, mode string
 }
 
 func PlayScopedPresentation(world, channel, user, key, revision, kind, id, mode, scope string, automatic bool, publish func(protocol.WorldPresentationPlayback)) (err error) {
+	return playScopedPresentation(world, channel, user, key, revision, kind, id, mode, scope, automatic, "", publish)
+}
+
+func PlayMessagePresentation(world, channel, user, key, revision, kind, id, mode, messageID string, publish func(protocol.WorldPresentationPlayback)) error {
+	return playScopedPresentation(world, channel, user, key, revision, kind, id, mode, "channel", true, messageID, publish)
+}
+
+func playScopedPresentation(world, channel, user, key, revision, kind, id, mode, scope string, automatic bool, messageID string, publish func(protocol.WorldPresentationPlayback)) (err error) {
 	if !IsWorldAdmin(world, user) || !canReadPresentationChannel(world, channel, user) {
 		return ErrWorldPermission
 	}
@@ -309,8 +319,14 @@ func PlayScopedPresentation(world, channel, user, key, revision, kind, id, mode,
 		room.running[channel] = run
 		run.schedule(room, time.Duration(run.plan.cues[0].at)*time.Millisecond)
 		run.send("scene", "", 0, run.progress())
-	} else if err = run.advance(room, scheduled); err != nil {
-		return err
+	} else {
+		// Only the synchronous first group belongs to the triggering dialogue.
+		run.triggerMessage = messageID
+		err = run.advance(room, scheduled)
+		run.triggerMessage = ""
+		if err != nil {
+			return err
+		}
 	}
 	if scheduled && current != nil {
 		current.cancel()

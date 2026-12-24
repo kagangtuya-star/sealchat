@@ -371,6 +371,11 @@ func StartTheaterReplayRecording(actorID, worldID, channelID string) (*model.The
 		return nil, err
 	}
 
+	filter := newTheaterReplayEventFilter()
+	initial, err := filter.presentation.patch(worldID, channelID, true)
+	if err != nil {
+		return nil, err
+	}
 	// Commit archive, take, initial keyframe, BaseEventID, resource refs and holds atomically.
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		archive := &model.TheaterReplayArchiveModel{
@@ -401,6 +406,12 @@ func StartTheaterReplayRecording(actorID, worldID, channelID string) (*model.The
 			return err
 		}
 		take.BaseEventID = ev.ID
+		if initial != nil {
+			if err := initial.write(tx, worldID, anchorsJSON, now); err != nil {
+				return err
+			}
+			filter.presentation.remember(initial)
+		}
 		var row model.NetworkMusicState
 		if err := tx.Where("world_id = ?", worldID).Find(&row).Error; err != nil {
 			return err
@@ -423,7 +434,7 @@ func StartTheaterReplayRecording(actorID, worldID, channelID string) (*model.The
 	if w.filters == nil {
 		w.filters = map[string]*theaterReplayEventFilter{}
 	}
-	w.filters[take.ID] = newTheaterReplayEventFilter()
+	w.filters[take.ID] = filter
 	replayRecorder.setActiveTake(theaterReplayActiveTake{
 		TakeID:    take.ID,
 		WorldID:   worldID,
@@ -997,7 +1008,7 @@ func recordingFilterForTakeLocked(db *gorm.DB, w *theaterReplayWorldRecorder, ta
 		var events []model.TheaterReplayEventModel
 		if err := db.Select("id", "kind", "anchors", "payload").
 			Where("world_id = ? AND id > ? AND kind IN ?", take.WorldID, lastID,
-				[]string{model.TheaterReplayEventKindAudio, model.TheaterReplayEventKindFX}).
+				[]string{model.TheaterReplayEventKindAudio, model.TheaterReplayEventKindFX, replayPresentationKind}).
 			Order("id ASC").Limit(256).Find(&events).Error; err != nil {
 			return nil, err
 		}
@@ -1009,7 +1020,12 @@ func recordingFilterForTakeLocked(db *gorm.DB, w *theaterReplayWorldRecorder, ta
 			if _, exists := anchors[take.TakeID]; !exists {
 				continue
 			}
-			if event.Kind == model.TheaterReplayEventKindAudio {
+			if event.Kind == replayPresentationKind {
+				var p replayPresentationEvent
+				if json.Unmarshal(event.Payload, &p) == nil {
+					filter.presentation.remember(&p)
+				}
+			} else if event.Kind == model.TheaterReplayEventKindAudio {
 				var payload theaterReplayAudioPayload
 				if json.Unmarshal(event.Payload, &payload) == nil && filter.audioChanged(payload) {
 					filter.rememberAudio(payload)
@@ -1450,6 +1466,10 @@ func recordStageResourceRefsTx(tx *gorm.DB, worldID string, rawJSON []byte, enti
 			}
 		}
 	}
+	return recordReplayTheaterIDsTx(tx, worldID, idSet)
+}
+
+func recordReplayTheaterIDsTx(tx *gorm.DB, worldID string, idSet map[string]struct{}) error {
 	if len(idSet) == 0 {
 		return nil
 	}

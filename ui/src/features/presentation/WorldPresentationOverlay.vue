@@ -12,6 +12,7 @@ import { createTextImageResolver } from '@/features/text-effect/text-effect-medi
 // Text is published to the shared text layer; every other kind is drawn here.
 const props = defineProps<{
   worldId: string
+  publicReplaySlug?: string
   playbacks: TheaterEffectPlayback[]
   elevated?: boolean
   viewerMedia?: Map<string, string>
@@ -29,7 +30,7 @@ const resolveMedia = (image: StageImageRef) => {
     const url = props.viewerMedia.get(image.url)
     return url ? { url, managed: false, sourceKind: image.mimeType?.startsWith('video/') ? 'video' as const : 'image' as const } : null
   }
-  return resolveTheaterStageMediaLocation(image, { worldId: props.worldId, channelId: '', scopeType: 'world', urlBase })
+  return resolveTheaterStageMediaLocation(image, { worldId: props.worldId, channelId: '', scopeType: 'world', urlBase, publicReplaySlug: props.publicReplaySlug })
 }
 </script>
 

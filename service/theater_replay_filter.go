@@ -14,9 +14,10 @@ import (
 // Recorder and compiler share these rules so old journals receive the same noise filtering.
 // A filter belongs to one take: a newly started take must not inherit another take's baseline.
 type theaterReplayEventFilter struct {
-	audio      map[string]theaterReplayAudioPayload
-	audioScope string
-	fx         map[theaterReplayFXPayload]bool
+	presentation replayPresentationFilter
+	audio        map[string]theaterReplayAudioPayload
+	audioScope   string
+	fx           map[theaterReplayFXPayload]bool
 }
 
 func newTheaterReplayEventFilter() *theaterReplayEventFilter {

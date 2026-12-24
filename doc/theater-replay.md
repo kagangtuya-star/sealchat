@@ -74,7 +74,7 @@ type TheaterReplayEventModel struct {
     ID      int64     // 自增主键；同一世界内按 ID 排序就是事件顺序
     WorldID string    // 索引 (world_id, id)
     At      time.Time // 服务端时间（毫秒精度）
-    Kind    string    // keyframe | stage_diff | audio | fx
+    Kind    string    // keyframe | stage_diff | audio | fx | network_music | presentation
     Anchors string    // JSON 对象 {"<takeId>": "<msgId>"}；msgId 为空表示频道无消息
     Payload []byte    // keyframe 为 gzip 压缩的 JSON，其余为 JSON
 }
@@ -136,6 +136,12 @@ type TheaterReplayResourceRefModel struct {
 ```
 
 单条 `stage_diff` 压缩前超过 256KB 时，改写为一条 `keyframe`。
+
+`presentation` 只记录演出管理器已经执行的观众可见结果。`patch.layers` 是背景、前景、粒子、幕板的稀疏引用，空字符串清除该层；`transitionMs` 仅在顺播时使用。`initial: true` 的开录基线直接进入起始状态，不占节拍。`play` 包含 `scope`、`target`、`executionId` 和特效 `ref`，`stop` 在同一作用域按目标停止，省略目标则全部停止。模板、序列和管理操作本身不入档。
+
+文字触发的世界演出仅在同步首组与当前消息锚点一致时记 `onMessage: true`。编译时将紧随该可见消息的连续即时演出放到该句前奏末尾，不跨越其他事件；延迟步骤仍按普通事件处理。场景序列的本地普通特效由回访端按存档中的 `theaterSequences` 和顺播对白匹配，仅执行 `effect.play`，文字特效沿用录制的 `fx`，不执行组件动作或切场。跳转、快进、切场清除待播步骤与计数。
+
+每个分段首次引用资源时随事件写入 `definitions`，后续只存引用。编译时按最终节拍顺序折叠图层引用，复用检查点间隔；成员和公开分页可选返回 `presentation: { layers, resources }`，仅含页首状态和本页需要的资源，事件中不再附定义。跳转不补播瞬时特效。公开素材沿用 `assets/:kind/:id`，新增 `glass`、`particle`、`board`，校验分享和世界档案引用；成员幕板图片使用 `worlds/:worldId/theater-replay/takes/:takeId/assets/board/:id`。
 
 ## 4. 录制器
 

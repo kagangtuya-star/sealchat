@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { TheaterEffectRuntime, type TheaterEffectPlayback } from '../effects/theater-effect-runtime'
+import { isTheaterEffectObject, theaterEffectConfigFromObject } from '../effects/theater-effect-types'
+import { createReplaySequences } from './replay-sequences'
+import { normalizeWorldPresentationConfig } from '@/features/presentation/world-presentation-config'
+import WorldPresentationOverlay from '@/features/presentation/WorldPresentationOverlay.vue'
+import TextEffectLayer from '@/features/text-effect/TextEffectLayer.vue'
+import { bodyTextLayer } from '@/features/text-effect/text-effect-layer'
+import ReplayPresentation from './ReplayPresentation.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NButton, NEmpty, NResult, NSpin } from 'naive-ui'
 import StageApp from '../stage/StageApp.vue'
@@ -17,10 +25,12 @@ import { speechAPI } from '@/features/tts/api'
 import { useAudioStudioStore } from '@/stores/audioStudio'
 import {
   ReplayEngine,
+  hydrateReplayResourceUrls,
   hydrateReplaySnapshotResourceUrls,
   type ReplayArchiveOverview,
   type ReplayBeatEvent,
   type ReplayEngineState,
+  type ReplayPresentationCue,
   type ReplayMessageData,
   type ReplayPublicManifest,
 } from './replay-engine'
@@ -136,7 +146,7 @@ let ttsObjectUrl = ''
 let ttsAbort: AbortController | null = null
 let ttsGeneration = 0
 let ttsPending = false
-let lastAppliedSnapshotRef: unknown = null
+let lastAppliedSnapshotRef: ReplayEngineState['currentSnapshot'] | null = null
 let lastRenderedMessageId = ''
 let lastRenderedBeatIndex = -1
 let archiveLoadGen = 0
@@ -267,6 +277,12 @@ const triggerRecordedEffect = (ev: ReplayBeatEvent) => {
   stageAppRef.value?.playEffect(effectId, triggerId, payload.stop === true)
 }
 
+let sequences: ReturnType<typeof createReplaySequences> | undefined
+const resetSequences = () => {
+  sequences?.dispose()
+  sequences = undefined
+}
+
 const syncEngineStateToViews = (state: ReplayEngineState) => {
   engineState.value = state
 
@@ -275,12 +291,14 @@ const syncEngineStateToViews = (state: ReplayEngineState) => {
   }
 
   if (state.currentSnapshot !== lastAppliedSnapshotRef) {
+    if (lastAppliedSnapshotRef?.activeSceneId !== state.currentSnapshot.activeSceneId) resetSequences()
     lastAppliedSnapshotRef = state.currentSnapshot
     const hydrated = hydrateReplaySnapshotResourceUrls(state.currentSnapshot, resolveStageResourceUrl)
     const workspace = workspaceStateFromTheaterSnapshot(
       hydrated as unknown as Parameters<typeof workspaceStateFromTheaterSnapshot>[0],
     )
     stageStore.replaceState(workspace, state.animateTransition)
+    sequences?.update(workspace.activeSceneId, workspace.liveState.serverState)
   }
 
   const msg = state.currentMessage
@@ -298,6 +316,18 @@ const syncEngineStateToViews = (state: ReplayEngineState) => {
     const dialogueMsg = replayMessageToDialogueMessage(msg, state.take?.channelId || '')
     if (dialogueMsg) {
       dialogueRuntime.replaceCurrent(dialogueMsg, !state.animateTransition)
+      if (state.animateTransition && !state.fastForward) {
+        if (!sequences) {
+          sequences = createReplaySequences((id, trigger, stop) => {
+            const object = stageStore.activeObjects.value[id]
+            if (isTheaterEffectObject(object) && theaterEffectConfigFromObject(object).kind !== 'text') {
+              stageAppRef.value?.playEffect(id, trigger, stop)
+            }
+          })
+          sequences.update(stageStore.state.activeSceneId, stageStore.state.liveState.serverState)
+        }
+        sequences.receive(dialogueMsg, state.speed)
+      }
     } else dialogueRuntime.close()
     triggerKeywordEffects(msg, state.animateTransition, state.fastForward)
     void playMessageTts(msg, state.speed)
@@ -305,7 +335,37 @@ const syncEngineStateToViews = (state: ReplayEngineState) => {
   }
 }
 
+const makePlayer = () => {
+  let config = normalizeWorldPresentationConfig(null)
+  const runtime = new TheaterEffectRuntime({ getObjects: () => config.effects })
+  const playbacks = shallowRef<TheaterEffectPlayback[]>([])
+  runtime.subscribe(list => { playbacks.value = list })
+  onBeforeUnmount(() => runtime.dispose())
+  return {
+    playbacks,
+    reset: () => runtime.stopAll({ clearHistory: true }),
+    apply(cue: ReplayPresentationCue) {
+      if (!cue.effect) return cue.target ? runtime.stop(cue.target) : runtime.stopAll()
+      const hydrated = hydrateReplayResourceUrls(cue.effect, resolveStageResourceUrl)
+      config = normalizeWorldPresentationConfig({ effects: [hydrated] })
+      runtime.play(cue.target, cue.executionId)
+    },
+  }
+}
+const players = { world: makePlayer(), channel: makePlayer() }
+bodyTextLayer.value += 1
+onBeforeUnmount(() => { bodyTextLayer.value -= 1 })
+const present = (cue: ReplayPresentationCue | null) => {
+  if (cue) players[cue.scope].apply(cue)
+  else {
+    resetSequences()
+    players.world.reset()
+    players.channel.reset()
+  }
+}
+
 const teardownEngine = () => {
+  present(null)
   stopTts()
   audioPlayer.stopAll()
   stageAppRef.value?.stopEffects(true)
@@ -328,6 +388,7 @@ const initEngine = (dataSource: ReturnType<typeof createPrivateReplayDataSource>
   teardownEngine()
 
   engine = new ReplayEngine({
+    present,
     dataSource,
     pageLimit: 100,
     waitForMessageCompletion: true,
@@ -609,7 +670,13 @@ onBeforeUnmount(() => {
     <template v-else-if="overview">
       <NetworkMusicReceiver v-if="music.current && !engineState?.finished" replay
         :music="music" :skipping="engineState?.fastForward" :volume="receiverVolume" @volume="handleChangeAudioVolume" />
-      <section class="replay-stage-layer">
+      <section class="replay-stage-layer" :class="{ 'has-backdrop': engineState?.presentation.background }">
+        <ReplayPresentation v-if="engineState" :key="engineState.takeId" :take="engineState.takeId" :layers="engineState.presentation"
+          :transition-ms="engineState.transitionMs" :slug="isPublicMode ? publicSlug : ''" :world-id="worldId" />
+        <WorldPresentationOverlay v-for="scope in (['world', 'channel'] as const)" :key="`${worldId}:${publicSlug}:${scope}`"
+          :world-id="isPublicMode ? '' : worldId" :public-replay-slug="isPublicMode ? publicSlug : undefined"
+          :playbacks="players[scope].playbacks.value" :text-scope="scope" />
+        <div v-if="!isPublicMode" style="position:absolute; inset:0; pointer-events:none; z-index:885"><TextEffectLayer /></div>
         <StageApp
           ref="stageAppRef"
           :store="stageStore"
@@ -732,6 +799,7 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100%;
 }
+.has-backdrop :deep(.theater-stage-app), .has-backdrop :deep(.theater-stage-viewport) { background: transparent; }
 
 .replay-center-state {
   width: 100%;

@@ -3,7 +3,8 @@ import { uploadImageAttachment } from '@/views/chat/composables/useAttachmentUpl
 import { fetchImage } from './api'
 import { readViewerAsset, type Viewer } from '@/features/presentation/world-presentation-api'
 
-export function screenImages(world: string, board: string, render: () => void, warn: (msg: string) => void, viewer?: Viewer) {
+export function screenImages(world: string, board: string, render: () => void, warn: (msg: string) => void, viewer?: Viewer,
+  loadImage?: (id: string, signal: AbortSignal) => Promise<Blob>) {
   const images = new Map<string, ImageBitmap | null>()
   let abort = new AbortController()
   function resolve(src: string) {
@@ -11,7 +12,8 @@ export function screenImages(world: string, board: string, render: () => void, w
     if (!/^id:[a-zA-Z0-9_-]+$/.test(src) || abort.signal.aborted) return
     images.set(src, null)
     const { signal } = abort
-    const request = viewer ? readViewerAsset(viewer, 'board', src.slice(3), signal) : fetchImage(world, board, src.slice(3), signal)
+    const request = loadImage ? loadImage(src.slice(3), signal)
+      : viewer ? readViewerAsset(viewer, 'board', src.slice(3), signal) : fetchImage(world, board, src.slice(3), signal)
     void request.then(blob => createImageBitmap(blob)).then(image => {
       if (signal.aborted) return image.close()
       images.set(src, image)

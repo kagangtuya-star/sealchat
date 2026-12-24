@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"sort"
@@ -115,6 +116,7 @@ type TheaterReplayBeat struct {
 }
 
 type TheaterReplayPageResponse struct {
+	Presentation   *replayPresentationPage    `json:"presentation,omitempty"`
 	PageStartMusic *ReplayMusic               `json:"pageStartMusic,omitempty"`
 	Take           TheaterReplayTakeSummary   `json:"take"`
 	Version        string                     `json:"version"`
@@ -195,6 +197,7 @@ type replayCompiledBeatSkeleton struct {
 }
 
 type replayCompiledTake struct {
+	presentation replayPresentationIndex
 	WorldID      string
 	TakeID       string
 	ChannelID    string
@@ -211,6 +214,7 @@ type replayCompiledTake struct {
 }
 
 type replayDecodedEvent struct {
+	presentation   *replayPresentationEvent
 	Music          *ReplayMusic
 	ID             int64
 	At             time.Time
@@ -691,6 +695,7 @@ func GetTheaterReplayBeats(actorID, worldID, takeID, cursor string, limit int) (
 		}
 
 		return &TheaterReplayPageResponse{
+			Presentation: compiled.presentationPage(startIndex, endIndex, ""),
 			Take: TheaterReplayTakeSummary{
 				ID:          compiled.TakeID,
 				ChannelID:   compiled.ChannelID,
@@ -943,12 +948,31 @@ func compileTheaterReplayTake(db *gorm.DB, worldID, takeID string) (*replayCompi
 	}
 
 	baseState := map[string]json.RawMessage{}
+	presentation := replayPresentationIndex{definitions: map[string]json.RawMessage{}, checkpoints: map[int]map[string]string{}}
+	layers := map[string]string{}
 	placedEvents := make([]replayDecodedEvent, 0, len(rawEvents))
 	for _, ev := range rawEvents {
 		anchorMsgID := eventAnchorByID[ev.ID]
 		decoded, err := decodeReplayEventForCompiler(ev, anchorMsgID)
 		if err != nil {
 			continue
+		}
+		if ev.Kind == replayPresentationKind {
+			var p replayPresentationEvent
+			if json.Unmarshal(ev.Payload, &p) != nil {
+				continue
+			}
+			maps.Copy(presentation.definitions, p.Definitions)
+			if p.Initial {
+				p.apply(layers)
+				continue
+			}
+			p.Definitions = nil
+			decoded.presentation = &p
+			decoded.DecodedPayload, err = json.Marshal(p)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if ev.ID == take.BaseEventID && ev.Kind == model.TheaterReplayEventKindKeyframe {
 			baseState = cloneEntities(decoded.KeyframeMap)
@@ -1050,6 +1074,20 @@ func compileTheaterReplayTake(db *gorm.DB, worldID, takeID string) (*replayCompi
 			}
 			prelude = clusters[len(clusters)-1].Events
 		}
+		// Attach only the leading synchronous cues. Never overtake a recorded
+		// stage change or move a hidden message's effect to a different line.
+		var offset int64
+		if len(prelude) > 0 {
+			offset = prelude[len(prelude)-1].OffsetMs
+		}
+		for len(gaps[i+1]) > 0 {
+			ev := gaps[i+1][0]
+			if ev.presentation == nil || !ev.presentation.OnMessage || ev.AnchorMsgID != msg.ID {
+				break
+			}
+			prelude = append(prelude, TheaterReplayBeatEvent{ID: ev.ID, Kind: ev.Kind, OffsetMs: offset, Payload: ev.DecodedPayload})
+			gaps[i+1] = gaps[i+1][1:]
+		}
 		beatIdx := len(beats)
 		msgBeatIndex[msg.ID] = beatIdx
 		beats = append(beats, replayCompiledBeatSkeleton{
@@ -1108,6 +1146,9 @@ func compileTheaterReplayTake(db *gorm.DB, worldID, takeID string) (*replayCompi
 		beats[idx].StartMusic = music.at(refTimes[idx])
 		if idx%theaterReplayCheckpointStride == 0 {
 			checkpoints[idx] = cloneEntities(curState)
+			if len(presentation.definitions) > 0 {
+				presentation.checkpoints[idx] = maps.Clone(layers)
+			}
 		}
 		beats[idx].StartAudio = computeReplayAudioStateAt(curAudio, refTimes[idx], assetMeta)
 		evList := beats[idx].Prelude
@@ -1117,6 +1158,9 @@ func compileTheaterReplayTake(db *gorm.DB, worldID, takeID string) (*replayCompi
 		for _, ev := range evList {
 			decoded := decodedByID[ev.ID]
 			applyDecodedEventToState(&curState, decoded)
+			if decoded.presentation != nil {
+				decoded.presentation.apply(layers)
+			}
 			if decoded.Kind == model.TheaterReplayEventKindMusic {
 				music = decoded.Music
 			}
@@ -1132,6 +1176,9 @@ func compileTheaterReplayTake(db *gorm.DB, worldID, takeID string) (*replayCompi
 	}
 	if len(beats)%theaterReplayCheckpointStride == 0 {
 		checkpoints[len(beats)] = cloneEntities(curState)
+		if len(presentation.definitions) > 0 {
+			presentation.checkpoints[len(beats)] = maps.Clone(layers)
+		}
 	}
 	var endAudio *TheaterReplayAudioState
 	if len(beats) > 0 {
@@ -1139,6 +1186,7 @@ func compileTheaterReplayTake(db *gorm.DB, worldID, takeID string) (*replayCompi
 	}
 
 	compiled := &replayCompiledTake{
+		presentation: presentation,
 		WorldID:      take.WorldID,
 		TakeID:       take.ID,
 		ChannelID:    take.ChannelID,

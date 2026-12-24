@@ -106,6 +106,7 @@ type TheaterReplayPublicBeat struct {
 }
 
 type TheaterReplayPublicPageResponse struct {
+	Presentation   *replayPresentationPage        `json:"presentation,omitempty"`
 	PageStartMusic *ReplayMusic                   `json:"pageStartMusic,omitempty"`
 	Take           TheaterReplayPublicTakeSummary `json:"take"`
 	Version        string                         `json:"version"`
@@ -445,6 +446,7 @@ func GetPublicTheaterReplayBeats(slug, takeID, cursor string, limit int) (*Theat
 			TotalBeats:     len(compiled.Beats),
 			PageStartIndex: startIndex,
 			PageStartState: projectedState,
+			Presentation:   compiled.presentationPage(startIndex, endIndex, slug),
 			PageStartAudio: projectReplayAudioStateForPublic(pageStartAudio),
 			PageStartMusic: compiled.musicBeforeBeat(startIndex),
 			AudioFormats:   audioFormats,
