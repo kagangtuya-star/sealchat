@@ -1,12 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { NButton, NRadioButton, NRadioGroup, useMessage } from 'naive-ui'
-import { nanoid } from 'nanoid'
 import { useWorldPresentationEditor } from '@/features/presentation/useWorldPresentationEditor'
 import WorldPresentationOverlay from '@/features/presentation/WorldPresentationOverlay.vue'
 import { WORLD_PRESENTATION_MAX_EFFECTS } from '@/features/presentation/world-presentation-config'
 import { compareStageLayersTopToBottom } from '@/views/theater/stage/stage-layer-order'
-import { cloneStageData } from '@/views/theater/stage/stage-editing'
 import type { StageObject } from '@/views/theater/shared/stage-types'
 import { theaterEffectConfigFromObject } from '@/views/theater/effects/theater-effect-types'
 import type { TextEffectControl } from './text-effect-control'
@@ -32,13 +30,6 @@ const edit = (original?: StageObject) => {
     save: editor.storeTextEffect(original),
   })
 }
-const copy = (object: StageObject) => {
-  const next = cloneStageData(object)
-  next.id = nanoid()
-  next.name = `${object.name} 副本`.slice(0, 80)
-  next.transform.order = editor.createTextEffect().transform.order
-  void editor.storeTextEffect()(next)
-}
 const previewIds = computed(() => previewPlaybacks.value.map(item => item.effectId))
 const send = async (action: 'play' | 'stop', id: string) => {
   if (sending.value) return
@@ -63,7 +54,7 @@ const send = async (action: 'play' | 'stop', id: string) => {
     <TextEffectList v-else :items="items" :busy="!canEdit || saving" :full="draft.effects.length >= WORLD_PRESENTATION_MAX_EFFECTS" :can-play="!sending"
       :preview-ids="previewIds" :stop-title="`停止${scopeName}的现场播放`" @stop-preview="editor.stopPreviewEffect"
       :play-title="`播放给${scopeName}`" empty="还没有世界特效文字"
-      @create="edit()" @edit="edit" @copy="copy" @remove="editor.removeTextEffect" @preview="editor.previewEffect" @play="send('play', $event)" @stop="send('stop', $event)" />
+      @create="edit()" @edit="edit" @copy="editor.copyTextEffect($event)" @remove="editor.removeTextEffect" @preview="editor.previewEffect" @play="send('play', $event)" @stop="send('stop', $event)" />
     <WorldPresentationOverlay :world-id="control.worldId" :playbacks="previewPlaybacks" text-scope="local" />
   </div>
 </template>

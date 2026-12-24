@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { NButton, NIcon, NInput, NInputNumber, NSelect, NSwitch, useDialog, useMessage } from 'naive-ui'
 import { Copy, Plus, Trash, X } from '@vicons/tabler'
 import { nanoid } from 'nanoid'
-import { choiceOf, composition, labels, layerRecord, layers, templateIssue, type Catalog, type Composition, type Layer, type Selection } from './composition'
+import { choiceOf, composition, effectTargets, labels, layerRecord, layers, templateIssue, type Catalog, type Composition, type Layer, type Selection } from './composition'
 import type { WorldPresentationConfig } from './world-presentation-config'
 import type { WorldPresentationLiveControl } from './world-presentation-runtime'
 import PresentationPreview from './PresentationPreview.vue'
@@ -29,7 +29,8 @@ const options = [
   { label: '保持不变', value: 'keep' }, { label: '指定资源', value: 'set' },
   { label: '关闭', value: 'off' }, { label: '恢复默认', value: 'default' },
 ]
-const effects = computed(() => props.config.effects.map(e => ({ label: e.name, value: e.id, disabled: !e.visible })))
+const effects = computed(() => effectTargets(props.config.effects).map(e =>
+  e.text ? { ...e, label: `特效文字 · ${e.label}` } : e))
 function open(id: string) { search.value = ''; selected.value = id }
 function create(mode: 'new' | 'copy' | 'capture') {
   if (!props.canEdit || items.value.length >= 64) { message.warning('最多保存 64 个演出模板'); return }

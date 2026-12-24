@@ -28,7 +28,6 @@ import type { TheaterPanelFolder, TheaterPanelItem } from './theater-panel-organ
 import { useTheaterPointerSort, type TheaterPointerDrag, type TheaterPointerTarget } from './useTheaterPointerSort'
 import TheaterEffectWebCodeEditor from './TheaterEffectWebCodeEditor.vue'
 import {
-  createDefaultTheaterEffectConfig,
   isTheaterEffectObject,
   setTheaterEffectConfig,
   theaterBuiltinEffectThemes,
@@ -153,12 +152,20 @@ watch(
 )
 
 const themeOptions = theaterBuiltinEffectThemes.map((theme) => ({ label: theme, value: theme }))
-const kindOptions = computed(() => [
+const kindOptions = [
   { label: '内置特效', value: 'builtin' },
   { label: '媒体', value: 'media' },
   { label: '网页代码', value: 'web' },
-  ...(props.textEffects ? [{ label: '文字', value: 'text' }] : []),
-])
+]
+const textSummaries = computed(() => {
+  const summaries = new Map<string, string>()
+  if (props.textEffects) for (const object of effects.value) {
+    const effect = theaterEffectConfigFromObject(object)
+    if (effect.kind === 'text') summaries.set(object.id,
+      `${object.visible ? '已启用' : '已停用'} · ${effect.durationMs / 1000} 秒 · ${effect.keywords.join('、') || '无关键词'}`)
+  }
+  return summaries
+})
 const effectKindLabels: Record<TheaterEffectKind, string> = { builtin: '内置特效', media: '媒体特效', web: '网页代码特效', text: '特效文字' }
 const effectKindIcons = { builtin: Stars, media: Photo, web: Code, text: LetterT }
 const effectKindIcon = (object: StageObject) => effectKindIcons[theaterEffectConfigFromObject(object).kind]
@@ -401,7 +408,6 @@ const removeSelectedEffect = () => {
 
 const changeKind = (kind: TheaterEffectKind) => editConfig('修改特效类型', (next) => {
   next.kind = kind
-  if (kind === 'text') next.text ??= createDefaultTheaterEffectConfig('text').text
 })
 
 const updateKeywords = (value: string) => editConfig('修改特效关键词', (next) => {
@@ -546,7 +552,11 @@ const handleAudioInput = (event: Event) => {
         >
           <button v-if="adapter.scene" class="theater-pointer-sort-handle" type="button" aria-label="拖拽特效排序" @pointerdown="beginEffectSort($event, object.id)" @pointermove="pointerSort.move" @pointerup="pointerSort.end" @pointercancel="pointerSort.cancel"><n-icon><GripVertical /></n-icon></button>
           <n-checkbox :checked="checkedEffectIds.includes(object.id)" @update:checked="$event ? checkedEffectIds.push(object.id) : checkedEffectIds = checkedEffectIds.filter(id => id !== object.id)" />
-          <button type="button" class="theater-effect-row__select" @click="selectEffect(object)"><n-icon :component="effectKindIcon(object)" /><span>{{ object.name }}</span><small>{{ theaterEffectConfigFromObject(object).keywords.length }}</small></button>
+          <button type="button" class="theater-effect-row__select" @click="selectEffect(object)">
+            <n-icon :component="effectKindIcon(object)" />
+            <span>{{ object.name }}<small v-if="textSummaries.has(object.id)" class="text-summary" :title="textSummaries.get(object.id)">{{ textSummaries.get(object.id) }}</small></span>
+            <small v-if="!textSummaries.has(object.id)">{{ theaterEffectConfigFromObject(object).keywords.length }}</small>
+          </button>
           <button v-if="canEdit && adapter.scene" type="button" class="theater-effect-row__icon" :aria-label="adapter.scene.isFixed(object.id) ? '改为仅当前场景生效' : '设为跨场景生效'" :title="adapter.scene.isFixed(object.id) ? '跨场景：已启用' : '跨场景：未启用'" @click="setEffectCrossScene(object, !adapter.scene.isFixed(object.id))"><n-icon :component="adapter.scene.isFixed(object.id) ? Pinned : Pin" /></button>
           <button v-if="canEdit" type="button" class="theater-effect-row__icon" @click="toggleEffectVisibility(object)"><n-icon :component="object.visible ? Eye : EyeOff" /></button>
         </div>
@@ -567,11 +577,18 @@ const handleAudioInput = (event: Event) => {
     />
 
     <div v-if="selectedEffect && config" class="theater-effect-editor">
-      <label>名称</label>
-      <n-input :value="selectedEffect.name" size="small" maxlength="512" :disabled="!canEdit" @update:value="value => adapter.edit('修改特效名称', [selectedEffect!.id], object => { object.name = value })" />
-
-      <label>类型</label>
-      <n-select :value="config.kind" :options="kindOptions" size="small" @update:value="changeKind" />
+      <template v-if="config.kind === 'text'">
+        <label>特效文字</label>
+        <n-button size="small" type="primary" secondary :disabled="!canEdit" @click="emit('editText', selectedEffect)">
+          <template #icon><n-icon><LetterT /></n-icon></template>编辑文字与演出
+        </n-button>
+      </template>
+      <template v-else>
+        <label>名称</label>
+        <n-input :value="selectedEffect.name" size="small" maxlength="512" :disabled="!canEdit" @update:value="value => adapter.edit('修改特效名称', [selectedEffect!.id], object => { object.name = value })" />
+        <label>类型</label>
+        <n-select :value="config.kind" :options="kindOptions" size="small" @update:value="changeKind" />
+      </template>
 
       <label>关键词</label>
       <n-input
@@ -593,8 +610,8 @@ const handleAudioInput = (event: Event) => {
         @change="updateTargetActorName"
       />
 
-      <label>持续时间</label>
-      <n-input-number :value="config.durationMs" :min="300" :max="30000" :step="100" @update:value="value => value !== null && editConfig('修改特效时长', next => { next.durationMs = value })" />
+      <label v-if="config.kind !== 'text'">持续时间</label>
+      <n-input-number v-if="config.kind !== 'text'" :value="config.durationMs" :min="300" :max="30000" :step="100" @update:value="value => value !== null && editConfig('修改特效时长', next => { next.durationMs = value })" />
       <n-checkbox v-if="config.kind !== 'text'" class="theater-effect-editor__option" :checked="config.fadeOut" @update:checked="value => editConfig('修改特效渐变', next => { next.fadeOut = value })">结束时渐变不可见</n-checkbox>
 
       <label>冷却时间</label>
@@ -610,14 +627,6 @@ const handleAudioInput = (event: Event) => {
         </div>
       </template>
 
-      <template v-if="config.kind === 'text'">
-        <label>文字内容</label>
-        <div class="theater-effect-media-row">
-          <n-button size="small" type="primary" secondary :disabled="!canEdit" @click="emit('editText', selectedEffect)">
-            <template #icon><n-icon><LetterT /></n-icon></template>编辑文字与演出
-          </n-button>
-        </div>
-      </template>
       <label v-if="hasMediaField">媒体</label>
       <div v-if="hasMediaField" class="theater-effect-media-row">
         <n-input v-if="!adapter.scene" :key="`${selectedEffect.id}:${config.media?.url || selectedEffect.image?.url || ''}`" :default-value="config.media?.url || selectedEffect.image?.url || ''" size="small" clearable maxlength="8192" placeholder="图片或视频地址" :disabled="!canEdit" @change="value => emit('mediaUrl', selectedEffect!.id, value, config?.media?.mimeType?.startsWith('video/') === true)" />
@@ -742,7 +751,7 @@ const handleAudioInput = (event: Event) => {
       </template>
 
       <div class="theater-effect-actions">
-        <n-button size="small" secondary @click="adapter.preview(selectedEffect)"><template #icon><n-icon><PlayerPlay /></n-icon></template>测试</n-button>
+        <n-button size="small" secondary @click="adapter.preview(selectedEffect)"><template #icon><n-icon><PlayerPlay /></n-icon></template>{{ config.kind === 'text' ? '本地预览' : '测试' }}</n-button>
         <n-button size="small" quaternary :disabled="!canEdit" @click="adapter.move(selectedEffect.id, 1)"><template #icon><n-icon><ArrowUp /></n-icon></template></n-button>
         <n-button size="small" quaternary :disabled="!canEdit" @click="adapter.move(selectedEffect.id, -1)"><template #icon><n-icon><ArrowDown /></n-icon></template></n-button>
         <n-button v-if="canEdit" size="small" type="error" secondary @click="removeSelectedEffect"><template #icon><n-icon><Trash /></n-icon></template>删除</n-button>
@@ -793,6 +802,7 @@ const handleAudioInput = (event: Event) => {
 .theater-effect-row__select { min-width: 0; flex: 1; display: flex; align-items: center; gap: 7px; padding: 7px 9px; border: 0; color: inherit; background: transparent; text-align: left; cursor: pointer; }
 .theater-effect-row__select span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .theater-effect-row__select small { color: var(--sc-text-secondary); }
+.text-summary { display: block; overflow: hidden; text-overflow: ellipsis; }
 .theater-effect-row__icon { width: 32px; height: 32px; border: 0; color: inherit; background: transparent; cursor: pointer; }
 .theater-effect-row__icon.is-mixed { opacity: .55; }
 .theater-effect-row__icon.is-danger { color: #f87171; }
@@ -810,7 +820,7 @@ const handleAudioInput = (event: Event) => {
 .theater-effect-audio-error { grid-column: 1 / -1; margin: 0; color: #f87171; font-size: 11px; }
 .theater-effect-colors { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
 .theater-effect-colors label { display: grid; gap: 4px; color: var(--sc-text-secondary); font-size: 11px; }
-.theater-effect-actions { grid-column: 1 / -1; justify-content: flex-end; padding-top: 4px; }
+.theater-effect-actions { grid-column: 1 / -1; justify-content: flex-end; flex-wrap: wrap; padding-top: 4px; }
 .theater-effect-panel-content.is-split { display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); grid-template-rows: auto auto auto minmax(0, 1fr); }
 .is-split > .theater-effect-filter { grid-area: 1 / 1; }
 .is-split > .theater-effect-add-row { grid-area: 2 / 1; }

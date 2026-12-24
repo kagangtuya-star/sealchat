@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { NAlert, NButton, NEmpty, NIcon, NRadioButton, NRadioGroup, NSpin, NTab, NTabs, useDialog, useThemeVars } from 'naive-ui'
 import { useMediaQuery } from '@vueuse/core'
-import { Bolt, DeviceFloppy, Maximize, Minimize, PlayerPlay, PlayerStop, Stars } from '@vicons/tabler'
+import { Bolt, Copy, DeviceFloppy, Maximize, Minimize, PlayerPlay, PlayerStop, Stars } from '@vicons/tabler'
 import { urlBase } from '@/stores/_config'
 import TheaterEffectPanel from '@/views/theater/effects/TheaterEffectPanel.vue'
 import TheaterEffectPositionAdjuster from '@/views/theater/effects/TheaterEffectPositionAdjuster.vue'
@@ -72,7 +72,7 @@ const capture = () => layerRecord<Selection>(key => {
   return presetId ? { mode: 'set', presetId } : { mode: 'default' }
 })
 const preview = useCompositionPreview(editor, capture, () => props.live?.scene)
-watch(() => props.live?.scope, preview.stop)
+watch([() => props.live?.scope, () => props.live?.channelId], preview.stop)
 function references(kind: Layer, id: string) {
   return [
     ...(draft.value.templates || []).filter(t => t.layers[kind].presetId === id).map(t => t.name),
@@ -150,6 +150,9 @@ const handleMediaInput = (event: Event) => {
 }
 
 let closeTextEditor: (() => void) | undefined
+const copyText = async (object: StageObject) => {
+  if (await editor.copyTextEffect(object) && !dirty.value) emit('saved', editor.revision.value)
+}
 const editText = (object?: StageObject) => {
   if (!canEdit.value) return
   preview.stop()
@@ -328,8 +331,18 @@ defineExpose({
                 @update-media-position="position => updateEffectMediaPosition(object.id, position)"
               />
             </template>
-            <template v-if="live" #actions="{ object }">
+            <template #actions="{ object }">
+              <n-button v-if="canEdit && theaterEffectConfigFromObject(object).kind === 'text'" size="small" secondary
+                :disabled="draft.effects.length >= WORLD_PRESENTATION_MAX_EFFECTS" @click="copyText(object)">
+                <template #icon><n-icon><Copy /></n-icon></template>复制
+              </n-button>
+              <n-button v-if="live?.activeEffects.includes(object.id)" size="small" secondary
+                @click="live.play('effect', object.id, 'stop')">
+                <template #icon><n-icon><PlayerStop /></n-icon></template>
+                {{ live.scope === 'world' ? '停止世界播放' : '停止频道播放' }}
+              </n-button>
               <n-button
+                v-if="live"
                 size="small"
                 type="primary"
                 secondary

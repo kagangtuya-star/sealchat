@@ -5,6 +5,14 @@ import type { WorldGlassPreset } from '@/composables/useWorldGlassBackground'
 import type { ParticlePreset } from '@/features/scene-overlay/particles'
 import type { ScreenDraft } from '@/features/screen-drawing/types'
 import type { WorldPresentationConfig } from './world-presentation-config'
+import { theaterEffectConfigFromObject } from '@/views/theater/effects/theater-effect-types'
+
+export function effectTargets(effects: WorldPresentationConfig['effects']) {
+  return effects.map(e => ({
+    label: e.name, value: e.id, disabled: !e.visible,
+    text: theaterEffectConfigFromObject(e).kind === 'text',
+  }))
+}
 
 export const layers = ['background', 'foreground', 'particles', 'board'] as const
 export type Layer = typeof layers[number]

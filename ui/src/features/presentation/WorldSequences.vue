@@ -1,27 +1,38 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef } from 'vue'
-import { NButton, NDropdown, NEmpty, NIcon, NInput, NInputNumber, NSelect, NSwitch, useDialog } from 'naive-ui'
+import { NButton, NDropdown, NEmpty, NIcon, NInput, NInputNumber, NSelect, NSwitch, useDialog, useMessage } from 'naive-ui'
 import { ArrowDown, ArrowUp, Bolt, Copy, GripVertical, PlayerPlay, Plus, Trash } from '@vicons/tabler'
 import { nanoid } from 'nanoid'
 import TheaterSequenceEditor from '@/views/theater/sequences/TheaterSequenceEditor.vue'
 import { createDefaultTheaterSequence, type TheaterSequence } from '@/views/theater/sequences/theater-sequence-types'
 import { cloneStageData } from '@/views/theater/stage/stage-editing'
 import { STAGE_SEQUENCE_MAX_STEPS } from '@/views/theater/shared/stage-actions'
-import { actionOf, choiceOf, isLayer, labels, layers, sequenceIssue, type Catalog, type Choice, type StepKind, type WorldSequence, type WorldStep } from './composition'
+import { actionOf, choiceOf, effectTargets, isLayer, labels, layers, sequenceIssue, type Catalog, type Choice, type StepKind, type WorldSequence, type WorldStep } from './composition'
 import type { WorldPresentationConfig } from './world-presentation-config'
-import type { WorldPresentationLiveControl } from './world-presentation-runtime'
+import { canTriggerSequence, type WorldPresentationLiveControl } from './world-presentation-runtime'
 
 const props = defineProps<{ config: WorldPresentationConfig; catalog: Catalog; canEdit: boolean; live?: WorldPresentationLiveControl }>()
 const emit = defineEmits<{ change: [items: WorldSequence[]]; preview: [item: WorldSequence] }>()
 const dialog = useDialog()
+const message = useMessage()
 const search = ref('')
 const show = ref(false)
 const editing = shallowRef<TheaterSequence | null>(null)
 const steps = ref<WorldStep[]>([])
 const allow = ref(false)
 const drag = ref(-1)
-const kinds: StepKind[] = ['template', ...layers, 'effect', 'wait']
-const actions = kinds.map(key => ({ key, label: labels[key] }))
+type EditorKind = StepKind | 'textEffect'
+const kinds: EditorKind[] = ['template', ...layers, 'effect', 'textEffect', 'wait']
+const editorLabels = { ...labels, textEffect: '特效文字' }
+const actions = kinds.map(key => ({ key, label: editorLabels[key] }))
+const effects = computed(() => effectTargets(props.config.effects))
+// Without a target ID the editor cannot infer the category from the saved action.
+const pendingText = ref(new Set<string>())
+function editorKind(step: WorldStep, c: Choice): EditorKind {
+  if (c.kind !== 'effect') return c.kind
+  const text = c.targetId ? effects.value.some(e => e.value === c.targetId && e.text) : pendingText.value.has(step.id)
+  return text ? 'textEffect' : 'effect'
+}
 // The editor clips its contents. Anchor popups to the viewport (or fullscreen root).
 const picker = { to: true, menuProps: { class: 'wp-composition-picker' } }
 const dropdown = {
@@ -35,10 +46,11 @@ const missing = computed(() => rows.value.findIndex(({ c }) => c && (c.mode === 
 const issue = computed(() => missing.value >= 0 ? `请为第 ${missing.value + 1} 步选择目标` :
   editing.value && steps.value.length ? sequenceIssue({ ...editing.value, enabled: true, steps: steps.value }, props.config, props.catalog) : '')
 const full = computed(() => steps.value.length >= STAGE_SEQUENCE_MAX_STEPS)
-const changesScene = computed(() => rows.value.some(({ c, step }) => c && !step.disabled && c.kind !== 'wait' && !(c.kind === 'effect' && c.mode === 'set')))
+const changesScene = computed(() => editing.value && !canTriggerSequence({ ...editing.value, steps: steps.value, allowLiveChanges: false }))
 function open(item: WorldSequence = createDefaultTheaterSequence()) {
   if (!props.canEdit) return
   editing.value = { ...item, steps: [] }
+  pendingText.value.clear()
   steps.value = cloneStageData(item.steps)
   allow.value = !!item.allowLiveChanges
   show.value = true
@@ -54,9 +66,9 @@ function remove(s: WorldSequence) {
   dialog.warning({ title: '删除序列', content: `删除「${s.name}」？`, positiveText: '删除', negativeText: '取消',
     onPositiveClick: () => emit('change', props.config.sequences.filter(item => item.id !== s.id)) })
 }
-function targets(k: StepKind) {
+function targets(k: EditorKind) {
   if (k === 'template') return (props.config.templates || []).map(t => ({ label: t.name, value: t.id, disabled: !t.enabled }))
-  if (k === 'effect') return props.config.effects.map(e => ({ label: e.name, value: e.id, disabled: !e.visible }))
+  if (k === 'effect' || k === 'textEffect') return effects.value.filter(e => e.text === (k === 'textEffect'))
   return isLayer(k) ? props.catalog[k].map(p => ({ label: p.name, value: p.id, disabled: false })) : []
 }
 function modes(k: StepKind) {
@@ -64,10 +76,17 @@ function modes(k: StepKind) {
   if (k === 'effect') return [{ label: '播放', value: 'set' }, { label: '停止', value: 'stop' }]
   return [{ label: k === 'board' ? '展示' : '切换', value: 'set' }, { label: k === 'board' ? '收起' : '关闭', value: 'off' }, { label: '恢复默认', value: 'default' }]
 }
-function make(kind: StepKind): WorldStep {
-  const choice: Choice = { kind, mode: kind === 'wait' ? 'wait' : 'set',
+function make(kind: EditorKind, id = nanoid()): WorldStep {
+  const choice: Choice = { kind: kind === 'textEffect' ? 'effect' : kind, mode: kind === 'wait' ? 'wait' : 'set',
     targetId: targets(kind).find(p => !p.disabled)?.value || '', transitionMs: 0 }
-  return { id: nanoid(), sceneId: null, action: actionOf(choice), timing: kind === 'wait' ? { mode: 'delay', delayMs: 1000 } : { mode: 'after' } }
+  if (kind === 'textEffect' && !choice.targetId) pendingText.value.add(id)
+  else pendingText.value.delete(id)
+  return { id, sceneId: null, action: actionOf(choice), timing: kind === 'wait' ? { mode: 'delay', delayMs: 1000 } : { mode: 'after' } }
+}
+function duplicate(step: WorldStep, i: number) {
+  const id = nanoid()
+  if (pendingText.value.has(step.id)) pendingText.value.add(id)
+  steps.value.splice(i + 1, 0, { ...cloneStageData(step), id })
 }
 function add(key: string | number, at = steps.value.length) {
   const kind = kinds.find(k => k === key)
@@ -83,7 +102,7 @@ function change(step: WorldStep, patch: Partial<Choice>) {
   if (!prev) return
   const next = { ...prev, ...patch }
   if (next.mode !== 'set' && next.mode !== 'stop') next.targetId = ''
-  else if (!next.targetId) next.targetId = targets(next.kind).find(p => !p.disabled)?.value || ''
+  else if (!next.targetId) next.targetId = targets(editorKind(step, next)).find(p => !p.disabled)?.value || ''
   step.action = actionOf(next)
 }
 function extra(key: string | number, sequence: TheaterSequence, step: WorldStep, i: number) {
@@ -93,6 +112,8 @@ function extra(key: string | number, sequence: TheaterSequence, step: WorldStep,
 }
 function test(sequence: TheaterSequence, i = 0, single = false) {
   const item = assembled(sequence, steps.value.slice(i, single ? i + 1 : undefined))
+  const problem = sequenceIssue({ ...item, enabled: true }, props.config, props.catalog)
+  if (problem) { message.warning(problem); return }
   if (single) { item.loopCount = 1; item.steps[0].timing = { mode: 'after' } }
   emit('preview', item)
 }
@@ -136,15 +157,18 @@ defineExpose({ openSequence(id: string) { const item = props.config.sequences.fi
             </NDropdown>
           </div>
           <small v-if="issue" role="alert">{{ issue }}</small>
+          <small v-else-if="sequence.enabled && sequence.triggers.some(t => t.type === 'message' && t.keywords.length) && steps.length">
+            {{ changesScene && !allow ? '未授权关键词触发，仅可手动执行。' : '可由消息关键词触发。' }}
+          </small>
           <div v-for="({step, c}, i) in rows" :key="step.id" class="step" :class="{ sync: step.timing.mode === 'sync', muted: step.disabled }"
             @dragover.prevent @drop.prevent="move(drag, i)">
             <span draggable="true" class="grip" @dragstart="drag = i" @dragend="drag = -1"><NIcon :component="GripVertical" />{{ i+1 }}</span>
             <template v-if="c">
-              <NSelect size="small" v-bind="picker" :options="actions.map(a => ({ label:a.label, value:a.key }))" :value="c.kind"
-                @update:value="steps[i] = { ...make($event), id: step.id, disabled: step.disabled, ...($event !== 'wait' ? { timing: step.timing } : {}) }" />
+              <NSelect size="small" v-bind="picker" :options="actions.map(a => ({ label:a.label, value:a.key }))" :value="editorKind(step, c)"
+                @update:value="steps[i] = { ...make($event, step.id), disabled: step.disabled, ...($event !== 'wait' ? { timing: step.timing } : {}) }" />
               <NSelect v-if="c.kind !== 'wait'" size="small" v-bind="picker" :value="c.mode" :options="modes(c.kind)" @update:value="change(step, { mode: $event })" />
               <NSelect v-if="c.mode === 'set' || c.mode === 'stop'" class="target" filterable size="small" v-bind="picker" :value="c.targetId || null"
-                :options="targets(c.kind)" :placeholder="`选择${labels[c.kind]}`" @update:value="change(step, { targetId: $event })" />
+                :options="targets(editorKind(step, c))" :placeholder="`选择${editorLabels[editorKind(step, c)]}`" @update:value="change(step, { targetId: $event })" />
               <span v-else class="target" />
               <NInputNumber v-if="isLayer(c.kind) && c.transitionMs > 0" size="small" :value="c.transitionMs" :min="0" :max="5000" :step="100"
                 :precision="0" title="淡入时长（毫秒）" @update:value="change(step, { transitionMs: $event ?? 0 })"><template #suffix>ms</template></NInputNumber>
@@ -159,7 +183,7 @@ defineExpose({ openSequence(id: string) { const item = props.config.sequences.fi
               <NButton quaternary size="tiny" title="预览此步" :disabled="!c || step.disabled || c.kind === 'wait'" @click="test(sequence, i, true)"><NIcon :component="PlayerPlay" /></NButton>
               <NButton quaternary size="tiny" title="上移" :disabled="!i" @click="move(i,i-1)"><NIcon :component="ArrowUp" /></NButton>
               <NButton quaternary size="tiny" title="下移" :disabled="i === steps.length-1" @click="move(i,i+1)"><NIcon :component="ArrowDown" /></NButton>
-              <NButton quaternary size="tiny" title="复制" :disabled="full" @click="steps.splice(i+1,0,{ ...cloneStageData(step), id:nanoid() })"><NIcon :component="Copy" /></NButton>
+              <NButton quaternary size="tiny" title="复制" :disabled="full" @click="duplicate(step, i)"><NIcon :component="Copy" /></NButton>
               <NDropdown v-bind="dropdown" :options="[{ key:'test', label:'从此步开始预览' }, ...(c && isLayer(c.kind) && c.mode !== 'off' ? [{ key:'fade', label:c.transitionMs ? '取消淡入' : '设置淡入' }] : []),
                 ...actions.map(a => ({ ...a, label:`插入${a.label}`, disabled: full }))]"
                 @select="key => extra(key,sequence,step,i)">

@@ -266,16 +266,21 @@ export const useWorldPresentationEditor = (worldId: string) => {
           })
         })
         if (!copy || lifetime.signal.aborted) return false
-        const next = cloneStageData(object)
-        next.id = nanoid()
-        next.name = `${object.name} 副本`.slice(0, 80)
-        next.transform.order = createTextEffect().transform.order
-        return storeTextEffect()(next, uploaded)
+        return copyTextEffect(object, uploaded)
       }
       if (ok && drafted) uploaded.forEach(id => pendingMediaResourceIds.add(id))
       return ok
     }
     return write
+  }
+
+  const copyTextEffect = (object: StageObject, uploaded: readonly string[] = []): Promise<boolean> => {
+    const next = cloneStageData(object)
+    const fresh = createTextEffect()
+    next.id = fresh.id
+    next.name = `${object.name} 副本`.slice(0, 80)
+    next.transform.order = fresh.transform.order
+    return storeTextEffect()(next, uploaded)
   }
 
   const createTextEffect = () => createWorldEffect(nanoid(), 'text',
@@ -364,6 +369,7 @@ export const useWorldPresentationEditor = (worldId: string) => {
     update,
     removeTextEffect,
     storeTextEffect,
+    copyTextEffect,
     createTextEffect,
     setMedia,
     uploadMedia,
