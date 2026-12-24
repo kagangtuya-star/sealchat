@@ -40,6 +40,7 @@ import {
 import type { PerformanceCommandType } from '@/utils/tiptap-performance-node';
 import { normalizeTextEffectTemplateId } from '@/utils/text-effect-template-id';
 import { textEffectTemplates, textEffectWorldKey } from '@/features/text-effect-template';
+import { createTextEffectPreviewPlugin } from '@/features/text-effect-template/editor';
 import PerformanceEffectPreview from './PerformanceEffectPreview.vue';
 import TableMenu from '@/components/rich-text/TableMenu.vue';
 import { MessageCircle } from '@vicons/tabler';
@@ -1963,7 +1964,9 @@ const initEditor = async () => {
         }),
         Spoiler,
         Ruby,
-        Performance,
+        Performance.extend({
+          addProseMirrorPlugins: () => [createTextEffectPreviewPlugin(performanceTemplateWorld?.value)],
+        }),
         PerformanceCommand,
         MessageAction,
         TextAlign.configure({

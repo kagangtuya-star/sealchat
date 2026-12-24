@@ -13,7 +13,8 @@ const latin = /^[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{Nd}\p{M}'
 // Letters of these scripts change shape next to each other, so they are never split inside a word.
 const joined = /[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Mongolian}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Tamil}\p{Script=Telugu}\p{Script=Thai}\p{Script=Khmer}\p{Script=Myanmar}\p{Script=Tibetan}]/u
 const segmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null
-const graphemes = (text: string) => segmenter ? Array.from(segmenter.segment(text), (item) => item.segment) : Array.from(text)
+export const textEffectPieces = (chunk: string) => joined.test(chunk) ? [chunk]
+  : segmenter ? Array.from(segmenter.segment(chunk), (item) => item.segment) : Array.from(chunk)
 
 export interface TextEffectReference { kind: 'inline' | 'stage', id: string }
 
@@ -42,7 +43,7 @@ export const createTextEffectChars = (text: string, references: TextEffectRefere
   for (const chunk of text.split(/(\s+)/)) {
     if (!chunk) continue
     if (/^\s/.test(chunk)) { result.append(chunk); continue }
-    const pieces = joined.test(chunk) ? [chunk] : graphemes(chunk)
+    const pieces = textEffectPieces(chunk)
     let group: string[] = []
     const flush = () => {
       const nodes = group.map((piece) => createChar(piece, references))
