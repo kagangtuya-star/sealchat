@@ -429,7 +429,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <NModal v-model:show="showText" preset="card" title="特效文字" :trap-focus="!textEffectEditorRequest"
+  <!-- Keep the focus trap mounted: toggling it remounts the panel and cancels its editor request. -->
+  <NModal v-model:show="showText" preset="card" title="特效文字"
     :close-on-esc="!textEffectEditorRequest" style="width:min(640px, 96vw); max-width:96vw; max-height:92dvh; overflow:auto">
     <TextEffectPanel v-if="showText" />
   </NModal>
