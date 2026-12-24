@@ -8,6 +8,8 @@ import { useScreenOverlayStore } from '@/features/screen-overlay/store';
 import type { GlassBackgroundChannelNode } from '@/views/chat/components/glassBackgroundTypes';
 import { useParticles, visibleParticles } from './particles';
 import { liveScene } from '@/features/presentation/scene';
+import { usePersonalTextEffects } from '@/features/text-effect/text-effect-personal';
+import { bodyTextLayer, hiddenTextEffects, textEffectTool, visibleTextEffects } from '@/features/text-effect/text-effect-layer';
 
 export const scenePanelOpen = ref(false);
 export const sceneChannels = shallowRef<GlassBackgroundChannelNode[]>();
@@ -57,8 +59,9 @@ export function useSceneOverlayRuntime() {
       (route.name === 'embed' && route.query.mode !== 'theater')));
   foregroundWorld.useRuntime(() => active.value ? user.info.id : '');
   useParticles(() => active.value ? user.info.id : '');
+  usePersonalTextEffects(() => active.value ? user.info.id : '');
   watch(() => active.value ? user.info.id : '', (id, _, cleanup) => {
-    scenePanelOpen.value = temporarilyHidden.value = false;
+    scenePanelOpen.value = temporarilyHidden.value = hiddenTextEffects.value = false;
     if (!id) { restore(null); return; }
     const key = `sealchat.glass-foreground.v1:${id}`;
     try { restore(localStorage.getItem(key)); } catch { restore(null); }
@@ -93,10 +96,12 @@ export function useSceneOverlayRuntime() {
     });
   }, { immediate: true });
   const topLevel = computed(() => active.value && route.name !== 'embed' && window === window.parent);
+  // Text plays on its own: it needs neither a persistent layer nor a chat route (world settings previews).
+  const text = computed(() => window === window.parent && !bodyTextLayer.value && (visibleTextEffects.value.length > 0 || !!textEffectTool.value));
   watch([topLevel, () => user.info.id, scenePanelOpen,
-    () => !independentPanes.value && (visibleParticles.value.length > 0 || (!temporarilyHidden.value && effective.value.enabled && !!effective.value.attachmentId))],
-  ([enabled, , panel, render]) => {
-    if (enabled && (panel || render)) overlay.open('scene-overlay', { input: 'passthrough' });
+    () => !independentPanes.value && (visibleParticles.value.length > 0 || (!temporarilyHidden.value && effective.value.enabled && !!effective.value.attachmentId)), text],
+  ([enabled, , panel, render, playing]) => {
+    if ((enabled && (panel || render)) || playing) overlay.open('scene-overlay', { input: 'passthrough' });
     else void overlay.close('scene-overlay');
   }, { immediate: true, flush: 'post' });
   onBeforeUnmount(() => { void overlay.close('scene-overlay'); });

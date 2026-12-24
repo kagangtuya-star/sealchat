@@ -10,6 +10,9 @@ import WorldPresentationHost from '@/features/presentation/WorldPresentationHost
 import GlassBackgroundPanel from '@/views/chat/components/GlassBackgroundPanel.vue';
 import { scenePanelOpen, sceneChannels, temporarilyHidden } from '@/features/scene-overlay/foreground';
 import { hiddenParticles, invalidateParticles } from '@/features/scene-overlay/particles';
+import { hiddenTextEffects, receiveTextPlaybacks, setPaneTextEffects } from '@/features/text-effect/text-effect-layer';
+import { createTextImageResolver } from '@/features/text-effect/text-effect-media';
+import { TEXT_EFFECT_COMMAND, TEXT_EFFECT_PLAYBACKS, TEXT_EFFECT_RESULT, textEffectControl, type TextEffectControl } from '@/features/text-effect/text-effect-control';
 import SplitHeader from '@/views/split/components/SplitHeader.vue';
 import SplitChannelSidebar, { type PaneId, type SplitChannelNode } from '@/views/split/components/SplitChannelSidebar.vue';
 import { replaceChannelTitle } from '@/stores/utils';
@@ -374,6 +377,7 @@ const framePresentation = computed(() => ({
   'data-presentation-effects': JSON.stringify(sharedHost.value?.worldEffects ?? []),
   'data-hide-particles': hiddenParticles.value ? '' : undefined,
   'data-hide-foreground': temporarilyHidden.value ? '' : undefined,
+  'data-hide-text': hiddenTextEffects.value ? '' : undefined,
 }));
 const notifyLayout = () => window.dispatchEvent(new Event('presentation-frames'));
 const glassContextPane = computed<PaneState | null>(() => {
@@ -516,6 +520,43 @@ const postToPane = (paneId: PaneId, payload: any) => {
   return true;
 };
 
+// The scene panel lives in this window, but only a pane is connected to its channel.
+const textCommands = new Map<string, { paneId: PaneId; finish: (ok: boolean) => void }>();
+let textCommandSeq = 0;
+const textControl = computed<TextEffectControl | null>(() => {
+  const { id, worldId, channelId, worldName, channelName, presentationEnabled } = activePane.value;
+  if (activePane.value.mode !== 'chat' || !presentationEnabled || !worldId || !channelId) return null;
+  const send = (scope: 'world' | 'channel', effectId: string, revision: string, mode?: 'stop') => new Promise<boolean>(resolve => {
+    const requestId = `text-${++textCommandSeq}`;
+    const finish = (ok: boolean) => {
+      clearTimeout(timer);
+      textCommands.delete(requestId);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(false), 15000);
+    textCommands.set(requestId, { paneId: id, finish });
+    if (!postToPane(id, { type: TEXT_EFFECT_COMMAND, requestId, worldId, channelId, scope, effectId, revision, mode })) finish(false);
+  });
+  return {
+    worldId, channelId, worldName: worldName || worldId, channelName: channelName || channelId,
+    play: (scope, effectId, revision) => send(scope, effectId, revision),
+    stop: (scope, effectId, revision) => send(scope, effectId, revision, 'stop'),
+  };
+});
+watch(textControl, value => { textEffectControl.value = value; }, { immediate: true });
+for (const pane of [paneA, paneB]) {
+  watch(() => [pane.iframeKey, pane.mode, pane.worldId, pane.channelId], () => {
+    setPaneTextEffects(`pane-${pane.id}`);
+    for (const command of textCommands.values()) if (command.paneId === pane.id) command.finish(false);
+  });
+}
+onBeforeUnmount(() => {
+  textEffectControl.value = null;
+  textCommands.forEach(command => command.finish(false));
+  setPaneTextEffects('pane-A');
+  setPaneTextEffects('pane-B');
+});
+
 const ensureWorldAlignment = async (sourcePaneId: PaneId) => {
   if (restoringSession.value) return;
   if (!lockSameWorld.value) return;
@@ -636,6 +677,22 @@ const handleEmbedMessage = (event: MessageEvent) => {
       void sharedHost.value?.onPlayback({ worldPresentationPlayback: msg.payload })
     }
     return
+  }
+
+  if (type === TEXT_EFFECT_PLAYBACKS) {
+    const pane = getChatPaneByMessageSource(event.source);
+    const frame = pane && getPaneIframe(pane.id);
+    const { worldId, channelId, playbacks } = event.data;
+    if (!pane || !frame || pane.worldId !== worldId || pane.channelId !== channelId || !Array.isArray(playbacks)) return;
+    setPaneTextEffects(`pane-${pane.id}`, {
+      scope: 'channel', frame, playbacks: receiveTextPlaybacks(playbacks), resolveImage: createTextImageResolver(worldId),
+    });
+    return;
+  }
+  if (type === TEXT_EFFECT_RESULT) {
+    const command = textCommands.get(event.data.requestId);
+    if (command && command.paneId === getChatPaneByMessageSource(event.source)?.id) command.finish(event.data.ok === true);
+    return;
   }
 
   if (type === 'sealchat.embed.worldGlassInvalidated' || type === 'sealchat.embed.particlesInvalidated') {

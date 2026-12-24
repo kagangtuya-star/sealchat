@@ -232,12 +232,21 @@ func ViewerPresentationEffect(channel *model.ChannelModel, execution string) (*V
 			continue
 		}
 		effect := map[string]json.RawMessage{}
-		for _, k := range []string{"version", "kind", "durationMs", "fadeOut", "media", "mediaLoopCount", "builtin", "web"} {
+		for _, k := range []string{"version", "kind", "durationMs", "fadeOut", "media", "mediaLoopCount", "builtin", "web", "text"} {
 			if value := item.Content.Effect[k]; value != nil {
 				effect[k] = value
 			}
 		}
+		if string(effect["kind"]) != `"text"` {
+			delete(effect, "text")
+		}
 		switch string(effect["kind"]) {
+		case `"text"`:
+			delete(effect, "media")
+			delete(effect, "mediaLoopCount")
+			delete(effect, "builtin")
+			delete(effect, "web")
+			item.Image, item.Metadata.MediaFx = nil, nil
 		case `"web"`:
 			delete(effect, "media")
 			delete(effect, "mediaLoopCount")
@@ -267,12 +276,18 @@ func ViewerPresentationEffect(channel *model.ChannelModel, execution string) (*V
 }
 
 func (v *ViewerEffect) Media(ctx context.Context, world, id string) (*model.AttachmentModel, error) {
+	var refs []textEffectImage
+	if raw := v.Content.Effect["text"]; hasTextEffect(raw) {
+		refs, _ = parseTextEffect(raw)
+	}
 	for _, raw := range []json.RawMessage{v.Content.Effect["media"], v.Image} {
-		var ref struct {
-			ResourceID string `json:"resourceId"`
-			URL        string `json:"url"`
+		var ref textEffectImage
+		if json.Unmarshal(raw, &ref) == nil {
+			refs = append(refs, ref)
 		}
-		if json.Unmarshal(raw, &ref) != nil || id == "" || ref.ResourceID != id {
+	}
+	for _, ref := range refs {
+		if id == "" || ref.ResourceID != id {
 			continue
 		}
 		u, err := url.Parse(ref.URL)

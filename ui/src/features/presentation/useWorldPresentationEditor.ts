@@ -1,12 +1,13 @@
 import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
-import { useMessage } from 'naive-ui'
+import { useDialog, useMessage } from 'naive-ui'
 import { nanoid } from 'nanoid'
 import { api } from '@/stores/_config'
 import { chatEvent } from '@/stores/chat'
 import type { AudioAsset } from '@/types/audio'
 import type { TheaterEffectPanelAdapter } from '@/views/theater/effects/theater-effect-panel-adapter'
 import { setTheaterEffectConfig, theaterEffectConfigFromObject } from '@/views/theater/effects/theater-effect-types'
-import { isSafeStageImageUrl } from '@/views/theater/shared/stage-types'
+import { textEffectResourceIds } from '@/features/text-effect/text-effect-config'
+import { isSafeStageImageUrl, type StageObject } from '@/views/theater/shared/stage-types'
 import { cloneStageData } from '@/views/theater/stage/stage-editing'
 import { compareStageLayersBottomToTop } from '@/views/theater/stage/stage-layer-order'
 import { readWorldPresentation, saveWorldPresentation } from './world-presentation-api'
@@ -23,6 +24,7 @@ import { deleteWorldPresentationMedia, uploadWorldPresentationMedia } from './wo
 export const useWorldPresentationEditor = (worldId: string) => {
   const lifetime = new AbortController()
   const message = useMessage()
+  const dialog = useDialog()
   const selectedId = ref<string | null>(null)
   const draft = shallowRef(normalizeWorldPresentationConfig(null))
   const revision = ref('')
@@ -44,7 +46,9 @@ export const useWorldPresentationEditor = (worldId: string) => {
 
   const referencedMediaResourceIds = (config: WorldPresentationConfig) => new Set(config.effects.flatMap((object) => {
     const effect = theaterEffectConfigFromObject(object)
-    return [effect.media?.resourceId, object.image?.resourceId].filter((id): id is string => Boolean(id?.trim()))
+    return [
+      effect.media?.resourceId, object.image?.resourceId, ...(effect.text ? textEffectResourceIds(effect.text) : []),
+    ].filter((id): id is string => Boolean(id?.trim()))
   }))
 
   const cleanupMediaResources = (resourceIds: Iterable<string>) => {
@@ -186,6 +190,97 @@ export const useWorldPresentationEditor = (worldId: string) => {
     },
   }
 
+  /**
+   * Stores one change right away, for editors that have their own save button. Other unsaved
+   * work is never pushed along: then the change only joins that draft.
+   */
+  const store = async (change: () => boolean) => {
+    if (!canEdit.value || lifetime.signal.aborted) return false
+    if (dirty.value) {
+      if (!change()) return false
+      message.info('已加入未保存的修改，保存演出配置后生效')
+      return true
+    }
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const before = draft.value
+      const selection = selectedId.value
+      if (!change()) return false
+      if (await save()) return true
+      if (lifetime.signal.aborted) return false
+      // Never leave a failed immediate write looking like an intentional local draft.
+      draft.value = before
+      selectedId.value = selection
+      dirty.value = false
+      if (!stale.value) {
+        message.error(error.value || '保存演出配置失败')
+        return false
+      }
+      // Another admin saved in between: redo this one change on top of their version.
+      await load()
+      if (lifetime.signal.aborted || error.value) return false
+    }
+    message.error('演出配置正在被频繁修改，请稍后再试')
+    return false
+  }
+
+  // The parent may already have reloaded a newer revision while the text editor was open.
+  const matchesOriginal = (id: string, original?: StageObject) =>
+    JSON.stringify(draft.value.effects.find(effect => effect.id === id)) === JSON.stringify(original)
+
+  const removeTextEffect = (object: StageObject) => store(() => {
+    if (!matchesOriginal(object.id, object)) {
+      message.warning('这条特效已被修改或删除，请重新确认后再删除')
+      return false
+    }
+    const count = draft.value.effects.length
+    adapter.remove([object.id])
+    return draft.value.effects.length < count
+  })
+
+  /** `original` is the effect the edit started from; leave it out for a new one. */
+  const storeTextEffect = (original?: StageObject) => {
+    const write = async (object: StageObject, uploaded: readonly string[] = []): Promise<boolean> => {
+      const drafted = dirty.value
+      let conflict = false
+      const ok = await store(() => {
+        if (!matchesOriginal(object.id, original)) {
+          conflict = true
+          return false
+        }
+        const { effects } = draft.value
+        const index = effects.findIndex((effect) => effect.id === object.id)
+        if (index < 0 && effects.length >= WORLD_PRESENTATION_MAX_EFFECTS) {
+          message.warning(`最多保存 ${WORLD_PRESENTATION_MAX_EFFECTS} 个特效`)
+          return false
+        }
+        update({ effects: index < 0 ? [...effects, object] : effects.map((effect) => effect.id === object.id ? object : effect) })
+        selectedId.value = object.id
+        return true
+      })
+      if (conflict) {
+        const copy = await new Promise<boolean>((resolve) => {
+          dialog.warning({
+            title: '特效已被修改或删除', content: '保留最新配置，将你的修改另存为新的世界特效？',
+            positiveText: '另存副本', negativeText: '继续编辑',
+            onPositiveClick: () => resolve(true), onAfterLeave: () => resolve(false),
+          })
+        })
+        if (!copy || lifetime.signal.aborted) return false
+        const next = cloneStageData(object)
+        next.id = nanoid()
+        next.name = `${object.name} 副本`.slice(0, 80)
+        next.transform.order = createTextEffect().transform.order
+        return storeTextEffect()(next, uploaded)
+      }
+      if (ok && drafted) uploaded.forEach(id => pendingMediaResourceIds.add(id))
+      return ok
+    }
+    return write
+  }
+
+  const createTextEffect = () => createWorldEffect(nanoid(), 'text',
+    draft.value.effects.reduce((largest, effect) => Math.max(largest, effect.transform.order), 0) + 1)
+
   const setMedia = (id: string, value: string, asVideo: boolean) => {
     const url = value.trim()
     if (url && !isSafeStageImageUrl(url)) {
@@ -267,6 +362,9 @@ export const useWorldPresentationEditor = (worldId: string) => {
     load,
     save,
     update,
+    removeTextEffect,
+    storeTextEffect,
+    createTextEffect,
     setMedia,
     uploadMedia,
     previewEffect: preview.previewEffect,

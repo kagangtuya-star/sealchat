@@ -5,7 +5,7 @@ import { darkTheme } from 'naive-ui'
 import { NConfigProvider, NMessageProvider, NDialogProvider } from 'naive-ui'
 import type { GlobalTheme, GlobalThemeOverrides } from 'naive-ui'
 import { i18n } from './lang'
-import { ref, watch, computed, onMounted, onUnmounted, type WatchStopHandle } from 'vue'
+import { ref, watch, computed, defineAsyncComponent, onMounted, onUnmounted, type WatchStopHandle } from 'vue'
 import dayjs from 'dayjs'
 import { useDisplayStore } from '@/stores/display'
 import { useChatStore } from '@/stores/chat'
@@ -17,9 +17,11 @@ import WorldCluePresentationHost from '@/components/world-clue/WorldCluePresenta
 import SpeechHost from '@/features/tts/SpeechHost.vue'
 import UICustomizationTrustHost from '@/components/ui-customization/UICustomizationTrustHost.vue'
 import ScreenOverlayHost from '@/features/screen-overlay/ScreenOverlayHost.vue'
+import { textEffectEditorRequest } from '@/features/text-effect/text-effect-editor'
 import { useCursorThemeRuntime } from '@/services/cursor/cursorRuntime'
 import { installMessageSoundNotifier } from '@/services/messageSoundNotifier'
 
+const TextEffectEditor = defineAsyncComponent(() => import('@/features/text-effect/TextEffectEditor.vue'))
 const display = useDisplayStore()
 const chat = useChatStore()
 const route = useRoute()
@@ -109,6 +111,7 @@ onUnmounted(() => {
       <n-dialog-provider>
         <GlobalGlassBackground />
         <RouterView />
+        <TextEffectEditor v-if="textEffectEditorRequest" :key="textEffectEditorRequest.object.id" :request="textEffectEditorRequest" @close="textEffectEditorRequest = null" />
         <SpeechHost v-if="!hideGlobalHosts" />
         <GlobalLobbyAnnouncementHost v-if="!hideGlobalHosts" />
         <QuickLoginApprovalHost v-if="!hideGlobalHosts" />

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { NAlert, NButton, NEmpty, NIcon, NRadioButton, NRadioGroup, NSpin, NTab, NTabs, useDialog, useThemeVars } from 'naive-ui'
 import { useMediaQuery } from '@vueuse/core'
 import { Bolt, DeviceFloppy, Maximize, Minimize, PlayerPlay, PlayerStop, Stars } from '@vicons/tabler'
@@ -18,7 +18,8 @@ import PresentationPreview from './PresentationPreview.vue'
 import { useCompositionPreview } from './useCompositionPreview'
 import { usePresentationCatalog } from './usePresentationCatalog'
 import { choiceOf, isLayer, labels, layerRecord, layers, type Layer, type ResourceKind, type Selection } from './composition'
-import type { StageImageRef, StageObjectTransform } from '@/views/theater/shared/stage-types'
+import { openTextEffectEditor } from '@/features/text-effect/text-effect-editor'
+import type { StageImageRef, StageObject, StageObjectTransform } from '@/views/theater/shared/stage-types'
 import { resolveTheaterStageMediaLocation } from '@/views/theater/stage/stage-media'
 import { useWorldPresentationEditor } from './useWorldPresentationEditor'
 import { WORLD_PRESENTATION_MAX_EFFECTS } from './world-presentation-config'
@@ -147,6 +148,22 @@ const handleMediaInput = (event: Event) => {
   pendingMediaEffectId.value = ''
   if (file && effectId) void editor.uploadMedia(effectId, file)
 }
+
+let closeTextEditor: (() => void) | undefined
+const editText = (object?: StageObject) => {
+  if (!canEdit.value) return
+  preview.stop()
+  const storeText = editor.storeTextEffect(object)
+  closeTextEditor = openTextEffectEditor({
+    object: object ?? editor.createTextEffect(), isNew: !object, worldId: props.worldId, scopeLabel: '世界特效',
+    save: async (next, uploaded) => {
+      const ok = await storeText(next, uploaded)
+      if (ok && !dirty.value) emit('saved', editor.revision.value)
+      return ok
+    },
+  })
+}
+onBeforeUnmount(() => closeTextEditor?.())
 
 // Position edits go straight into the draft, so the adjuster previews unsaved changes.
 const resolveMedia = (image: StageImageRef) => resolveTheaterStageMediaLocation(image, {
@@ -296,6 +313,9 @@ defineExpose({
             :organizer-folders="[]"
             :organizer-items="[]"
             :layout="wide ? 'split' : 'stack'"
+            text-effects
+            @add-text="editText()"
+            @edit-text="editText"
             @upload="requestMediaUpload"
             @media-url="editor.setMedia"
           >

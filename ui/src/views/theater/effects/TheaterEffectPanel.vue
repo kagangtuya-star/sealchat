@@ -15,7 +15,7 @@ import {
   NDropdown,
   useDialog,
 } from 'naive-ui'
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Code, Edit, Eye, EyeOff, Filter, Folder, GripVertical, Photo, Pin, Pinned, PlayerPlay, Search, Stars, Trash, Upload, X } from '@vicons/tabler'
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Code, Edit, Eye, EyeOff, Filter, Folder, GripVertical, LetterT, Photo, Pin, Pinned, PlayerPlay, Search, Stars, Trash, Upload, X } from '@vicons/tabler'
 
 import { setStageObjectMediaFx, stageObjectMediaFx, type StageObject } from '../shared/stage-types'
 import { mediaFxHasContent, resolveMediaFxCapabilities, type MediaFxSpec } from '@/features/media-fx/media-fx'
@@ -28,6 +28,7 @@ import type { TheaterPanelFolder, TheaterPanelItem } from './theater-panel-organ
 import { useTheaterPointerSort, type TheaterPointerDrag, type TheaterPointerTarget } from './useTheaterPointerSort'
 import TheaterEffectWebCodeEditor from './TheaterEffectWebCodeEditor.vue'
 import {
+  createDefaultTheaterEffectConfig,
   isTheaterEffectObject,
   setTheaterEffectConfig,
   theaterBuiltinEffectThemes,
@@ -52,10 +53,14 @@ const props = withDefaults(defineProps<{
   organizerItems: TheaterPanelItem[]
   // 'split' puts the list beside the editor for wide hosts outside the stage.
   layout?: 'stack' | 'split'
+  // Offers text effects, which the host edits in its own editor.
+  textEffects?: boolean
 }>(), { canAdd: true, layout: 'stack' })
 
 const emit = defineEmits<{
   upload: [objectId: string]
+  addText: []
+  editText: [object: StageObject]
   uploadAudio: [objectId: string, file: File]
   mediaUrl: [objectId: string, value: string, video: boolean]
   createFolder: [done: (folder: TheaterPanelFolder | null) => void]
@@ -99,6 +104,7 @@ const selectedEffect = computed(() => {
 })
 const config = computed(() => selectedEffect.value ? theaterEffectConfigFromObject(selectedEffect.value) : null)
 const hasMedia = computed(() => Boolean(config.value?.media || selectedEffect.value?.image))
+const hasMediaField = computed(() => config.value?.kind === 'builtin' || config.value?.kind === 'media')
 const hasAnimatedMedia = computed(() => (config.value?.media || selectedEffect.value?.image)?.animated === true)
 // Media effects share StageObject.metadata.mediaFx with image objects; the effect
 // config itself carries no Media FX fields.
@@ -147,16 +153,15 @@ watch(
 )
 
 const themeOptions = theaterBuiltinEffectThemes.map((theme) => ({ label: theme, value: theme }))
-const kindOptions = [
+const kindOptions = computed(() => [
   { label: '内置特效', value: 'builtin' },
   { label: '媒体', value: 'media' },
   { label: '网页代码', value: 'web' },
-]
-const effectKindLabels: Record<TheaterEffectKind, string> = { builtin: '内置特效', media: '媒体特效', web: '网页代码特效' }
-const effectKindIcon = (object: StageObject) => {
-  const kind = theaterEffectConfigFromObject(object).kind
-  return kind === 'builtin' ? Stars : kind === 'web' ? Code : Photo
-}
+  ...(props.textEffects ? [{ label: '文字', value: 'text' }] : []),
+])
+const effectKindLabels: Record<TheaterEffectKind, string> = { builtin: '内置特效', media: '媒体特效', web: '网页代码特效', text: '特效文字' }
+const effectKindIcons = { builtin: Stars, media: Photo, web: Code, text: LetterT }
+const effectKindIcon = (object: StageObject) => effectKindIcons[theaterEffectConfigFromObject(object).kind]
 const audioOptions = computed(() => {
   const options = props.audioAssets
   .filter((asset) => !asset.transcodeStatus || asset.transcodeStatus === 'ready')
@@ -194,7 +199,9 @@ const cycleEffectKindFilter = () => {
       ? 'media'
       : effectKindFilter.value === 'media'
         ? 'web'
-        : 'all'
+        : effectKindFilter.value === 'web' && props.textEffects
+          ? 'text'
+          : 'all'
 }
 const cycleEffectVisibilityFilter = () => {
   effectVisibilityFilter.value = effectVisibilityFilter.value === 'all'
@@ -392,6 +399,11 @@ const removeSelectedEffect = () => {
   })
 }
 
+const changeKind = (kind: TheaterEffectKind) => editConfig('修改特效类型', (next) => {
+  next.kind = kind
+  if (kind === 'text') next.text ??= createDefaultTheaterEffectConfig('text').text
+})
+
 const updateKeywords = (value: string) => editConfig('修改特效关键词', (next) => {
   next.keywords = value.split(/[\n,，]/).map((item) => item.trim()).filter(Boolean)
 })
@@ -436,7 +448,7 @@ const handleAudioInput = (event: Event) => {
         :title="effectKindFilter === 'all' ? '类型：全部' : `类型：${effectKindLabels[effectKindFilter]}`"
         @click="cycleEffectKindFilter"
       >
-        <template #icon><n-icon :component="effectKindFilter === 'all' ? Filter : effectKindFilter === 'builtin' ? Stars : effectKindFilter === 'web' ? Code : Photo" /></template>
+        <template #icon><n-icon :component="effectKindFilter === 'all' ? Filter : effectKindIcons[effectKindFilter]" /></template>
       </n-button>
       <n-button
         quaternary
@@ -456,6 +468,7 @@ const handleAudioInput = (event: Event) => {
       <n-button size="tiny" secondary :disabled="canAdd === false" @click="addEffect('builtin')"><template #icon><n-icon><Stars /></n-icon></template>内置</n-button>
       <n-button size="tiny" secondary :disabled="canAdd === false" @click="addEffect('media')"><template #icon><n-icon><Photo /></n-icon></template>媒体</n-button>
       <n-button size="tiny" secondary :disabled="canAdd === false" @click="addEffect('web')"><template #icon><n-icon><Code /></n-icon></template>网页代码</n-button>
+      <n-button v-if="textEffects" size="tiny" secondary :disabled="canAdd === false" @click="emit('addText')"><template #icon><n-icon><LetterT /></n-icon></template>文字</n-button>
       <n-button v-if="adapter.scene" size="tiny" secondary @click="createFolder"><template #icon><n-icon><Folder /></n-icon></template>文件夹</n-button>
     </div>
 
@@ -558,7 +571,7 @@ const handleAudioInput = (event: Event) => {
       <n-input :value="selectedEffect.name" size="small" maxlength="512" :disabled="!canEdit" @update:value="value => adapter.edit('修改特效名称', [selectedEffect!.id], object => { object.name = value })" />
 
       <label>类型</label>
-      <n-select :value="config.kind" :options="kindOptions" size="small" @update:value="value => editConfig('修改特效类型', next => { next.kind = value as TheaterEffectKind })" />
+      <n-select :value="config.kind" :options="kindOptions" size="small" @update:value="changeKind" />
 
       <label>关键词</label>
       <n-input
@@ -582,7 +595,7 @@ const handleAudioInput = (event: Event) => {
 
       <label>持续时间</label>
       <n-input-number :value="config.durationMs" :min="300" :max="30000" :step="100" @update:value="value => value !== null && editConfig('修改特效时长', next => { next.durationMs = value })" />
-      <n-checkbox class="theater-effect-editor__option" :checked="config.fadeOut" @update:checked="value => editConfig('修改特效渐变', next => { next.fadeOut = value })">结束时渐变不可见</n-checkbox>
+      <n-checkbox v-if="config.kind !== 'text'" class="theater-effect-editor__option" :checked="config.fadeOut" @update:checked="value => editConfig('修改特效渐变', next => { next.fadeOut = value })">结束时渐变不可见</n-checkbox>
 
       <label>冷却时间</label>
       <n-input-number :value="config.cooldownMs" :min="0" :max="300000" :step="500" @update:value="value => value !== null && editConfig('修改特效冷却', next => { next.cooldownMs = value })" />
@@ -597,22 +610,30 @@ const handleAudioInput = (event: Event) => {
         </div>
       </template>
 
-      <label v-if="config.kind !== 'web'">媒体</label>
-      <div v-if="config.kind !== 'web'" class="theater-effect-media-row">
+      <template v-if="config.kind === 'text'">
+        <label>文字内容</label>
+        <div class="theater-effect-media-row">
+          <n-button size="small" type="primary" secondary :disabled="!canEdit" @click="emit('editText', selectedEffect)">
+            <template #icon><n-icon><LetterT /></n-icon></template>编辑文字与演出
+          </n-button>
+        </div>
+      </template>
+      <label v-if="hasMediaField">媒体</label>
+      <div v-if="hasMediaField" class="theater-effect-media-row">
         <n-input v-if="!adapter.scene" :key="`${selectedEffect.id}:${config.media?.url || selectedEffect.image?.url || ''}`" :default-value="config.media?.url || selectedEffect.image?.url || ''" size="small" clearable maxlength="8192" placeholder="图片或视频地址" :disabled="!canEdit" @change="value => emit('mediaUrl', selectedEffect!.id, value, config?.media?.mimeType?.startsWith('video/') === true)" />
         <n-button v-if="adapter.scene || canUpload" size="small" :type="hasMedia ? 'primary' : 'default'" secondary :disabled="!canUpload" @click="emit('upload', selectedEffect.id)">
           <template #icon><n-icon><Photo /></n-icon></template>
           {{ hasMedia ? '图片' : '上传' }}
         </n-button>
       </div>
-      <n-checkbox v-if="!adapter.scene && config.kind !== 'web' && config.media" class="theater-effect-editor__option" :checked="config.media.mimeType?.startsWith('video/')" :disabled="!canEdit" @update:checked="value => emit('mediaUrl', selectedEffect!.id, config!.media!.url, value)">按视频播放</n-checkbox>
+      <n-checkbox v-if="!adapter.scene && hasMediaField && config.media" class="theater-effect-editor__option" :checked="config.media.mimeType?.startsWith('video/')" :disabled="!canEdit" @update:checked="value => emit('mediaUrl', selectedEffect!.id, config!.media!.url, value)">按视频播放</n-checkbox>
 
-      <template v-if="$slots.position">
+      <template v-if="$slots.position && config.kind !== 'text'">
         <label>位置与预览</label>
         <slot name="position" :object="selectedEffect" />
       </template>
 
-      <template v-if="hasAnimatedMedia && config.kind !== 'web'">
+      <template v-if="hasAnimatedMedia && hasMediaField">
         <label>触发时循环次数</label>
         <n-input-number
           :value="config.mediaLoopCount ?? null"

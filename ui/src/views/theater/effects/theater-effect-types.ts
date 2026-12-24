@@ -1,3 +1,8 @@
+import {
+  createDefaultTextEffectConfig,
+  normalizeTextEffectConfig,
+  type TextEffectConfig,
+} from '../../../features/text-effect/text-effect-config'
 import { normalizeStageAudioRef, type StageAudioRef, type StageImageRef, type StageObject } from '../shared/stage-types'
 
 export const THEATER_EFFECT_DESIGN_WIDTH = 1920
@@ -15,7 +20,7 @@ export const theaterBuiltinEffectThemes = [
 ] as const
 
 export type TheaterBuiltinEffectTheme = typeof theaterBuiltinEffectThemes[number]
-export type TheaterEffectKind = 'media' | 'builtin' | 'web'
+export type TheaterEffectKind = 'media' | 'builtin' | 'web' | 'text'
 
 // Raw UTF-8 bytes of the authored HTML document.
 export const THEATER_EFFECT_WEB_HTML_MAX_BYTES = 128 * 1024
@@ -62,6 +67,8 @@ export interface TheaterEffectConfig {
   audio: TheaterEffectAudioRef | null
   builtin: TheaterEffectBuiltinConfig
   web?: TheaterEffectWebConfig
+  // World presentations and personal scene overlays only; stage objects have text of their own.
+  text?: TextEffectConfig
 }
 
 const finiteRange = (value: unknown, fallback: number, minimum: number, maximum: number) => (
@@ -140,6 +147,7 @@ export const createDefaultTheaterEffectConfig = (kind: TheaterEffectKind = 'buil
     },
   },
   ...(kind === 'web' ? { web: { html: DEFAULT_THEATER_EFFECT_WEB_HTML } } : {}),
+  ...(kind === 'text' ? { text: createDefaultTextEffectConfig() } : {}),
 })
 
 export const normalizeTheaterEffectConfig = (input: unknown): TheaterEffectConfig => {
@@ -167,11 +175,12 @@ export const normalizeTheaterEffectConfig = (input: unknown): TheaterEffectConfi
     ? Math.min(65_535, value.mediaLoopCount)
     : undefined
   const audio = normalizeStageAudioRef(value.audio)
-  const kind: TheaterEffectKind = value.kind === 'media' || value.kind === 'web' ? value.kind : 'builtin'
+  const kind: TheaterEffectKind = value.kind === 'media' || value.kind === 'web' || value.kind === 'text' ? value.kind : 'builtin'
   const webInput = value.web && typeof value.web === 'object' ? value.web as Partial<TheaterEffectWebConfig> : null
   // Keep web code when switching kinds so switching back does not lose it.
   const webHtml = typeof webInput?.html === 'string' ? webInput.html : ''
   const web = kind === 'web' || webInput ? { html: truncateTheaterEffectWebHtml(webHtml) } : null
+  const hasText = kind === 'text' || Boolean(value.text && typeof value.text === 'object')
 
   return {
     version: 1,
@@ -205,6 +214,7 @@ export const normalizeTheaterEffectConfig = (input: unknown): TheaterEffectConfi
       },
     },
     ...(web ? { web } : {}),
+    ...(hasText ? { text: normalizeTextEffectConfig(value.text) } : {}),
   }
 }
 

@@ -1,12 +1,29 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { urlBase } from '@/stores/_config'
 import TheaterEffectOverlay from '@/views/theater/effects/TheaterEffectOverlay.vue'
 import type { TheaterEffectPlayback } from '@/views/theater/effects/theater-effect-runtime'
 import type { StageImageRef } from '@/views/theater/shared/stage-types'
 import { resolveTheaterStageMediaLocation } from '@/views/theater/stage/stage-media'
+import { isTextPlayback, useTextEffectSource } from '@/features/text-effect/text-effect-layer'
+import { createTextImageResolver } from '@/features/text-effect/text-effect-media'
 
 // Elevated overlays sit above open consoles and modals so admins can see what they play.
-const props = defineProps<{ worldId: string, playbacks: TheaterEffectPlayback[], elevated?: boolean, viewerMedia?: Map<string, string> }>()
+// Text is published to the shared text layer; every other kind is drawn here.
+const props = defineProps<{
+  worldId: string
+  playbacks: TheaterEffectPlayback[]
+  elevated?: boolean
+  viewerMedia?: Map<string, string>
+  textScope?: 'world' | 'channel' | 'local'
+  /** The parent window draws this window's text instead. */
+  textForwarded?: boolean
+}>()
+const others = computed(() => props.playbacks.filter(playback => !isTextPlayback(playback)))
+const resolveText = createTextImageResolver(props.worldId, props.viewerMedia)
+useTextEffectSource(computed(() => props.textForwarded ? [] : props.playbacks), () => ({
+  scope: props.textScope ?? 'local', resolveImage: resolveText,
+}))
 const resolveMedia = (image: StageImageRef) => {
   if (props.viewerMedia && image.url.includes('/theater/resources/')) {
     const url = props.viewerMedia.get(image.url)
@@ -18,8 +35,8 @@ const resolveMedia = (image: StageImageRef) => {
 
 <template>
   <Teleport to="body">
-    <div v-if="playbacks.length" class="world-presentation-overlay" :class="{ 'is-elevated': elevated }" aria-hidden="true" inert>
-      <TheaterEffectOverlay :playbacks="playbacks" :resolve-media="resolveMedia" />
+    <div v-if="others.length" class="world-presentation-overlay" :class="{ 'is-elevated': elevated }" aria-hidden="true" inert>
+      <TheaterEffectOverlay :playbacks="others" :resolve-media="resolveMedia" />
     </div>
   </Teleport>
 </template>

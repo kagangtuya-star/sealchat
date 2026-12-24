@@ -1,5 +1,6 @@
 import { api } from '@/stores/_config'
 import { theaterEffectConfigFromObject } from '@/views/theater/effects/theater-effect-types'
+import { textEffectAssetWaitMs } from '@/features/text-effect/text-effect-config'
 import { normalizeWorldPresentationConfig, type WorldPresentationConfig } from './world-presentation-config'
 import type { Scene } from './composition'
 
@@ -31,17 +32,27 @@ export async function readViewerEffect(viewer: Viewer, execution: string, signal
   const { data } = await api.get<unknown>(path, { signal, headers })
   const effect = normalizeWorldPresentationConfig({ effects: [data] }).effects[0]
   if (!effect) return
-  for (const image of [effect.image, theaterEffectConfigFromObject(effect).media]) {
-    if (!image || !image.url.includes('/theater/resources/') || urls.has(image.url)) continue
+  const config = theaterEffectConfigFromObject(effect)
+  const images = config.kind === 'text' ? [config.text?.backdrop.image, ...(config.text?.images ?? [])] : [effect.image, config.media]
+  const missing = new Map<string, string>()
+  for (const image of images) {
+    if (image?.url.includes('/theater/resources/') && !urls.has(image.url)) missing.set(image.url, image.resourceId)
+  }
+  // A slow or expired grant must not hold up every subsequent inline image.
+  const timeout = config.kind === 'text' ? textEffectAssetWaitMs(config.durationMs) : undefined
+  const loaded = await Promise.all([...missing].map(async ([url, id]) => {
     try {
-      const media = await api.get<Blob>(`${path}/media/${encodeURIComponent(image.resourceId)}`, {
-        signal, headers, responseType: 'blob',
+      const media = await api.get<Blob>(`${path}/media/${encodeURIComponent(id)}`, {
+        signal, headers, responseType: 'blob', timeout,
       })
-      if (signal.aborted) return
-      if (!urls.has(image.url)) urls.set(image.url, URL.createObjectURL(media.data))
+      return { url, blob: media.data }
     } catch {
-      if (signal.aborted) return
+      return null
     }
+  }))
+  if (signal.aborted) return
+  for (const image of loaded) {
+    if (image && !urls.has(image.url)) urls.set(image.url, URL.createObjectURL(image.blob))
   }
   return effect
 }

@@ -1,0 +1,154 @@
+/* Rich text inside a text effect. Everything is prefixed: the document is created at
+   runtime, and chat, LOG and editor styles must neither leak in nor be affected. */
+.tfx-doc {
+  width: 100%;
+  color: var(--tfx-color);
+  font: 400 var(--tfx-font-size)/var(--tfx-line-height) var(--sc-font-family, system-ui, sans-serif);
+  letter-spacing: var(--tfx-letter-spacing);
+  text-align: var(--tfx-align);
+  text-shadow: var(--tfx-shadow);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-break: strict;
+  -webkit-text-stroke: var(--tfx-stroke);
+  paint-order: stroke fill;
+}
+.tfx-doc :is(p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote, pre) { margin: 0 0 .3em; padding: 0; color: inherit; line-height: inherit; }
+.tfx-doc > :last-child, .tfx-doc :is(li, td, th, blockquote) > :last-child { margin-bottom: 0; }
+.tfx-doc :is(h1, h2, h3, h4, h5, h6) { font-weight: 700; letter-spacing: inherit; }
+.tfx-doc h1 { font-size: 1.75em; line-height: 1.2; }
+.tfx-doc h2 { font-size: 1.45em; line-height: 1.25; }
+.tfx-doc h3 { font-size: 1.2em; line-height: 1.3; }
+.tfx-doc :is(ul, ol) { width: fit-content; max-width: 100%; margin-inline: var(--tfx-margin); padding-left: 1.4em; text-align: start; }
+.tfx-doc ul { list-style: disc outside; }
+.tfx-doc ol { list-style: decimal outside; }
+.tfx-doc blockquote { width: fit-content; max-width: 100%; margin-inline: var(--tfx-margin); padding: .05em 0 .05em .6em; border-left: .1em solid currentColor; text-align: start; }
+.tfx-doc code { padding: .04em .22em; border-radius: .14em; color: inherit; background: rgba(15, 23, 42, .5); font-family: var(--sc-code-font, ui-monospace, Consolas, monospace); font-size: .88em; }
+.tfx-doc pre { width: fit-content; max-width: 100%; margin-inline: var(--tfx-margin); padding: .5em .7em; border-radius: .14em; color: inherit; background: rgba(15, 23, 42, .68); text-align: start; white-space: pre-wrap; }
+.tfx-doc pre code { padding: 0; background: none; }
+.tfx-doc hr { width: 60%; height: 0; margin: .4em auto; border: 0; border-top: max(1px, .03em) solid currentColor; }
+.tfx-doc mark { padding: 0; color: inherit; }
+.tfx-doc .tfx-image { display: inline-block; max-width: 100%; height: auto; vertical-align: middle; object-fit: contain; }
+.tfx-doc .tiptap-table-wrapper { width: fit-content; max-width: none; margin-block: .2em; margin-inline: var(--tfx-margin); overflow: visible; }
+.tfx-doc .tiptap-table { table-layout: auto; font-size: inherit; }
+.tfx-doc .tiptap-table :is(th, td) { padding: .18em .4em; border-color: currentColor; background: none; }
+.tfx-doc .tiptap-table th { background: rgba(255, 255, 255, .1); }
+.tfx-doc .mention-capsule { display: inline; padding: 0 .25em; border-radius: .2em; color: inherit; background: rgba(59, 130, 246, .35); }
+.tfx-doc .tfx-link { text-decoration: underline; text-decoration-thickness: .05em; text-underline-offset: .14em; }
+.tfx-doc .tfx-action--button { padding: .02em .35em; border: .03em solid currentColor; border-radius: .2em; }
+
+.tfx-doc .tiptap-spoiler { display: inline; padding: 0; border: 0; border-radius: 0; background: var(--tfx-color); }
+.tfx-doc .tiptap-spoiler::after { content: none; }
+.tfx-doc .tfx-masked, .tfx-doc .tfx-masked * { color: transparent !important; text-shadow: none !important; -webkit-text-stroke-color: transparent !important; }
+.tfx-doc .tfx-ruby.tfx-masked { background: var(--tfx-color); }
+
+.tfx-doc .tfx-ruby {
+  position: relative;
+  display: inline-block;
+  padding-top: .5em;
+  line-height: inherit;
+  color: var(--ruby-color, inherit);
+  background-color: var(--ruby-background-color, transparent);
+  font-family: var(--ruby-base-font-family, var(--ruby-font-family, inherit));
+  font-size: var(--ruby-base-font-size, var(--ruby-font-size, inherit));
+  font-weight: var(--ruby-font-weight, inherit);
+  font-style: var(--ruby-font-style, inherit);
+  text-decoration: var(--ruby-text-decoration, inherit);
+}
+.tfx-doc .tfx-ruby__note {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  translate: -50% 0;
+  color: var(--ruby-color, inherit);
+  font-family: var(--ruby-rt-font-family, var(--ruby-font-family, inherit));
+  font-size: var(--ruby-rt-font-size, .5em);
+  line-height: 1;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+/* Splitting: words keep together, animated characters are atomic boxes from the start. */
+.tfx-doc .tfx-word { white-space: nowrap; }
+.tfx-doc .tfx-unit, .tfx-doc .tfx-glyph { display: inline-block; transform-origin: center; white-space: pre; }
+.tfx-doc .tfx-unit {
+  --performance-scale: scale(1);
+  --performance-tone-intensity: 0;
+  --performance-tone-brightness: clamp(.82, calc(1 + var(--performance-tone-intensity) * .04), 1.18);
+  --performance-tone-skew: calc(var(--performance-tone-intensity) * .7deg);
+}
+.tfx-doc .tfx-tone {
+  font-weight: clamp(320, calc(500 + var(--performance-tone-intensity) * 110), 920);
+  letter-spacing: clamp(-.03em, calc(var(--performance-tone-intensity) * .012em), .08em);
+}
+
+/* Revealing. Parts are only ever hidden while a playback is running. */
+.tfx-doc.is-playing .tfx-part { animation: tfx-appear var(--tfx-for) ease-out var(--tfx-at, 0ms) both; }
+.tfx-doc.is-playing .tfx-in-blur { animation-name: sc-performance-enter-blur; }
+.tfx-doc.is-playing .tfx-in-typewriter { animation-name: sc-performance-enter-typewriter; animation-timing-function: cubic-bezier(.17, .84, .44, 1); }
+.tfx-doc.is-playing .tfx-in-fade { animation-name: sc-performance-enter-fade; }
+.tfx-doc.is-playing .tfx-in-rise { animation-name: sc-performance-enter-rise; animation-timing-function: cubic-bezier(.17, .84, .44, 1); }
+.tfx-doc.is-playing .tfx-in-drop { animation-name: sc-performance-enter-drop; animation-timing-function: cubic-bezier(.3, .7, .4, 1); }
+.tfx-doc.is-playing .tfx-in-zoom { animation-name: sc-performance-enter-zoom; animation-timing-function: cubic-bezier(.2, .8, .3, 1); }
+.tfx-doc.is-playing .tfx-in-tracking { animation-name: sc-performance-enter-tracking; animation-timing-function: cubic-bezier(.17, .84, .44, 1); }
+.tfx-doc.is-playing .tfx-in-flash { animation-name: tfx-enter-flash; animation-timing-function: linear; }
+.tfx-doc.is-playing .tfx-in-glitch { animation-name: tfx-enter-glitch; animation-timing-function: steps(1, end); }
+.tfx-doc.is-playing .tfx-in-slam { animation-name: sc-performance-enter-slam; }
+@keyframes tfx-appear { from { opacity: 0; } to { opacity: 1; } }
+
+/* Continuous character effects, on the inner element. Those using text-shadow keep the outer look. */
+.tfx-doc.is-playing .tfx-fx-wave { animation: sc-performance-wave 2.6s cubic-bezier(.45, .05, .2, 1) calc(var(--performance-char-index) * -150ms) infinite; }
+.tfx-doc.is-playing .tfx-fx-shake { animation: sc-performance-shake .24s linear calc(var(--performance-char-index) * -70ms) infinite; }
+.tfx-doc.is-playing .tfx-fx-rainbow { animation: sc-performance-rainbow 1.8s linear infinite; }
+.tfx-doc.is-playing .tfx-fx-glitch { animation: tfx-fx-glitch .65s steps(2, end) infinite; }
+.tfx-doc.is-playing .tfx-fx-blink { animation: sc-performance-blink 1.6s ease-in-out infinite; }
+.tfx-doc .tfx-fx-glow { text-shadow: 0 0 .14em currentColor, 0 0 .4em currentColor, var(--tfx-shadow); }
+.tfx-doc.is-playing .tfx-fx-glow { animation: tfx-fx-glow 2.8s ease-in-out infinite; }
+.tfx-doc.is-playing .tfx-fx-pulse { animation: sc-performance-pulse 1.8s ease-in-out infinite; }
+.tfx-doc.is-playing .tfx-fx-float { animation: sc-performance-float 3.2s ease-in-out calc(var(--performance-char-index) * -110ms) infinite; }
+.tfx-doc.is-playing .tfx-fx-sway { transform-origin: center bottom; animation: sc-performance-sway 2.6s ease-in-out calc(var(--performance-char-index) * -90ms) infinite; }
+.tfx-doc.is-playing .tfx-fx-heartbeat { animation: sc-performance-heartbeat 1.8s ease-out infinite; }
+.tfx-doc.is-playing .tfx-fx-wobble { animation: sc-performance-wobble 1.8s ease-in-out calc(var(--performance-char-index) * -70ms) infinite; }
+
+@keyframes tfx-fx-glow {
+  0%, 100% { text-shadow: 0 0 .08em color-mix(in srgb, currentColor 60%, transparent), 0 0 .2em color-mix(in srgb, currentColor 35%, transparent), var(--tfx-shadow); }
+  50% { text-shadow: 0 0 .14em currentColor, 0 0 .42em currentColor, 0 0 .9em color-mix(in srgb, currentColor 60%, transparent), var(--tfx-shadow); }
+}
+@keyframes tfx-fx-glitch {
+  0%, 100% { transform: none; text-shadow: var(--tfx-shadow); }
+  16% { transform: translate(-.05em, .01em) skewX(-6deg); text-shadow: .05em 0 rgba(255, 59, 59, .72), -.03em 0 rgba(80, 180, 255, .72), var(--tfx-shadow); }
+  32% { transform: translate(.04em, -.02em) skewX(4deg); text-shadow: -.06em 0 rgba(255, 59, 59, .78), .04em 0 rgba(80, 180, 255, .78), var(--tfx-shadow); }
+  48% { transform: translate(-.02em, .03em) skewX(-3deg); text-shadow: .02em -.01em rgba(255, 255, 255, .3), -.04em 0 rgba(255, 59, 59, .62), var(--tfx-shadow); }
+  64% { transform: translate(.06em, 0) skewX(7deg); text-shadow: -.07em 0 rgba(255, 59, 59, .86), .06em 0 rgba(80, 180, 255, .86), var(--tfx-shadow); }
+  82% { transform: translate(-.03em, -.01em) skewX(-5deg); text-shadow: .04em 0 rgba(255, 59, 59, .74), -.05em 0 rgba(80, 180, 255, .74), var(--tfx-shadow); }
+}
+@keyframes tfx-enter-flash {
+  0% { opacity: 0; }
+  18% { opacity: 1; text-shadow: 0 0 .32em currentColor, var(--tfx-shadow); }
+  36% { opacity: .25; }
+  56% { opacity: 1; }
+  74% { opacity: .7; }
+  100% { opacity: 1; }
+}
+@keyframes tfx-enter-glitch {
+  0% { opacity: 0; transform: translateX(-.14em) skewX(-14deg); }
+  12% { opacity: 1; transform: translateX(.1em) skewX(10deg); text-shadow: -.06em 0 rgba(255, 59, 59, .8), .06em 0 rgba(80, 180, 255, .8), var(--tfx-shadow); }
+  28% { opacity: .35; transform: translate(-.06em, .03em) skewX(-6deg); text-shadow: .05em 0 rgba(255, 59, 59, .7), -.04em 0 rgba(80, 180, 255, .7), var(--tfx-shadow); }
+  44% { opacity: 1; transform: translateX(.05em); text-shadow: var(--tfx-shadow); }
+  62% { opacity: .6; transform: translateX(-.03em) skewX(4deg); }
+  80%, 100% { opacity: 1; transform: none; }
+}
+
+/* The light sweep is a bright copy of the same glyphs seen through a moving gap. */
+.tfx-doc.tfx-sweep {
+  position: absolute;
+  inset: 0;
+  opacity: var(--tfx-sweep-strength);
+  text-shadow: none;
+  -webkit-mask: linear-gradient(105deg, transparent 44%, #000 50%, transparent 56%) 100% 0 / 300% 100% no-repeat;
+  mask: linear-gradient(105deg, transparent 44%, #000 50%, transparent 56%) 100% 0 / 300% 100% no-repeat;
+}
+.tfx-doc.tfx-sweep.is-playing { animation: tfx-sweep var(--tfx-sweep-duration) ease-in-out infinite; }
+.tfx-doc.tfx-sweep * { color: var(--tfx-sweep-color) !important; background: none !important; border-color: transparent !important; }
+.tfx-doc.tfx-sweep :is(.tfx-image, .tfx-masked) { visibility: hidden; }
+@keyframes tfx-sweep { 0% { mask-position: 100% 0; -webkit-mask-position: 100% 0; } 70%, 100% { mask-position: 0 0; -webkit-mask-position: 0 0; } }
