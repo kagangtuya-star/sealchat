@@ -32,6 +32,7 @@
 - [Channel Embed API 开发指南](channel-embed-api-developer-guide.md)：为频道 iForm 或第三方 iframe 接入宿主事件、受管附件、便签、线索箱和世界内通知。
 - [SealChat Connect](sealchat-connect.md)：让平台认可的独立网站复用 SealChat 登录态登录，或绑定网站已有账号；附零依赖示例网站。
 - [UI 自定义包开发指南](ui-customization-package/ui-customization-package-development-guide.md)：开发主题、世界皮肤和高级 CSS/JavaScript UI 包；同目录附带可导入的赛博朋克 Demo 和 CSS 源码。
+- [文字特效模板开发指南](text-effect-guide.md)：开发富文本文字演出和演出特效文字生成可直接导入的 CSS/JavaScript 模板。
 - [LOG 排版样式开发指南](log-layout-style-authoring.md)：开发 LOG 自定义样式包、模板绑定、CSS、资源与兼容规则。
 - [聊天装扮（Chat Skin）](chat-skin.md)：频道角色消息外观的数据结构、继承与快照规则、资源引用、DOM 约定和各输出端接入状态。
 - [SealChat Bridge API](sealchat-bridge-api.md)：从外部宿主页面嵌入完整频道页并读取当前角色与消息流。
@@ -41,6 +42,7 @@
 ## Agent、MCP 与自动化
 
 - [SealChat MCP 跑团助手](skills/sealchat-mcp/SKILL.md)：连接实例、检索记录、整理剧情回顾与战报，按授权管理资料和现场演出。
+- [文字特效模板技能](skills/sealchat-text-effect/SKILL.md)：制作和校验聊天正文、演出大字的可导入 JSON 模板。
 - [Agent Skills 目录与安装说明](skills/README.md)：按任务选择 [LOG 排版样式](skills/log-layout-style-designer/SKILL.md)、[小剧场房间与对话框](skills/skills%20sealchat-theater-room/SKILL.md)或 [UI 主题包](skills/skills%20sealchat-ui-theme-design/SKILL.md)设计工作流。
 - [CLI 随附技能](https://www.npmjs.com/package/@sealchat/cli)：`sealchat-channel-app` 用于开发、测试、部署应用并挂载到工作台；`sealchat-mcp-cli` 用于通过命令行调用 MCP 工具、上传文件和编排布局。运行 `npx @sealchat/cli docs skills` 查看清单，`init` 会将技能写入工作区的 `.agents/skills/`。
 - [平台 MCP 接入](mcp.md)：平台级 MCP、Personal API Key、OAuth、scopes、鉴权和工具访问约束。
