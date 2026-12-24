@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import { TheaterEffectRuntime, type TheaterEffectPlayback } from '../effects/theater-effect-runtime'
 import { isTheaterEffectObject, theaterEffectConfigFromObject } from '../effects/theater-effect-types'
 import { createReplaySequences } from './replay-sequences'
 import { normalizeWorldPresentationConfig } from '@/features/presentation/world-presentation-config'
 import WorldPresentationOverlay from '@/features/presentation/WorldPresentationOverlay.vue'
 import TextEffectLayer from '@/features/text-effect/TextEffectLayer.vue'
+import { textEffectWorldKey } from '@/features/text-effect-template'
 import { bodyTextLayer } from '@/features/text-effect/text-effect-layer'
 import ReplayPresentation from './ReplayPresentation.vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -62,6 +63,7 @@ const route = useRoute()
 const router = useRouter()
 
 const worldId = computed(() => String(route.params.worldId || '').trim())
+provide(textEffectWorldKey, worldId)
 const publicSlug = computed(() => String(route.params.slug || '').trim())
 const isPublicMode = computed(() => route.name === 'theater-replay-public' || (Boolean(publicSlug.value) && !worldId.value))
 const initialTakeId = computed(() => (typeof route.query.takeId === 'string' ? route.query.takeId.trim() : ''))

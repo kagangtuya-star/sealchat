@@ -23,7 +23,7 @@ const props = defineProps<{
 const others = computed(() => props.playbacks.filter(playback => !isTextPlayback(playback)))
 const resolveText = createTextImageResolver(props.worldId, props.viewerMedia)
 useTextEffectSource(computed(() => props.textForwarded ? [] : props.playbacks), () => ({
-  scope: props.textScope ?? 'local', resolveImage: resolveText,
+  scope: props.textScope ?? 'local', worldId: props.worldId, resolveImage: resolveText,
 }))
 const resolveMedia = (image: StageImageRef) => {
   if (props.viewerMedia && image.url.includes('/theater/resources/')) {

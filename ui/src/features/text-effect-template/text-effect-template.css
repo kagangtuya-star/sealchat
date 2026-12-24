@@ -1,0 +1,15 @@
+.sc-fx-root { position: relative; isolation: isolate; }
+.sc-fx-word { white-space: nowrap; }
+.sc-fx-underline { text-decoration-line: underline; }
+.sc-fx-strike { text-decoration-line: line-through; }
+.sc-fx-underline.sc-fx-strike { text-decoration-line: underline line-through; }
+
+/* Reduced motion and still compositions show the settled state of a template. */
+:is(.sc-fx-still, .sc-fx-still *):is(.sc-fx-root, .sc-fx-text, .sc-fx-char):is(.sc-fx-root, .sc-fx-text, .sc-fx-char),
+:is(.sc-fx-still, .sc-fx-still *):is(.sc-fx-root, .sc-fx-text, .sc-fx-char):is(.sc-fx-root, .sc-fx-text, .sc-fx-char)::before,
+:is(.sc-fx-still, .sc-fx-still *):is(.sc-fx-root, .sc-fx-text, .sc-fx-char):is(.sc-fx-root, .sc-fx-text, .sc-fx-char)::after {
+  animation-delay: 0s !important;
+  animation-duration: .01ms !important;
+  animation-iteration-count: 1 !important;
+  transition: none !important;
+}

@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import DOMPurify from 'dompurify';
 import { tiptapJsonToHtml } from '@/utils/tiptap-render';
 import { hasPerformanceContent, parsePerformanceInstructions } from '@/utils/tiptap-performance-parser';
 import { isAnimatedPerformanceEnterMode, resolvePerformanceEnterClassNames } from '@/utils/tiptap-performance-mark';
+import { textEffectTemplates, textEffectWorldKey } from '@/features/text-effect-template';
+import { createTextEffectChars, createTextEffectRoot, markTextEffect, prefersReducedMotion, prepareInlineTextEffects } from '@/features/text-effect-template/dom';
 import { createTwinLayerPlayback } from './twinLayerPlayback';
 import type { TwinLayerPlaybackChar } from './twinLayerPlayback';
 import '@/assets/performance-keyframes.css';
@@ -46,6 +48,15 @@ const overlayTextRef = ref<HTMLElement | null>(null);
 const mounted = ref(false);
 let trackingSegmentIndex = 0;
 
+// 自定义模板：底层文本是稳定实例，叠加层只在逐字播放期间承接已出现完的片段。
+type TemplateHandle = ReturnType<typeof textEffectTemplates.attach>;
+type TemplateRun = { id: string; last: number; count: number; final: boolean };
+const templateWorld = inject(textEffectWorldKey, null);
+let baseTemplates: Array<{ root: HTMLElement; handle: TemplateHandle }> = [];
+let overlayTemplates: TemplateHandle[] = [];
+let overlayRun: { run: TemplateRun; text: HTMLElement; chars: HTMLElement[]; handle: TemplateHandle } | null = null;
+let reducedMotion = false;
+
 const debug = (event: string, detail?: Record<string, unknown>) => {
   if (!props.debugPlayback) return;
   console.info(`[theater-dialogue] player.${event}`, detail || {});
@@ -69,6 +80,26 @@ const instructions = computed(() => {
     return [];
   }
   return parsePerformanceInstructions(doc);
+});
+
+const templateRuns = computed(() => {
+  const runs = new Map<number, TemplateRun>();
+  let current: TemplateRun | null = null;
+  instructions.value.forEach((entry) => {
+    if (current) current.final = false;
+    if (entry.type === 'command') return;
+    const id = entry.type === 'char' ? entry.effects.customEffectId : undefined;
+    if (entry.type !== 'char' || !id) {
+      current = null;
+      return;
+    }
+    if (current?.id !== id) current = { id, last: entry.index, count: 0, final: true };
+    current.last = entry.index;
+    current.final = true;
+    if (entry.char.trim()) current.count += 1;
+    runs.set(entry.index, current);
+  });
+  return runs;
 });
 
 const hasBlurBackdrop = computed(() => instructions.value.some((entry) => (
@@ -102,11 +133,20 @@ const syncDom = () => {
   root.classList.toggle('is-completed', visualCompleted);
   root.classList.toggle('has-blur-backdrop', hasBlurBackdrop.value);
   root.classList.toggle('has-hidden-backdrop', hasHiddenBackdrop.value);
+  if (visualCompleted) stopOverlayTemplates();
+  baseTemplates.forEach(({ handle }) => handle.play(visualCompleted && !reducedMotion));
+};
+
+const stopOverlayTemplates = () => {
+  overlayTemplates.forEach((handle) => handle.stop());
+  overlayTemplates = [];
 };
 
 const clearOverlayDom = () => {
   visibleText.value = '';
   trackingSegmentIndex = 0;
+  stopOverlayTemplates();
+  overlayRun = null;
   if (overlayTextRef.value) {
     overlayTextRef.value.textContent = '';
   }
@@ -150,6 +190,30 @@ const prepareBasePerformanceDom = () => {
     });
     renderedChars[renderedChars.length - 1]?.classList.add('twin-layer-message__base-char--tail');
   });
+  // v-html 只在内容变化时重建节点，旧实例随之失效。
+  baseTemplates = baseTemplates.filter(({ root: element, handle }) => {
+    if (element.isConnected) return true;
+    handle.stop();
+    return false;
+  });
+  prepareInlineTextEffects(root).forEach((instance) => {
+    baseTemplates.push({
+      root: instance.root,
+      handle: textEffectTemplates.attach({ ...instance, worldId: templateWorld?.value, still: true }),
+    });
+  });
+};
+
+/** 片段首字出现时建立实例，末字出现后才交给脚本；若播放随即结束则由底层实例接手。 */
+const beginTemplateRun = (host: HTMLElement, run: TemplateRun) => {
+  if (overlayRun?.run === run) return overlayRun;
+  const { root, text } = createTextEffectRoot();
+  const instance = markTextEffect({ kind: 'inline', id: run.id }, root, text, run.count);
+  const handle = textEffectTemplates.attach({ ...instance, worldId: templateWorld?.value, still: true });
+  overlayTemplates.push(handle);
+  host.appendChild(root);
+  overlayRun = { run, text, chars: instance.chars, handle };
+  return overlayRun;
 };
 
 const appendTextDecoration = (span: HTMLElement, value: string) => {
@@ -267,10 +331,13 @@ const applyVisualMarks = (span: HTMLElement, marks: TwinLayerPlaybackChar['marks
 
 const appendChar = (entry: TwinLayerPlaybackChar) => {
   visibleText.value += entry.char;
-  const host = overlayTextRef.value;
-  if (!host) {
+  const overlay = overlayTextRef.value;
+  if (!overlay) {
     return;
   }
+  const run = playback.value ? templateRuns.value.get(entry.index) : undefined;
+  const template = run && beginTemplateRun(overlay, run);
+  const host = template?.text ?? overlay;
   const span = document.createElement('span');
   span.className = 'twin-layer-message__char';
   applyVisualMarks(span, entry.marks);
@@ -294,9 +361,22 @@ const appendChar = (entry: TwinLayerPlaybackChar) => {
   if (Number.isFinite(Number(entry.effects.toneIntensity))) {
     span.style.setProperty('--performance-tone-intensity', String(Number(entry.effects.toneIntensity)));
   }
-  glyph.textContent = entry.char;
+  if (template) {
+    glyph.appendChild(createTextEffectChars(entry.char, [{ kind: 'inline', id: template.run.id }]));
+    const char = glyph.firstElementChild;
+    if (char instanceof HTMLElement) {
+      char.style.setProperty('--i', String(template.chars.length));
+      char.style.textDecoration = span.style.textDecoration;
+      template.chars.push(char);
+    }
+  } else {
+    glyph.textContent = entry.char;
+  }
   span.appendChild(glyph);
   host.appendChild(span);
+  if (template && entry.index === template.run.last && !template.run.final && !reducedMotion) {
+    template.handle.play(true);
+  }
 };
 
 const appendBreak = () => {
@@ -458,11 +538,16 @@ watch(() => props.charactersPerSecond, (charactersPerSecond) => {
 
 onMounted(() => {
   mounted.value = true;
+  reducedMotion = prefersReducedMotion();
+  hostRef.value?.classList.toggle('sc-fx-still', reducedMotion);
   void nextTick(renderCurrentContent);
 });
 
 onBeforeUnmount(() => {
   disposePlayback();
+  stopOverlayTemplates();
+  baseTemplates.forEach(({ handle }) => handle.stop());
+  baseTemplates = [];
 });
 </script>
 

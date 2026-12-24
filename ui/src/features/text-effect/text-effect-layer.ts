@@ -13,6 +13,8 @@ export interface TextEffectSource {
   scope: 'world' | 'channel' | 'local'
   playbacks: TheaterEffectPlayback[]
   resolveImage: (url: string, resourceId?: string) => string
+  /** World of the playbacks; needed when this page belongs to another one. */
+  worldId?: string
   /** Pane the playback was forwarded from; it is drawn inside that pane only. */
   frame?: HTMLElement
 }

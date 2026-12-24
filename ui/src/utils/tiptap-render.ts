@@ -6,6 +6,7 @@
 import { urlBase } from '@/stores/_config';
 import { isLocalChatLink, parseChatLink } from './messageLink';
 import { normalizePerformanceEffect, normalizePerformanceEnterMode, normalizePerformanceScale } from './tiptap-performance-mark';
+import { normalizeTextEffectTemplateId } from './text-effect-template-id';
 import {
   SMART_LINK_DATA_ATTR,
   SMART_LINK_IMAGE_ROLE_ATTR,
@@ -421,6 +422,10 @@ function applyPerformanceMark(text: string, mark: { type: string; attrs?: Record
   if (scale) {
     dataAttrs.push(`data-performance-scale="${scale}"`);
     classNames.push(`scale-${scale}`);
+  }
+  const customEffectId = normalizeTextEffectTemplateId(attrs.customEffectId);
+  if (customEffectId) {
+    dataAttrs.push(`data-performance-custom-effect="${customEffectId}"`);
   }
 
   return `<span class="${classNames.join(' ')}"${dataAttrs.length ? ` ${dataAttrs.join(' ')}` : ''}${styleVars.length ? ` style="${styleVars.join('; ')}"` : ''}>${text}</span>`;

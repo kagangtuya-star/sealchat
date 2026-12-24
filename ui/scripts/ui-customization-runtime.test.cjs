@@ -290,6 +290,15 @@ async function testInstaller() {
   let cleanups = 0
   let chatPackages = false
   const realJSRuntime = require(path.join(root, 'jsRuntime.ts'))
+  // Text effect templates follow the same context, safe mode and trust prompt.
+  const templateRequests = []
+  const templateActions = []
+  const textEffectTemplates = {
+    pending: ref([]),
+    configure: (request, options) => { templateRequests.push({ request, options }) },
+    reevaluate: () => { templateActions.push(['reevaluate']) },
+    ...Object.fromEntries(['trust', 'deny', 'postpone'].map(name => [name, ids => { templateActions.push([name, ids]) }])),
+  }
   const chatEvent = { all: new Map(), on(n, h) { this.all.set(n, h) }, off(n) { this.all.delete(n) } }
   const stubs = {
     '@/stores/chat': { useChatStore: () => state, chatEvent },
@@ -307,6 +316,7 @@ async function testInstaller() {
       clients.push(client)
       return client
     } },
+    '../../features/text-effect-template': { textEffectTemplates },
     './jsRuntime': { ...realJSRuntime, createBlobModuleImporter: () => async source => {
       assert.match(source, /workbench-script/)
       return { default(sc) { scripts.push(sc); sc.cleanup(() => { cleanups++ }) } }
@@ -387,6 +397,7 @@ async function testInstaller() {
   const beforeSessionSafe = requests.length
   setUICustomizationSafeSession(true); await tick()
   assert.equal(isUICustomizationSafeSession(), true)
+  assert.equal(templateRequests.at(-1).options.safe, true, 'text effect templates ignored safe mode')
   assert.equal(test.doc.head.children.length, 0, 'session safe mode left customization mounted')
   assert.equal(requests.length, beforeSessionSafe, 'session safe mode requested packages')
   setUICustomizationSafeSession(false); await tick()
@@ -410,6 +421,12 @@ async function testInstaller() {
   assert.equal(requests.at(-1).surface, 'log-layout')
   assert.equal(requests.at(-1).worldId, '')
   assert.equal(useUICustomizationTrustPrompt().pending.value.at(-1)?.worldId, 'LOG-WORLD')
+  assert.deepEqual(templateRequests.at(-1).request, { surface: 'log-layout', worldId: '', slug: 'layout' })
+  textEffectTemplates.pending.value = [{ id: 'template', jsHash: 'hash', worldId: 'B', name: '特效' }]
+  assert.equal(useUICustomizationTrustPrompt().pending.value.at(-1).id, 'template')
+  useUICustomizationTrustPrompt().deny(['template'])
+  assert.deepEqual(templateActions.at(-1), ['deny', ['template']])
+  textEffectTemplates.pending.value = []
   test.router.currentRoute.value = { ...route('internal-surface', {}, {}, { internalSurface: true }), fullPath: '/internal/a/b' }
   await tick()
   assert.equal(test.doc.head.children.length, 0)

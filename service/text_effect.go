@@ -36,10 +36,11 @@ type textEffectNode struct {
 // textEffect holds the parts of the client's text config that matter for storage and access.
 // Everything visual is normalized by every client that reads it, like the other effect kinds.
 type textEffect struct {
-	Version  int               `json:"version"`
-	Doc      json.RawMessage   `json:"doc"`
-	Images   []textEffectImage `json:"images"`
-	Backdrop struct {
+	Version          int               `json:"version"`
+	Doc              json.RawMessage   `json:"doc"`
+	Images           []textEffectImage `json:"images"`
+	CustomTemplateID *string           `json:"customTemplateId"`
+	Backdrop         struct {
 		Image *textEffectImage `json:"image"`
 	} `json:"backdrop"`
 	Companion *struct {
@@ -69,6 +70,10 @@ func parseTextEffect(raw json.RawMessage) ([]textEffectImage, bool) {
 func parseTextEffectImages(raw json.RawMessage, stage bool) ([]textEffectImage, bool) {
 	var text textEffect
 	if json.Unmarshal(raw, &text) != nil || text.Version != 1 || len(text.Doc) > textEffectDocMaxBytes || len(text.Images) > textEffectMaxImages {
+		return nil, false
+	}
+	// Only a reference is stored; the runtime resolver decides whether it may be used.
+	if text.CustomTemplateID != nil && !textEffectTemplateIDPattern.MatchString(*text.CustomTemplateID) {
 		return nil, false
 	}
 	var doc textEffectNode

@@ -16,6 +16,7 @@ import { textEffectEnterLabels, textEffectExitLabels } from './text-effect-motio
 import { textEffectPresets, type TextEffectPreset } from './text-effect-presets'
 import { resolveTextEffectPhases, type TextEffectTimeline } from './text-effect-timing'
 import TextEffectSlider from './TextEffectSlider.vue'
+import TextEffectTemplatePicker from '@/features/text-effect-template/TextEffectTemplatePicker.vue'
 
 const props = defineProps<{
   config: TextEffectConfig
@@ -25,6 +26,9 @@ const props = defineProps<{
   suggestion?: { durationMs: number, exceedsLimit: boolean }
   portal?: HTMLElement
   uploading?: boolean
+  /** Empty for personal effects, which cannot use templates of a world. */
+  worldId: string
+  resolveImage: (url: string, resourceId?: string) => string
 }>()
 const emit = defineEmits<{
   change: [config: TextEffectConfig]
@@ -112,7 +116,7 @@ const updateCompanion = ({ layer: _, media: _media, ...effect }: StageSceneOverl
   <div class="tfx-settings">
     <NTabs v-model:value="tab" type="line" size="small" class="tfx-settings__tabs">
       <NTab name="preset">预设</NTab><NTab name="layout">布局</NTab><NTab name="timing">时间</NTab>
-      <NTab name="motion">动画</NTab><NTab name="style">外观</NTab><NTab name="companion">伴随</NTab>
+      <NTab name="motion">动画</NTab><NTab name="style">外观</NTab><NTab name="companion">伴随</NTab><NTab v-if="worldId" name="custom">自定义</NTab>
     </NTabs>
 
     <div class="tfx-settings__body">
@@ -243,6 +247,9 @@ const updateCompanion = ({ layer: _, media: _media, ...effect }: StageSceneOverl
         <TextEffectSlider label="暗角" :value="Math.round(config.backdrop.vignette * 100)" :min="0" :max="100" unit="%" @change="value => edit(next => { next.backdrop.vignette = value / 100 })" />
         <TextEffectSlider label="电影黑边" :value="Math.round(config.backdrop.letterbox * 100)" :min="0" :max="30" unit="%" @change="value => edit(next => { next.backdrop.letterbox = value / 100 })" />
       </template>
+
+      <TextEffectTemplatePicker v-else-if="tab === 'custom'" :stage="{ config, transform, durationMs, worldId, resolveImage }"
+        @change="id => edit(next => { next.customTemplateId = id })" />
 
       <template v-else>
         <template v-if="config.companion && companion && !picking">

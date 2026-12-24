@@ -9,6 +9,7 @@ import {
   type StageImageRef,
   type StageSceneOverlayBinding,
 } from '../../views/theater/shared/stage-types'
+import { normalizeTextEffectTemplateId } from '../../utils/text-effect-template-id'
 
 // The text half of a theater effect. Placement, duration, cooldown, keywords and sound
 // stay on the shared effect config; only what text needs on its own lives here.
@@ -90,6 +91,8 @@ export interface TextEffectConfig {
     area: 'frame' | 'screen'
     depth: 'back' | 'front'
   } | null
+  /** Reference to a stage text effect template of the world; the code is never stored here. */
+  customTemplateId?: string
 }
 
 const record = (value: unknown): Record<string, unknown> => (
@@ -218,6 +221,7 @@ export const normalizeTextEffectConfig = (input: unknown): TextEffectConfig => {
   const companion = record(value.companion)
   const particle = normalizeStageSceneOverlays([companion.effect])[0]
   const doc = isDoc(value.doc) ? value.doc : emptyTextEffectDoc()
+  const customTemplateId = normalizeTextEffectTemplateId(value.customTemplateId)
   let companionEffect: TextEffectConfig['companion'] = null
   // Uploaded overlay media belongs to another resource library, so it cannot travel with a text effect.
   if (particle && particle.effectId !== 'custom.media') {
@@ -286,6 +290,7 @@ export const normalizeTextEffectConfig = (input: unknown): TextEffectConfig => {
       letterbox: number(backdrop.letterbox, 0, 0, 0.3),
     },
     companion: companionEffect,
+    ...(customTemplateId ? { customTemplateId } : {}),
   }
 }
 

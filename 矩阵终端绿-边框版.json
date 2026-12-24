@@ -1,0 +1,12 @@
+{
+  "format": "sealchat-text-effect",
+  "version": 1,
+  "templates": [
+    {
+      "kind": "inline",
+      "name": "矩阵终端绿·边框版",
+      "css": ".root {\n  padding: 0.1em 0.3em;\n  border-radius: 0.24em;\n  color: #86ffb4;\n  background-color: #04130c;\n  background-image:\n    linear-gradient(180deg, rgba(0, 0, 0, 0) 42%, rgba(130, 255, 180, 0.12) 50%, rgba(0, 0, 0, 0) 58%),\n    repeating-linear-gradient(180deg, rgba(0, 0, 0, 0) 0em, rgba(0, 0, 0, 0) 0.12em, rgba(0, 0, 0, 0.28) 0.16em, rgba(0, 0, 0, 0) 0.2em),\n    radial-gradient(ellipse at 50% 0%, rgba(0, 255, 102, 0.2) 0%, rgba(0, 0, 0, 0) 68%);\n  background-size: 100% 280%, 100% 0.2em, 100% 100%;\n  background-repeat: no-repeat, repeat, no-repeat;\n  background-position: 50% 100%, 0 0, 50% 0;\n  box-shadow:\n    inset 0 0 0 0.06em rgba(62, 255, 138, 0.55),\n    inset 0 0 0.45em rgba(0, 0, 0, 0.6),\n    0 0 0.4em rgba(0, 255, 102, 0.22);\n  -webkit-box-decoration-break: clone;\n  box-decoration-break: clone;\n  animation: mx-screen 4.2s linear infinite;\n}\n.text {\n  color: #86ffb4;\n  text-shadow:\n    0 0 0.1em rgba(180, 255, 210, 0.55),\n    0 0 0.35em rgba(0, 255, 102, 0.5);\n}\n.char {\n  opacity: 0.88;\n  animation:\n    mx-wave 2.8s linear infinite,\n    mx-float 4.2s ease-in-out infinite;\n  animation-delay:\n    calc(var(--i) * 96ms),\n    calc(var(--i) * -210ms);\n}\n@keyframes mx-wave {\n  0%, 100% { opacity: 0.88; }\n  6% { opacity: 1; }\n  13% { opacity: 0.88; }\n}\n@keyframes mx-float {\n  0%, 100% { transform: translateY(0); }\n  50% { transform: translateY(-0.045em); }\n}\n@keyframes mx-screen {\n  from { background-position: 50% 100%, 0 0, 50% 0; }\n  to { background-position: 50% 0%, 0 0, 50% 0; }\n}\n@media (prefers-reduced-motion: reduce) {\n  .root {\n    animation: none !important;\n    background-position: 50% 100%, 0 0, 50% 0;\n  }\n  .char {\n    animation: none !important;\n    opacity: 1;\n    transform: none;\n  }\n}\n",
+      "js": ""
+    }
+  ]
+}

@@ -13,6 +13,7 @@ import { useChatStore } from '@/stores/chat'
 import { useUtilsStore } from '@/stores/utils'
 import { copyTextWithFallback } from '@/utils/clipboard'
 import { useMessage } from 'naive-ui'
+import { vTextEffects } from '@/features/text-effect-template'
 import { preloadPlatformFontsFromDom } from '@/services/font/platformFontRegistry'
 
 const props = defineProps<{
@@ -291,6 +292,7 @@ defineExpose({
       v-else-if="!singleIFormLink"
       class="sticky-note-text__content"
       v-html="sanitizedContent"
+      v-text-effects="sanitizedContent"
     ></div>
     <component v-else :is="stickyIFormNode" />
   </div>

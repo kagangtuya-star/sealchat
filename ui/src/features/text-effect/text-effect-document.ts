@@ -1,6 +1,8 @@
 /// <reference lib="es2022.intl" />
 import DOMPurify from 'dompurify'
+import { createTextEffectChars, createTextEffectRoot, markTextEffect } from '@/features/text-effect-template/dom'
 import { tiptapJsonToHtml } from '@/utils/tiptap-render'
+import { normalizeTextEffectTemplateId } from '@/utils/text-effect-template-id'
 import {
   isAnimatedPerformanceEnterMode,
   normalizePerformanceEffect,
@@ -27,6 +29,8 @@ export interface TextEffectPart {
 export interface PreparedTextEffect {
   tokens: TextEffectToken[]
   parts: TextEffectPart[]
+  /** Inline text effect templates inside the document. */
+  inline: Array<ReturnType<typeof markTextEffect>>
 }
 
 /** Sanitizes in an inert document; image addresses are applied afterwards, before anything can load. */
@@ -89,8 +93,9 @@ interface Performance {
   mode: PerformanceEnterMode | null
   speed?: number
   tone: number | null
+  custom: string | null
 }
-interface Atom { el: HTMLElement, text: string, unit: boolean }
+interface Atom { el: HTMLElement, text: string, unit: boolean, custom?: string }
 
 const span = (className: string) => {
   const el = document.createElement('span')
@@ -107,6 +112,7 @@ const readPerformance = (el: HTMLElement, outer: Performance | null): Performanc
     mode: normalizePerformanceEnterMode(data.performanceEnterMode) ?? outer?.mode ?? null,
     speed: optional(data.performanceEnterSpeed) ?? outer?.speed,
     tone: optional(data.performanceToneIntensity) ?? scaleTone ?? outer?.tone ?? null,
+    custom: normalizeTextEffectTemplateId(data.performanceCustomEffect) ?? outer?.custom ?? null,
   }
 }
 
@@ -149,12 +155,22 @@ const wrap = (outer: HTMLElement, chain: HTMLElement[], content: Node) => {
   host.append(content)
 }
 
-export const prepareTextEffectDom = (root: HTMLElement): PreparedTextEffect => {
+export const prepareTextEffectDom = (root: HTMLElement, stageTemplate?: string): PreparedTextEffect => {
   const tokens: TextEffectToken[] = []
   const parts: TextEffectPart[] = []
   const boxes: Array<{ el: HTMLElement, from: number }> = []
   let glyph = 0
   neutralize(root)
+
+  // Template characters sit inside the revealed element, so both keep their own animation.
+  const content = (text: string, performance: Performance | null): Node => {
+    const custom = performance?.custom
+    if (!custom && !stageTemplate) return document.createTextNode(text)
+    return createTextEffectChars(text, [
+      ...(custom ? [{ kind: 'inline' as const, id: custom }] : []),
+      ...(stageTemplate ? [{ kind: 'stage' as const, id: stageTemplate }] : []),
+    ])
+  }
 
   const appear = (el: HTMLElement, token: number) => {
     el.classList.add('tfx-part')
@@ -166,6 +182,7 @@ export const prepareTextEffectDom = (root: HTMLElement): PreparedTextEffect => {
   }
 
   const collect = (node: Node, chain: HTMLElement[], performance: Performance | null, atoms: Atom[]) => {
+    const custom = performance?.custom || undefined
     if (node instanceof Text) {
       const mode = performance?.mode ?? null
       const typed = isAnimatedPerformanceEnterMode(mode)
@@ -178,9 +195,9 @@ export const prepareTextEffectDom = (root: HTMLElement): PreparedTextEffect => {
           if (!piece) continue
           const run = span('tfx-run')
           applyPerformance(run, performance)
-          wrap(run, chain, document.createTextNode(piece))
+          wrap(run, chain, content(piece, performance))
           now(run, piece)
-          atoms.push({ el: run, text: piece, unit: piece === lead })
+          atoms.push({ el: run, text: piece, unit: piece === lead, custom })
         }
         return
       }
@@ -189,21 +206,21 @@ export const prepareTextEffectDom = (root: HTMLElement): PreparedTextEffect => {
           const run = span('tfx-run')
           wrap(run, chain, document.createTextNode(piece))
           now(run)
-          atoms.push({ el: run, text: piece, unit: false })
+          atoms.push({ el: run, text: piece, unit: false, custom })
           continue
         }
         const unit = span('tfx-unit tfx-part')
         const body = span(`tfx-glyph${performance?.effect ? ` tfx-fx-${performance.effect}` : ''}`)
         applyPerformance(unit, performance)
         body.style.setProperty('--performance-char-index', String(glyph++ % 60))
-        wrap(body, chain, document.createTextNode(piece))
+        wrap(body, chain, content(piece, performance))
         if (body.style.fontSize) unit.style.fontSize = body.style.fontSize
         unit.append(body)
         if (typed) {
           tokens.push({ kind: 'char', text: piece, mode: mode!, speed: performance?.speed })
           parts.push({ el: unit, token: tokens.length - 1, mode: mode!, speed: performance?.speed ?? 5 })
         } else now(unit, piece)
-        atoms.push({ el: unit, text: piece, unit: true })
+        atoms.push({ el: unit, text: piece, unit: true, custom })
       }
       return
     }
@@ -240,7 +257,7 @@ export const prepareTextEffectDom = (root: HTMLElement): PreparedTextEffect => {
         // The annotation lands with the last character it explains.
         appear(note, tokens.length - 1)
       }
-      atoms.push({ el: holder, text: inner.map((atom) => atom.text).join(''), unit: true })
+      atoms.push({ el: holder, text: inner.map((atom) => atom.text).join(''), unit: true, custom })
       return
     }
     if (node.tagName === 'IMG' || node.tagName === 'BR' || node.classList.contains('mention-capsule')) {
@@ -254,21 +271,36 @@ export const prepareTextEffectDom = (root: HTMLElement): PreparedTextEffect => {
     node.childNodes.forEach((child) => collect(child, [...chain, node], performance, atoms))
   }
 
+  const instances: Array<{ id: string, root: HTMLElement, text: HTMLElement }> = []
   const layout = (atoms: Atom[]) => {
     const result: HTMLElement[] = []
     let group: Atom[] = []
+    let instance: { id: string, root: HTMLElement, text: HTMLElement } | undefined
     const flush = () => {
+      const custom = group[0]?.custom
+      const nodes = group.map((atom) => atom.el)
       if (group.length > 1 && group.some((atom) => atom.unit)) {
         const box = span('tfx-word')
-        box.append(...group.map((atom) => atom.el))
-        result.push(box)
-      } else result.push(...group.map((atom) => atom.el))
+        box.append(...nodes.splice(0))
+        nodes.push(box)
+      }
+      if (custom && nodes.length) {
+        if (instance?.id !== custom) {
+          instance = { id: custom, ...createTextEffectRoot() }
+          result.push(instance.root)
+          instances.push(instance)
+        }
+        instance.text.append(...nodes)
+      } else if (nodes.length) {
+        instance = undefined
+        result.push(...nodes)
+      }
       group = []
     }
     let length = 0
     for (const atom of atoms) {
       const last = group[group.length - 1]
-      const together = last && last.unit && atom.unit && length < 24
+      const together = last && last.unit && atom.unit && last.custom === atom.custom && length < 24
         && (closing.test(atom.text) || opening.test(last.text) || (word.test(last.text) && word.test(atom.text)))
       if (!together) { flush(); length = 0 }
       group.push(atom)
@@ -308,5 +340,9 @@ export const prepareTextEffectDom = (root: HTMLElement): PreparedTextEffect => {
     while (token < tokens.length && (tokens[token].kind === 'delay' || tokens[token].kind === 'pause')) token += 1
     if (token < tokens.length) appear(el, token)
   }
-  return { tokens, parts }
+  return {
+    tokens,
+    parts,
+    inline: instances.map(({ id, root: element, text }) => markTextEffect({ kind: 'inline', id }, element, text)),
+  }
 }

@@ -421,7 +421,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	service.SetChannelAppForegroundActionPort(channelAppForegroundPort{})
 	service.SetChannelAppNotifier(channelAppNotifier{})
 	corsConfig := cors.New(cors.Config{
-		AllowMethods:     "GET, POST, PUT, DELETE, OPTIONS",
+		AllowMethods:     "GET, POST, PUT, PATCH, DELETE, OPTIONS",
 		AllowHeaders:     "Origin, Content-Type, Accept, Authorization, ObjectId, X-SealChat-Device-ID, Last-Event-ID",
 		ExposeHeaders:    "Content-Length, X-Access-Token-Refresh",
 		MaxAge:           3600,
@@ -511,6 +511,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 
 	v1.Get("/config", OptionalSignCheckMiddleware, ConfigGetHandler)
 	v1.Get("/ui-customizations/runtime", OptionalSignCheckMiddleware, uiCustomizationRuntime)
+	v1.Get("/text-effect-templates/runtime", OptionalSignCheckMiddleware, textEffectTemplateRuntime)
 	BindTTSPublicRoutes(v1)
 	v1.Get("/public/worlds/:worldId", WorldPublicDetail)
 	v1.Get("/public/ob/:slug", WorldPublicObserverResolveHandler)
@@ -585,6 +586,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1Auth := v1.Group("")
 	v1Auth.Use(SignCheckMiddleware)
 	bindUICustomizationRoutes(v1Auth)
+	bindTextEffectTemplateRoutes(v1Auth)
 	bindPersonalAPIKeyRoutes(v1Auth)
 	bindMCPOAuthConsentRoutes(v1Auth)
 	bindExternalAuthUserRoutes(v1Auth)

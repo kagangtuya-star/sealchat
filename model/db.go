@@ -275,6 +275,9 @@ func DBInit(cfg *utils.AppConfig) {
 	if err := db.AutoMigrate(&UICustomizationPackageModel{}, &WorldUICustomizationPlatformRefModel{}); err != nil {
 		panic(fmt.Sprintf("migrate UI customization packages: %v", err))
 	}
+	if err := db.AutoMigrate(&TextEffectTemplateModel{}); err != nil {
+		panic(fmt.Sprintf("migrate text effect templates: %v", err))
+	}
 	db.AutoMigrate(&EmailNotificationSettingsModel{}, &EmailNotificationLogModel{})
 	db.AutoMigrate(&EmailVerificationCodeModel{})
 	db.AutoMigrate(&CaptchaCapChallengeModel{}, &CaptchaCapTokenModel{})

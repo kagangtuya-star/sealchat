@@ -30,7 +30,7 @@ const regionStyle = ({ frame, scope }: TextEffectSource) => {
 
 <template>
   <div v-for="{ key, playback, source } in visibleTextEffects" :key="key" class="tfx-region" :style="regionStyle(source)" inert data-text-effect>
-    <TextEffectView :config="playback.config.text!" :transform="playback.object.transform" :reduced="reduced" :resolve-image="source.resolveImage"
+    <TextEffectView :config="playback.config.text!" :transform="playback.object.transform" :reduced="reduced" :resolve-image="source.resolveImage" :world-id="source.worldId"
       :playback="{ durationMs: playback.config.durationMs, expiresAt: playback.expiresAt }" />
   </div>
   <component :is="textEffectTool.component" v-if="textEffectTool" v-bind="textEffectTool.props" />

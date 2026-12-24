@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { NButton, NIcon, NInput, NModal, NTab, NTabs, useDialog, useMessage, useThemeVars } from 'naive-ui'
 import { useMediaQuery } from '@vueuse/core'
 import { ArrowBackUp, DeviceFloppy, Marquee, Moon, PlayerPlay, PlayerStop, ScreenShare, Sun, X } from '@vicons/tabler'
 import RichTextEditor from '@/components/rich-text/RichTextEditor.vue'
+import { textEffectWorldKey } from '@/features/text-effect-template'
 import { deleteWorldPresentationMedia } from '@/features/presentation/world-presentation-media'
 import { useWorldPresentationPlayback } from '@/features/presentation/useWorldPresentationPlayback'
 import WorldPresentationOverlay from '@/features/presentation/WorldPresentationOverlay.vue'
@@ -33,6 +34,7 @@ const themeVars = useThemeVars()
 const wide = useMediaQuery('(min-width: 960px)')
 const reduced = useReducedTextMotion()
 const resolveImage = createTextImageResolver(props.request.worldId)
+provide(textEffectWorldKey, computed(() => props.request.worldId))
 
 // ---- draft -----------------------------------------------------------------
 const source = cloneStageData(props.request.object)
@@ -162,7 +164,7 @@ const openScreen = (mode: 'place' | 'preview') => {
   textEffectTool.value = {
     component: TextEffectScreenTool,
     props: {
-      mode, config: config.value, transform: { ...transform.value }, resolveImage,
+      mode, config: config.value, transform: { ...transform.value }, resolveImage, worldId: props.request.worldId,
       onReplay: () => screen.previewEffect(compose()),
       onDone: (next?: StageObjectTransform) => {
         leaveScreen()
@@ -299,7 +301,7 @@ onBeforeUnmount(() => {
 
       <section class="tfx-editor__preview" aria-label="演出预览">
         <div class="tfx-canvas" :class="{ 'is-light': lightBackdrop }">
-          <TextEffectView :key="playing?.key ?? 'still'" :config="config" :transform="transform" :resolve-image="resolveImage" :reduced="reduced" :playback="playing ?? undefined" @prepared="prepared" />
+          <TextEffectView :key="playing?.key ?? 'still'" :config="config" :transform="transform" :resolve-image="resolveImage" :reduced="reduced" :world-id="request.worldId" :playback="playing ?? undefined" @prepared="prepared" />
           <TextEffectFrame v-if="!playing" :transform="transform" @update="transform = $event" />
         </div>
         <div class="tfx-editor__tools">
@@ -320,7 +322,7 @@ onBeforeUnmount(() => {
           @paste-image="insertImages($event.files, 'rich-editor')" @drop-files="insertImages($event.files, 'rich-editor')" @upload-button-click="pickImage($event)" />
       </section>
       <TextEffectSettings v-show="wide || pane === 'settings'" class="tfx-editor__settings" :config="config" :transform="transform" :duration-ms="durationMs"
-        :timeline="timeline" :suggestion="suggestion" :portal="root ?? undefined" :uploading="uploads > 0"
+        :timeline="timeline" :suggestion="suggestion" :portal="root ?? undefined" :uploading="uploads > 0" :world-id="request.worldId" :resolve-image="resolveImage"
         @change="config = $event" @transform="transform = $event" @duration="durationMs = $event" @preset="applyPreset" @screen="openScreen('place')" @image="pickImage('backdrop')" />
     </div>
   </NModal>

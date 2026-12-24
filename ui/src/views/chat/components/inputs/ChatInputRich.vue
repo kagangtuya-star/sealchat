@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, shallowRef, reactive } from 'vue';
+import { ref, computed, inject, watch, onMounted, onBeforeUnmount, nextTick, shallowRef, reactive } from 'vue';
 import { useMessage } from 'naive-ui';
 import type { MentionOption } from 'naive-ui';
 import type { Editor } from '@tiptap/vue-3';
@@ -38,6 +38,8 @@ import {
   type PerformanceEnterMode,
 } from '@/utils/tiptap-performance-mark';
 import type { PerformanceCommandType } from '@/utils/tiptap-performance-node';
+import { normalizeTextEffectTemplateId } from '@/utils/text-effect-template-id';
+import { textEffectTemplates, textEffectWorldKey } from '@/features/text-effect-template';
 import PerformanceEffectPreview from './PerformanceEffectPreview.vue';
 import TableMenu from '@/components/rich-text/TableMenu.vue';
 import { MessageCircle } from '@vicons/tabler';
@@ -737,14 +739,24 @@ const rubyRtFontId = ref<string | null>(null);
 const rubyBaseFontSizeInput = ref('');
 const rubyRtFontSizeInput = ref('');
 const performanceEffect = ref<PerformanceEffect | null>(null);
+const performanceCustomEffect = ref<string | null>(null);
+const performanceTemplateWorld = inject(textEffectWorldKey, null);
+void textEffectTemplates.useWorld(performanceTemplateWorld?.value);
+const performanceTemplateGroups = computed(() => {
+  const templates = textEffectTemplates.list('inline', performanceTemplateWorld?.value);
+  return [
+    { label: '平台特效', templates: templates.filter(({ scopeType }) => scopeType === 'platform') },
+    { label: '世界特效', templates: templates.filter(({ scopeType }) => scopeType === 'world') },
+  ].filter((group) => group.templates.length);
+});
 const performanceEnterMode = ref<PerformanceEnterMode>('normal');
 const performanceEnterSpeed = ref(5);
 const performanceToneIntensity = ref(0);
 const performanceCommandType = ref<PerformanceCommandType>('delay');
 const performanceCommandValue = ref('500');
 const performancePreviewHover = ref<{
-  kind: 'enter' | 'effect'
-  value: PerformanceEnterMode | PerformanceEffect | null
+  kind: 'enter' | 'effect' | 'custom'
+  value: PerformanceEnterMode | PerformanceEffect | string | null
 } | null>(null);
 const appliedPerformancePreviewAttrs = ref<PerformanceMarkAttrs>({
   effect: null,
@@ -752,6 +764,7 @@ const appliedPerformancePreviewAttrs = ref<PerformanceMarkAttrs>({
   enterSpeed: 5,
   toneIntensity: 0,
   scale: null,
+  customEffectId: null,
 });
 
 watch(linkModalShow, (visible) => {
@@ -848,11 +861,14 @@ const pendingPerformancePreviewAttrs = computed<PerformanceMarkAttrs>(() => ({
   enterSpeed: clampPerformanceEnterSpeed(performanceEnterSpeed.value),
   toneIntensity: clampPerformanceToneIntensity(performanceToneIntensity.value),
   scale: null,
+  customEffectId: performancePreviewHover.value?.kind === 'custom'
+    ? performancePreviewHover.value.value
+    : performanceCustomEffect.value,
 }));
 
 const setPerformancePreviewHover = (
-  kind: 'enter' | 'effect',
-  value: PerformanceEnterMode | PerformanceEffect | null,
+  kind: 'enter' | 'effect' | 'custom',
+  value: PerformanceEnterMode | PerformanceEffect | string | null,
 ) => {
   if (isMobile.value) {
     return;
@@ -1255,6 +1271,7 @@ const closePerformancePopoverAfterSubmit = () => {
 const syncPerformanceControlsFromSelection = () => {
   const attrs = (editor.value?.getAttributes('performance') || {}) as Record<string, any>;
   performanceEffect.value = normalizePerformanceEffect(attrs.effect);
+  performanceCustomEffect.value = normalizeTextEffectTemplateId(attrs.customEffectId);
   const enterMode = normalizePerformanceEnterMode(attrs.enterMode);
   const enterSpeed = Number(attrs.enterSpeed);
   const toneIntensity = Number(attrs.toneIntensity);
@@ -1264,6 +1281,7 @@ const syncPerformanceControlsFromSelection = () => {
     enterSpeed: Number.isFinite(enterSpeed) ? clampPerformanceEnterSpeed(enterSpeed) : 5,
     toneIntensity: Number.isFinite(toneIntensity) ? clampPerformanceToneIntensity(toneIntensity) : 0,
     scale: normalizePerformanceScale(attrs.scale),
+    customEffectId: normalizeTextEffectTemplateId(attrs.customEffectId),
   };
   if (enterMode) {
     performanceEnterMode.value = enterMode;
@@ -1316,6 +1334,7 @@ watch([performancePopoverShow, isMobile], ([visible, mobile], _, onCleanup) => {
 });
 
 const openPerformancePopover = () => {
+  void textEffectTemplates.ensure(performanceTemplateWorld?.value);
   closeToolbarPopovers();
   rememberEditorSelection();
   syncPerformanceControlsFromSelection();
@@ -1379,7 +1398,7 @@ const getSelectedTextBlockRanges = (selection = getSelectionSnapshot()) => {
 };
 
 const hasPerformanceAttrs = (attrs: Record<string, unknown>) => (
-  ['effect', 'enterMode', 'enterSpeed', 'toneIntensity', 'scale']
+  ['effect', 'enterMode', 'enterSpeed', 'toneIntensity', 'scale', 'customEffectId']
     .some((key) => attrs[key] != null && attrs[key] !== '')
 );
 
@@ -1436,6 +1455,7 @@ const updatePerformanceMarksInRange = (
       ? clampPerformanceToneIntensity(Number(attrs.toneIntensity))
       : 0,
     scale: normalizePerformanceScale(attrs.scale),
+    customEffectId: normalizeTextEffectTemplateId(attrs.customEffectId),
   };
   return true;
 };
@@ -1486,6 +1506,7 @@ const applyPerformanceEffectToSelection = () => {
   updatePerformanceMarksInRange(selection.from, selection.to, (attrs) => ({
     ...attrs,
     effect: performanceEffect.value,
+    customEffectId: performanceCustomEffect.value,
   }));
   closePerformancePopoverAfterSubmit();
 };
@@ -1505,8 +1526,10 @@ const clearPerformanceEffectFromSelection = () => {
   updatePerformanceMarksInRange(selection.from, selection.to, (attrs) => ({
     ...attrs,
     effect: null,
+    customEffectId: null,
   }));
   performanceEffect.value = null;
+  performanceCustomEffect.value = null;
   closePerformancePopoverAfterSubmit();
 };
 
@@ -3661,6 +3684,23 @@ defineExpose({
                     @click="performanceEffect = option.value"
                   >{{ option.label }}</button>
                 </div>
+                <template v-for="group in performanceTemplateGroups" :key="group.label">
+                  <div class="tiptap-performance-panel__label">{{ group.label }}</div>
+                  <div class="tiptap-performance-panel__chips">
+                    <button
+                      v-for="template in group.templates"
+                      :key="template.id"
+                      type="button"
+                      class="tiptap-performance-chip tiptap-performance-chip--template"
+                      :class="{ 'is-active': performanceCustomEffect === template.id }"
+                      :aria-pressed="performanceCustomEffect === template.id"
+                      :title="template.name"
+                      @pointerenter="setPerformancePreviewHover('custom', template.id)"
+                      @pointerleave="clearPerformancePreviewHover"
+                      @click="performanceCustomEffect = performanceCustomEffect === template.id ? null : template.id"
+                    >{{ template.name }}</button>
+                  </div>
+                </template>
                 <n-space size="small">
                   <n-button size="tiny" type="primary" @click="applyPerformanceEffectToSelection">应用文字效果到选区</n-button>
                   <n-button size="tiny" secondary @click="clearPerformanceEffectFromSelection">清除选区文字效果</n-button>
@@ -4325,6 +4365,23 @@ defineExpose({
                       @click="performanceEffect = option.value"
                     >{{ option.label }}</button>
                   </div>
+                  <template v-for="group in performanceTemplateGroups" :key="group.label">
+                    <div class="tiptap-performance-panel__label">{{ group.label }}</div>
+                    <div class="tiptap-performance-panel__chips">
+                      <button
+                        v-for="template in group.templates"
+                        :key="template.id"
+                        type="button"
+                        class="tiptap-performance-chip tiptap-performance-chip--template"
+                        :class="{ 'is-active': performanceCustomEffect === template.id }"
+                        :aria-pressed="performanceCustomEffect === template.id"
+                        :title="template.name"
+                        @pointerenter="setPerformancePreviewHover('custom', template.id)"
+                        @pointerleave="clearPerformancePreviewHover"
+                        @click="performanceCustomEffect = performanceCustomEffect === template.id ? null : template.id"
+                      >{{ template.name }}</button>
+                    </div>
+                  </template>
                   <n-space size="small">
                     <n-button size="tiny" type="primary" @click="applyPerformanceEffectToSelection">应用文字效果到选区</n-button>
                     <n-button size="tiny" secondary @click="clearPerformanceEffectFromSelection">清除选区文字效果</n-button>
@@ -5143,6 +5200,13 @@ defineExpose({
   padding: 0.35rem 0.65rem;
   font-size: 0.75rem;
   cursor: pointer;
+}
+
+.tiptap-performance-chip--template {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tiptap-performance-chip.is-active {

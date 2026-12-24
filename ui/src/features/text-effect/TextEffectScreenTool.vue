@@ -15,6 +15,7 @@ const props = defineProps<{
   config: TextEffectConfig
   transform: StageObjectTransform
   resolveImage: (url: string, resourceId?: string) => string
+  worldId?: string
   onDone: (transform?: StageObjectTransform) => void
   onReplay: () => void
 }>()
@@ -41,7 +42,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
 <template>
   <div class="tfx-tool" :class="{ 'is-placing': mode === 'place' }" :style="{ '--tfx-accent': themeVars.primaryColor }" :data-overlay-hit="mode === 'place' ? '' : undefined">
     <template v-if="mode === 'place'">
-      <TextEffectView :config="config" :transform="draft" :resolve-image="resolveImage" :reduced="reduced" />
+      <TextEffectView :config="config" :transform="draft" :resolve-image="resolveImage" :reduced="reduced" :world-id="worldId" />
       <div class="tfx-tool__stage"><TextEffectFrame ref="frame" :transform="draft" :drawing="drawing" @update="draft = $event" @drawn="drawing = false" /></div>
     </template>
     <div class="tfx-tool__bar" data-overlay-hit role="toolbar" :aria-label="mode === 'place' ? '框选演出范围' : '屏幕预览'">

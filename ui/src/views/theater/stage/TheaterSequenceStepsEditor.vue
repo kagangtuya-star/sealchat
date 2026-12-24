@@ -157,7 +157,7 @@ const copyStep = (step: StageSequenceStep, index: number) => {
 const preview = new TheaterEffectRuntime({ getObjects: () => [] })
 const previews = ref<TheaterEffectPlayback[]>([])
 preview.subscribe(list => { previews.value = list })
-useTextEffectSource(previews, () => ({ scope: 'local', resolveImage: createTextImageResolver(props.worldId ?? '') }))
+useTextEffectSource(previews, () => ({ scope: 'local', worldId: props.worldId, resolveImage: createTextImageResolver(props.worldId ?? '') }))
 const running = ref(false)
 let task: AbortController | undefined
 const cancel = () => { task?.abort(); running.value = false; preview.stopAll() }

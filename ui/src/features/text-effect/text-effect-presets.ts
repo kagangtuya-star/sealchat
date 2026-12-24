@@ -186,7 +186,7 @@ export const textEffectPresets: TextEffectPreset[] = [
   },
 ]
 
-/** Everything but the document comes from the preset; the backdrop image is kept as well. */
+/** Everything but the document comes from the preset; the backdrop image and custom template are kept as well. */
 export const applyTextEffectPreset = (
   current: TextEffectConfig, preset: TextEffectPreset, createBinding: (effectId: string) => StageSceneOverlayBinding,
 ): TextEffectConfig => {
@@ -195,6 +195,7 @@ export const applyTextEffectPreset = (
   return normalizeTextEffectConfig({
     ...base,
     doc: current.doc,
+    customTemplateId: current.customTemplateId,
     layout: { ...base.layout, ...preset.layout },
     timing: { ...base.timing, ...preset.timing },
     motion: motion ? { ...motion, loop: true } : base.motion,

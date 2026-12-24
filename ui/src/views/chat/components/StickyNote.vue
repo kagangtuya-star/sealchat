@@ -228,6 +228,7 @@
             v-else
             class="sticky-note__content"
             v-html="sanitizedContent"
+            v-text-effects="sanitizedContent"
             @click="handleContentClick"
           ></div>
         </template>
@@ -322,6 +323,7 @@ import {
 } from '@/utils/stickyNoteColor'
 import RichTextEditor from '@/components/rich-text/RichTextEditor.vue'
 import { isTipTapJson, tiptapJsonToHtml } from '@/utils/tiptap-render'
+import { vTextEffects } from '@/features/text-effect-template'
 import { preloadPlatformFontsFromDom } from '@/services/font/platformFontRegistry'
 
 // 动态导入类型组件

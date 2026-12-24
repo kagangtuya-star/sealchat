@@ -1294,8 +1294,8 @@ const resolveStageTextImage = (url: string, resourceId?: string) => {
   const id = resourceId || textEffectResourceId(url)
   return id ? `${String(urlBase).replace(/\/$/, '')}${theaterResourceContentPath(theaterMediaScope(), id)}` : ''
 }
-useTextEffectSource(effectPlaybacks, () => ({ scope: 'local', frame: viewportRef.value ?? undefined, resolveImage: resolveStageTextImage }))
-useTextEffectSource(previewPlaybacks, () => ({ scope: 'local', resolveImage: resolveStageTextImage }))
+useTextEffectSource(effectPlaybacks, () => ({ scope: 'local', worldId: props.worldId, frame: viewportRef.value ?? undefined, resolveImage: resolveStageTextImage }))
+useTextEffectSource(previewPlaybacks, () => ({ scope: 'local', worldId: props.worldId, resolveImage: resolveStageTextImage }))
 let closeStageEditor: (() => void) | undefined
 const insertStageText = (draft: StageObject, fixed = false) => {
   props.store.addObject('effect', fixed ? 'scene-fixed' : 'scene', undefined, object => {

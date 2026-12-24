@@ -15,6 +15,7 @@ export type TwinLayerPlaybackChar = {
     enterSpeed?: number;
     scale?: PerformanceScale;
     toneIntensity?: number;
+    customEffectId?: string;
   };
   marks?: Array<{ type?: string; attrs?: Record<string, any> }>;
   index: number;

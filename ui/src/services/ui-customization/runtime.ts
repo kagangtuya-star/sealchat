@@ -18,6 +18,7 @@ import { hasSafeUIParameter, resolveCustomizationContext } from './resolver'
 import { detectChatEmbedHost, resolveEffectiveCustomizationSurface } from './embedSurface'
 import { createScriptController, type PendingWorldScript } from './scripts'
 import { createTrustStore, UI_CUSTOMIZATION_TRUST_KEY, type TrustStore } from './trust'
+import { textEffectTemplates } from '../../features/text-effect-template'
 import { workbenchRuntimeState } from '../../features/channel-workbench/runtimeState'
 
 export const UI_CUSTOMIZATION_REFRESH_EVENT = 'sealchat:ui-customization-refresh'
@@ -56,13 +57,21 @@ export function getUICustomizationTrustStore(): TrustStore {
 
 /** State and actions for the world script trust prompt (App-level host). */
 export function useUICustomizationTrustPrompt() {
+  // Text effect templates share the prompt and the trust store; both ignore foreign IDs.
+  const each = (action: 'trust' | 'deny' | 'postpone') => (ids: string[]) => {
+    textEffectTemplates[action](ids)
+    return activeController?.[action](ids)
+  }
   return {
-    pending: pendingWorldScripts,
-    trust: (ids: string[]) => activeController?.trust(ids),
-    deny: (ids: string[]) => activeController?.deny(ids),
-    postpone: (ids: string[]) => activeController?.postpone(ids),
+    pending: computed(() => [...pendingWorldScripts.value, ...textEffectTemplates.pending.value]),
+    trust: each('trust'),
+    deny: each('deny'),
+    postpone: each('postpone'),
     /** Re-evaluate after decisions were cleared elsewhere (e.g. world settings). */
-    reevaluate: () => activeController?.reevaluate(),
+    reevaluate: () => {
+      textEffectTemplates.reevaluate()
+      return activeController?.reevaluate()
+    },
   }
 }
 
@@ -201,7 +210,7 @@ export function installUICustomizationRuntime({ pinia, router }: { pinia: Pinia;
     const surface = resolveEffectiveCustomizationSurface(base.surface, base.surface === 'embed' && detectChatEmbedHost(route.name))
     return surface !== base.surface ? { ...base, surface, publicSurface: false } : base
   }
-  const refresh = () => {
+  const refresh = (force = false) => {
     if (!ready || disposed) return Promise.resolve()
     const context = resolve()
     urlSafe ||= hasSafeUIParameter(window.location) || router.currentRoute.value.query['safe-ui'] === '1'
@@ -210,7 +219,11 @@ export function installUICustomizationRuntime({ pinia, router }: { pinia: Pinia;
     document.documentElement.dataset.scObserver = String(context.observer)
     document.documentElement.dataset.scSafeUi = String(safe)
     if (safe) { resolvedRuntimeContext = null; scriptRuntime.invalidateChannelContexts() }
-    return runtime.reconcile(context, safe, `${user.info.id || ''}:${user.token || ''}`)
+    const authority = `${user.info.id || ''}:${user.token || ''}`
+    textEffectTemplates.configure({ surface: context.surface, worldId: context.worldId, slug: context.slug }, {
+      safe, authority: `${authority}:${JSON.stringify(utils.config?.uiCustomization ?? null)}`, force,
+    })
+    return runtime.reconcile(context, safe, authority)
   }
   const scheduleRefresh = () => {
     if (queued || !ready) return
@@ -261,19 +274,22 @@ export function installUICustomizationRuntime({ pinia, router }: { pinia: Pinia;
   })
   const stopNavigation = router.afterEach((_to, _from, failure) => { if (!failure) scheduleRefresh() })
   // Management clients can refresh immediately after a successful API write.
-  const handleRefresh = () => { void refresh() }
+  const handleRefresh = () => { void refresh(true) }
   // Trust decisions made in another tab apply here without a reload. A
   // session-safe change also reaches same-origin child frames in this tab via
   // the sessionStorage `storage` event, so split/theater embeds stop at once.
   const handleStorage = (event: StorageEvent) => {
-    if (event.key === UI_CUSTOMIZATION_TRUST_KEY) void controller.reevaluate()
+    if (event.key === UI_CUSTOMIZATION_TRUST_KEY) {
+      textEffectTemplates.reevaluate()
+      void controller.reevaluate()
+    }
     if (event.key === UI_CUSTOMIZATION_SAFE_SESSION_KEY) void refresh()
   }
   window.addEventListener(UI_CUSTOMIZATION_REFRESH_EVENT, handleRefresh)
   window.addEventListener('storage', handleStorage)
   void router.isReady().then(() => { if (!disposed) { ready = true; return refresh() } })
   return {
-    refresh,
+    refresh: () => refresh(),
     dispose() {
       ready = false
       disposed = true

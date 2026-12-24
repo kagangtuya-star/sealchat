@@ -3,6 +3,8 @@ import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, r
 import { useDocumentVisibility } from '@vueuse/core'
 import { MEDIA_FX_VERSION } from '@/features/media-fx/media-fx'
 import { vMediaFx } from '@/features/media-fx/media-fx-dom'
+import { textEffectTemplates } from '@/features/text-effect-template'
+import { markTextEffect } from '@/features/text-effect-template/dom'
 import { preloadPlatformFontsFromDom } from '@/services/font/platformFontRegistry'
 import type { StageObjectTransform } from '@/views/theater/shared/stage-types'
 import { THEATER_EFFECT_DESIGN_HEIGHT, THEATER_EFFECT_DESIGN_WIDTH } from '@/views/theater/effects/theater-effect-types'
@@ -23,6 +25,8 @@ const props = defineProps<{
   /** Omit for the finished, motionless composition. */
   playback?: { durationMs: number, expiresAt: number }
   reduced?: boolean
+  /** World of the effect when it is not the world of this page. */
+  worldId?: string
 }>()
 const emit = defineEmits<{ prepared: [tokens: TextEffectToken[], scale: number] }>()
 
@@ -31,6 +35,7 @@ const visibility = useDocumentVisibility()
 const hostRef = ref<HTMLElement>()
 const boxRef = ref<HTMLElement>()
 const fitRef = ref<HTMLElement>()
+const rootRef = ref<HTMLElement>()
 const docRef = ref<HTMLElement>()
 const sweepRef = ref<HTMLElement>()
 const enterRef = ref<HTMLElement>()
@@ -42,6 +47,7 @@ const lifetime = new AbortController()
 let generation = 0
 let prepared: PreparedTextEffect | undefined
 let animations: Animation[] = []
+let templates: Array<ReturnType<typeof textEffectTemplates.attach>> = []
 
 const layout = computed(() => props.config.layout)
 const style = computed(() => props.config.style)
@@ -130,11 +136,12 @@ const fit = () => {
   return scale
 }
 
-const settleAssets = async (root: HTMLElement, limit: number) => {
+const settleAssets = async (root: HTMLElement, limit: number, extra: Array<Promise<void>> = []) => {
   let timer: ReturnType<typeof setTimeout> | undefined
   const work = Promise.allSettled([
     preloadPlatformFontsFromDom(root).then(() => document.fonts?.ready),
     ...Array.from(root.querySelectorAll('img'), (img) => img.decode()),
+    ...extra,
   ])
   const late = await Promise.race([
     work.then(() => false),
@@ -148,6 +155,22 @@ const settleAssets = async (root: HTMLElement, limit: number) => {
 const stopAnimations = () => {
   animations.forEach((animation) => animation.cancel())
   animations = []
+}
+
+const stopTemplates = () => {
+  templates.forEach((template) => template.stop())
+  templates = []
+}
+/** Styles apply to every composition, scripts only while a playback runs. */
+const attachTemplates = (doc: HTMLElement) => {
+  stopTemplates()
+  if (!prepared || !rootRef.value) return
+  const id = props.config.customTemplateId
+  const duration = () => (props.playback ? props.playback.expiresAt - Date.now() : 0)
+  templates = [
+    ...(id ? [markTextEffect({ kind: 'stage', id }, rootRef.value, doc)] : []),
+    ...prepared.inline,
+  ].map((instance) => textEffectTemplates.attach({ ...instance, duration, worldId: props.worldId, still: true }))
 }
 
 const play = (root: HTMLElement) => {
@@ -185,8 +208,18 @@ const play = (root: HTMLElement) => {
     }
     root.classList.add('is-playing')
     sweepRef.value?.classList.add('is-playing')
+    rootRef.value?.classList.remove('sc-fx-still')
+    templates.forEach((template) => template.play(true))
     moving.value = true
   }
+}
+
+const resetTemplateRoot = (doc: HTMLElement) => {
+  stopTemplates()
+  rootRef.value!.className = 'tfx-layer sc-fx-still'
+  rootRef.value!.removeAttribute('style')
+  doc.className = 'tfx-doc'
+  doc.removeAttribute('style')
 }
 
 const render = async () => {
@@ -196,14 +229,22 @@ const render = async () => {
   stopAnimations()
   moving.value = false
   root.classList.remove('is-playing')
+  resetTemplateRoot(root)
   mountTextEffectDoc(root, props.config.doc, resolveSource)
-  prepared = prepareTextEffectDom(root)
+  prepared = prepareTextEffectDom(root, props.config.customTemplateId)
+  attachTemplates(root)
   const refresh = () => {
     const scale = fit()
     const sweep = sweepRef.value
     if (sweep && prepared) {
       prepared.parts.forEach((part, index) => { part.el.dataset.tfxPart = String(index) })
-      sweep.replaceChildren(...Array.from(root.childNodes, (node) => node.cloneNode(true)))
+      const copy = Array.from(root.childNodes, (node) => node.cloneNode(true))
+      if (props.config.customTemplateId) {
+        const text = document.createElement('div')
+        text.className = root.className.replace(/\btfx-doc\b/, '')
+        text.append(...copy)
+        sweep.replaceChildren(text)
+      } else sweep.replaceChildren(...copy)
     }
     emit('prepared', prepared!.tokens, scale)
   }
@@ -211,7 +252,8 @@ const render = async () => {
     refresh()
     ready.value = true
   }
-  const { pending } = await settleAssets(root, props.playback ? textEffectAssetWaitMs(props.playback.durationMs) : 8000)
+  const { pending } = await settleAssets(root, props.playback ? textEffectAssetWaitMs(props.playback.durationMs) : 8000,
+    templates.length ? [textEffectTemplates.ensure(props.worldId)] : [])
   if (id !== generation || lifetime.signal.aborted) return
   refresh()
   ready.value = true
@@ -242,11 +284,12 @@ onBeforeUnmount(() => {
   lifetime.abort()
   observer?.disconnect()
   stopAnimations()
+  stopTemplates()
 })
 
 // Edits rebuild or refit the still composition. A running playback is immutable: the runtime
 // hands out fresh clones on every change, which must never restart what is on screen.
-watch(() => props.playback ? '' : JSON.stringify(props.config.doc), () => { void render() }, { flush: 'post' })
+watch(() => props.playback ? '' : JSON.stringify([props.config.customTemplateId, props.config.doc]), () => { void render() }, { flush: 'post' })
 watch(() => props.playback ? '' : JSON.stringify([layout.value, props.transform.width, props.transform.height]), () => {
   if (prepared && !props.playback) emit('prepared', prepared.tokens, fit())
 }, { flush: 'post' })
@@ -264,26 +307,29 @@ watch(() => props.playback ? '' : JSON.stringify([layout.value, props.transform.
     </template>
     <div class="tfx-stage" :style="{ transform: `translate(-50%, -50%) scale(${stageScale})` }">
       <div class="tfx-frame" :style="frameStyle">
-        <div v-if="backdrop.surface !== 'none' || image" class="tfx-surface" :class="`is-${backdrop.surface}`" data-tfx-decor
-          :style="{ '--tfx-surface': backdrop.color, '--tfx-surface-opacity': backdrop.opacity, borderRadius: `${backdrop.radius}px` }">
-          <img v-if="image" class="tfx-surface__image" :src="image" alt="" draggable="false" :style="{ opacity: backdrop.imageOpacity }">
-        </div>
-        <div v-if="backdrop.ornament !== 'none'" class="tfx-ornament" :class="`is-${backdrop.ornament}`" data-tfx-decor
-          :style="{ color: backdrop.accent, borderRadius: `${backdrop.radius}px` }"><i /><i /></div>
-        <div v-if="showCompanion('back', 'frame')" class="tfx-fill" data-tfx-decor><ParticleHost :preview="companion!" /></div>
-        <div ref="exitRef" class="tfx-layer">
-          <div ref="enterRef" class="tfx-layer">
-            <div v-media-fx="motionBinding" class="tfx-layer">
-              <div ref="boxRef" class="tfx-box" :class="[`is-${layout.valign}`, { 'is-clip': layout.fit === 'clip' }]">
-                <div ref="fitRef" class="tfx-fit" :style="docStyle">
-                  <div ref="docRef" class="tfx-doc" />
-                  <div v-if="playback && !reduced && style.sweep.strength" ref="sweepRef" class="tfx-doc tfx-sweep" />
+        <!-- A custom template owns the classes and inline styles of this element. -->
+        <div ref="rootRef" class="tfx-layer sc-fx-still">
+          <div v-if="backdrop.surface !== 'none' || image" class="tfx-surface" :class="`is-${backdrop.surface}`" data-tfx-decor
+            :style="{ '--tfx-surface': backdrop.color, '--tfx-surface-opacity': backdrop.opacity, borderRadius: `${backdrop.radius}px` }">
+            <img v-if="image" class="tfx-surface__image" :src="image" alt="" draggable="false" :style="{ opacity: backdrop.imageOpacity }">
+          </div>
+          <div v-if="backdrop.ornament !== 'none'" class="tfx-ornament" :class="`is-${backdrop.ornament}`" data-tfx-decor
+            :style="{ color: backdrop.accent, borderRadius: `${backdrop.radius}px` }"><i /><i /></div>
+          <div v-if="showCompanion('back', 'frame')" class="tfx-fill" data-tfx-decor><ParticleHost :preview="companion!" /></div>
+          <div ref="exitRef" class="tfx-layer">
+            <div ref="enterRef" class="tfx-layer">
+              <div v-media-fx="motionBinding" class="tfx-layer">
+                <div ref="boxRef" class="tfx-box" :class="[`is-${layout.valign}`, { 'is-clip': layout.fit === 'clip' }]">
+                  <div ref="fitRef" class="tfx-fit" :style="docStyle">
+                    <div ref="docRef" class="tfx-doc" />
+                    <div v-if="playback && !reduced && style.sweep.strength" ref="sweepRef" class="tfx-doc tfx-sweep" />
+                  </div>
                 </div>
               </div>
             </div>
           </div>
+          <div v-if="showCompanion('front', 'frame')" class="tfx-fill" data-tfx-decor><ParticleHost :preview="companion!" /></div>
         </div>
-        <div v-if="showCompanion('front', 'frame')" class="tfx-fill" data-tfx-decor><ParticleHost :preview="companion!" /></div>
       </div>
     </div>
     <div v-if="showCompanion('front', 'screen')" class="tfx-fill" data-tfx-decor><ParticleHost :preview="companion!" /></div>
@@ -294,6 +340,7 @@ watch(() => props.playback ? '' : JSON.stringify([layout.value, props.transform.
 .tfx-view { position: absolute; inset: 0; overflow: hidden; pointer-events: none; user-select: none; contain: strict; visibility: hidden; }
 .tfx-view.is-ready { visibility: visible; }
 .tfx-fill, .tfx-layer { position: absolute; inset: 0; }
+.tfx-layer.sc-fx-root { position: absolute !important; inset: 0 !important; display: block !important; }
 .tfx-bar { position: absolute; right: 0; left: 0; background: #000; }
 .tfx-stage { position: absolute; top: 50%; left: 50%; width: 1920px; height: 1080px; }
 .tfx-frame { position: absolute; }

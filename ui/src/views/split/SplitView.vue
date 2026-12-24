@@ -685,7 +685,7 @@ const handleEmbedMessage = (event: MessageEvent) => {
     const { worldId, channelId, playbacks } = event.data;
     if (!pane || !frame || pane.worldId !== worldId || pane.channelId !== channelId || !Array.isArray(playbacks)) return;
     setPaneTextEffects(`pane-${pane.id}`, {
-      scope: 'channel', frame, playbacks: receiveTextPlaybacks(playbacks), resolveImage: createTextImageResolver(worldId),
+      scope: 'channel', worldId, frame, playbacks: receiveTextPlaybacks(playbacks), resolveImage: createTextImageResolver(worldId),
     });
     return;
   }

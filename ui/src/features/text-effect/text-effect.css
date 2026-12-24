@@ -151,4 +151,7 @@
 .tfx-doc.tfx-sweep.is-playing { animation: tfx-sweep var(--tfx-sweep-duration) ease-in-out infinite; }
 .tfx-doc.tfx-sweep * { color: var(--tfx-sweep-color) !important; background: none !important; border-color: transparent !important; }
 .tfx-doc.tfx-sweep :is(.tfx-image, .tfx-masked) { visibility: hidden; }
+/* The copy cannot follow a template script, so the light rests while one runs. */
+[data-sc-fx-script] .tfx-sweep { visibility: hidden; }
+.tfx-doc:has([data-sc-fx-script]) + .tfx-sweep { visibility: hidden; }
 @keyframes tfx-sweep { 0% { mask-position: 100% 0; -webkit-mask-position: 100% 0; } 70%, 100% { mask-position: 0 0; -webkit-mask-position: 0 0; } }

@@ -5,6 +5,7 @@ import type { WorldClueDetail } from '@/stores/worldClue'
 import { tiptapJsonToHtml } from '@/utils/tiptap-render'
 import { resolveAttachmentUrl } from '@/composables/useAttachmentResolver'
 import { urlBase } from '@/stores/_config'
+import { vTextEffects } from '@/features/text-effect-template'
 import SandboxedUrlFrame from './SandboxedUrlFrame.vue'
 
 const props = withDefaults(defineProps<{ clue: WorldClueDetail; interactive?: boolean; privateLabel?: string }>(), { interactive: true, privateLabel: '仅你可见' })
@@ -47,11 +48,11 @@ const layoutClass = computed(() => hasMedia.value
       <div v-else class="world-clue-content__iframe-placeholder">交互内容仅在打开线索后加载</div>
     </div>
     <div class="world-clue-content__body">
-      <div v-if="clue.contentFormat === 'tiptap'" class="world-clue-content__rich tiptap-content" v-html="sharedHtml" />
+      <div v-if="clue.contentFormat === 'tiptap'" class="world-clue-content__rich tiptap-content" v-html="sharedHtml" v-text-effects="sharedHtml" />
       <p v-else class="world-clue-content__plain">{{ clue.content }}</p>
       <section v-if="clue.privateContent" class="world-clue-content__private">
         <div class="world-clue-content__private-label">{{ privateLabel }}</div>
-        <div v-if="clue.privateContentFormat === 'tiptap'" class="world-clue-content__rich tiptap-content" v-html="privateHtml" />
+        <div v-if="clue.privateContentFormat === 'tiptap'" class="world-clue-content__rich tiptap-content" v-html="privateHtml" v-text-effects="privateHtml" />
         <p v-else class="world-clue-content__plain">{{ clue.privateContent }}</p>
       </section>
     </div>

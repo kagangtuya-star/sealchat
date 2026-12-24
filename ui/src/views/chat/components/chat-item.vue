@@ -4,7 +4,7 @@ import MessageSpeechButton from '@/features/tts/MessageSpeechButton.vue'
 import { speechPlayer } from '@/features/tts/player'
 import dayjs from 'dayjs';
 import Element from '@satorijs/element'
-import { onMounted, onUpdated, ref, h, Fragment, computed, watch, onBeforeUnmount, nextTick, defineAsyncComponent } from 'vue';
+import { onMounted, onUpdated, ref, h, Fragment, computed, watch, onBeforeUnmount, nextTick, defineAsyncComponent, withDirectives } from 'vue';
 import type { PropType } from 'vue';
 import { urlBase } from '@/stores/_config';
 import DOMPurify from 'dompurify';
@@ -53,6 +53,7 @@ import { normalizeAvatarDecorations } from '@/utils/avatarDecorations'
 import ChatSkinLayers from '@/features/chat-skin/ChatSkinLayers.vue'
 import { buildChatSkinRenderWithAssets } from '@/features/chat-skin/chatSkinRuntime'
 import { resolvePreviewChatSkin } from '@/features/chat-skin/chatSkinSchema'
+import { vTextEffects } from '@/features/text-effect-template'
 import {
   SMART_LINK_DATA_ATTR,
   SMART_LINK_IMAGE_ROLE_ATTR,
@@ -583,10 +584,10 @@ const parseContent = (payload: any, overrideContent?: string) => {
                 isInteractiveType && liveNote && embedComponent
                   ? h(embedComponent, { note: liveNote as StickyNote, isEditing: false })
                   : sanitizedRichContentHtml
-                    ? h('div', {
+                    ? withDirectives(h('div', {
                       class: 'message-sticky-note-embed__rich-content',
                       innerHTML: sanitizedRichContentHtml,
-                    })
+                    }), [[vTextEffects, sanitizedRichContentHtml]])
                     : h('span', { class: 'message-sticky-note-embed__content' }, fullText || '（空便签）'),
               ],
             ),
