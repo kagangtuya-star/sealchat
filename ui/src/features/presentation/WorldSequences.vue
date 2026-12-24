@@ -9,6 +9,7 @@ import { cloneStageData } from '@/views/theater/stage/stage-editing'
 import { STAGE_SEQUENCE_MAX_STEPS } from '@/views/theater/shared/stage-actions'
 import { actionOf, choiceOf, effectTargets, isLayer, labels, layers, sequenceIssue, type Catalog, type Choice, type StepKind, type WorldSequence, type WorldStep } from './composition'
 import type { WorldPresentationConfig } from './world-presentation-config'
+import { compositionPicker as picker } from './composition-picker'
 import { canTriggerSequence, type WorldPresentationLiveControl } from './world-presentation-runtime'
 
 const props = defineProps<{ config: WorldPresentationConfig; catalog: Catalog; canEdit: boolean; live?: WorldPresentationLiveControl }>()
@@ -33,10 +34,8 @@ function editorKind(step: WorldStep, c: Choice): EditorKind {
   const text = c.targetId ? effects.value.some(e => e.value === c.targetId && e.text) : pendingText.value.has(step.id)
   return text ? 'textEffect' : 'effect'
 }
-// The editor clips its contents. Anchor popups to the viewport (or fullscreen root).
-const picker = { to: true, menuProps: { class: 'wp-composition-picker' } }
 const dropdown = {
-  to: true, placement: 'bottom-end' as const, trigger: 'click' as const, scrollable: true,
+  to: picker.to, placement: 'bottom-end' as const, trigger: 'click' as const, scrollable: true,
   menuProps: () => picker.menuProps,
 }
 const timings = [{ value: 'after', label: '立即执行' }, { value: 'delay', label: '延迟执行' }, { value: 'sync', label: '与上步同时' }]

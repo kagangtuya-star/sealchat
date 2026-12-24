@@ -7,6 +7,7 @@ import { choiceOf, composition, effectTargets, labels, layerRecord, layers, temp
 import type { WorldPresentationConfig } from './world-presentation-config'
 import type { WorldPresentationLiveControl } from './world-presentation-runtime'
 import PresentationPreview from './PresentationPreview.vue'
+import { compositionPicker as picker } from './composition-picker'
 
 const props = defineProps<{
   worldId: string; config: WorldPresentationConfig; catalog: Catalog; live?: WorldPresentationLiveControl
@@ -94,9 +95,9 @@ defineExpose({ open, create })
         <div class="form">
           <div v-for="key in layers" :key="key" class="setting">
             <span>{{ labels[key] }}</span>
-            <NSelect :to="true" size="small" :value="current.layers[key].mode" :options="options" :disabled="!canEdit"
+            <NSelect v-bind="picker" size="small" :value="current.layers[key].mode" :options="options" :disabled="!canEdit"
               @update:value="changeLayer(key, { mode: $event })" />
-            <NSelect v-if="current.layers[key].mode === 'set'" :to="true" size="small" filterable :value="current.layers[key].presetId || null"
+            <NSelect v-if="current.layers[key].mode === 'set'" v-bind="picker" size="small" filterable :value="current.layers[key].presetId || null"
               :options="catalog[key].map(p => ({ label: p.name, value: p.id }))" :disabled="!canEdit"
               :placeholder="`选择${labels[key]}`" @update:value="changeLayer(key, { mode: 'set', presetId: $event })" />
           </div>
@@ -114,7 +115,7 @@ defineExpose({ open, create })
             </NButton>
           </div>
           <div v-for="(entry, i) in current.entryEffects" :key="i" class="entry">
-            <NSelect :to="true" size="small" :disabled="!canEdit" filterable :options="effects" :value="entry.effectId || null"
+            <NSelect v-bind="picker" size="small" :disabled="!canEdit" filterable :options="effects" :value="entry.effectId || null"
               @update:value="editEffect(i, { effectId: $event })" />
             <small>延迟</small>
             <NInputNumber size="small" :disabled="!canEdit" :min="0" :max="60000" :step="100" :precision="0" :value="entry.delayMs"
