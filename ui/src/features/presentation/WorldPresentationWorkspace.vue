@@ -218,7 +218,7 @@ defineExpose({
         <n-tab v-if="live" name="live">现场</n-tab>
         <n-tab name="template">演出模板</n-tab>
         <n-tab v-for="key in layers" :key="key" :name="key">{{ labels[key] }}</n-tab>
-        <n-tab name="effect">特效</n-tab>
+        <n-tab name="effect">特效与文字</n-tab>
         <n-tab name="sequence">自动化序列</n-tab>
       </n-tabs>
 
