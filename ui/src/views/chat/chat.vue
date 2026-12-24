@@ -14045,7 +14045,9 @@ watch(() => chat.editing?.messageId, (messageId, previousId) => {
         const editor = textInputRef.value?.getEditor?.();
         editor?.chain().focus('end').run();
       }
-      document.getElementById(messageId)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (display.settings.centerMessageOnEdit) {
+        document.getElementById(messageId)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
       emitEditingPreview();
     });
   }
