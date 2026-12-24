@@ -1,7 +1,6 @@
 import { onBeforeUnmount, shallowRef, watch, type ShallowRef } from 'vue'
 import { nanoid } from 'nanoid'
 import { waitAbortable } from '@/views/theater/stage/theater-action-sequence-runtime'
-import { theaterEffectConfigFromObject } from '@/views/theater/effects/theater-effect-types'
 import { playWorldSequence } from './world-presentation-runtime'
 import { layers, isLayer, type Choice, type Composition, type Layer, type Scene, type Selection, type WorldSequence } from './composition'
 import type { WorldPresentationEditor } from './useWorldPresentationEditor'
@@ -9,6 +8,7 @@ import type { WorldPresentationEditor } from './useWorldPresentationEditor'
 export function useCompositionPreview(editor: WorldPresentationEditor, initial: () => Record<Layer, Selection>, scene: () => Scene | undefined) {
   const selections: ShallowRef<Record<Layer, Selection> | undefined> = shallowRef()
   const transitionMs = shallowRef(0)
+  const active = shallowRef(false)
   let session: AbortController | undefined
   let finished = false
   function finishIfIdle() {
@@ -18,6 +18,7 @@ export function useCompositionPreview(editor: WorldPresentationEditor, initial: 
   function stop() {
     finished = false
     session?.abort()
+    active.value = false
     selections.value = undefined
     editor.stopPreview()
   }
@@ -26,25 +27,24 @@ export function useCompositionPreview(editor: WorldPresentationEditor, initial: 
     session = new AbortController()
     const signal = session.signal
     const entries: Promise<void>[] = []
-    let includesText = false
+    const snapshot = initial()
     const templateLayers = new Set(layers.filter(k => scene()?.layers[k]?.source.endsWith('template')))
     transitionMs.value = 0
-    selections.value = initial()
-    const effect = (id: string, stop = false) => {
+    active.value = true
+    const play = (id: string) => {
       const object = editor.draft.value.effects.find(e => e.id === id)
-      if (object && theaterEffectConfigFromObject(object).kind === 'text') includesText = true
-      if (stop) editor.stopPreviewEffect(id)
-      else if (object) editor.previewEffect(object)
+      if (object) editor.previewEffect(object)
     }
-    const play = (id: string) => effect(id)
     function applyTemplate(template: Composition) {
-      const next = { ...selections.value! }
+      const next = { ...(selections.value ?? snapshot) }
+      let changed = false
       transitionMs.value = template.transitionMs
       for (const k of layers) if (template.layers[k].mode !== 'keep') {
         next[k] = template.layers[k]
+        changed = true
         templateLayers.add(k)
       }
-      selections.value = next
+      if (changed || !('steps' in item)) selections.value = next
       for (const e of template.entryEffects) {
         entries.push(waitAbortable(e.delayMs, signal).then(() => { if (!signal.aborted) play(e.effectId) }))
       }
@@ -54,28 +54,30 @@ export function useCompositionPreview(editor: WorldPresentationEditor, initial: 
       if (kind === 'template') {
         const template = editor.draft.value.templates?.find(t => t.id === targetId)
         if (mode === 'default') {
-          const next = { ...selections.value! }
+          if (!templateLayers.size) return
+          const next = { ...(selections.value ?? snapshot) }
           for (const key of templateLayers) next[key] = { mode: 'default' }
           templateLayers.clear()
           transitionMs.value = 0
           selections.value = next
         } else if (template) applyTemplate(template)
-      } else if (kind === 'effect') effect(targetId, true)
+      } else if (kind === 'effect') editor.stopPreviewEffect(targetId)
       else if (isLayer(kind) && mode !== 'wait' && mode !== 'stop') {
         transitionMs.value = choice.transitionMs
         templateLayers.delete(kind)
-        selections.value = { ...selections.value!, [kind]: { mode, presetId: targetId } }
+        selections.value = { ...(selections.value ?? snapshot), [kind]: { mode, presetId: targetId } }
       }
     }
     if (!('steps' in item)) return applyTemplate(item)
     // Dispatch completes before the last effect expires, including delayed template entries.
     void playWorldSequence({ ...item, enabled: true }, nanoid(), play, signal, apply).then(async () => {
       await Promise.all(entries)
-      if (signal.aborted || !includesText) return
+      // Keep scene changes visible for inspection; transient effects expire on their own.
+      if (signal.aborted || selections.value) return
       finished = true
       finishIfIdle()
     })
   }
   onBeforeUnmount(stop)
-  return { selections, transitionMs, start, stop }
+  return { active, selections, transitionMs, start, stop }
 }

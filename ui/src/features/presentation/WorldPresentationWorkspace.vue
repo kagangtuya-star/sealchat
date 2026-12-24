@@ -366,10 +366,10 @@ defineExpose({
 
     <WorldPresentationOverlay :world-id="worldId" :playbacks="editor.previewPlaybacks.value" elevated />
     <Teleport to="body">
-      <PresentationPreview v-if="preview.selections.value" class="wp-full-preview" :world-id="worldId"
+      <PresentationPreview v-if="preview.selections.value" class="wp-full-preview" inert :world-id="worldId"
         :selections="preview.selections.value" :catalog="catalog" :defaults="defaults" :transition-ms="preview.transitionMs.value" />
       <button
-        v-if="preview.selections.value || editor.previewPlaybacks.value.length"
+        v-if="preview.active.value || editor.previewPlaybacks.value.length"
         type="button"
         class="wp-preview-stop"
         :style="themeStyle"
@@ -401,7 +401,7 @@ defineExpose({
 .wp-library { width:min(100%,800px); margin-inline:auto; padding:16px; box-sizing:border-box; overflow:auto; display:grid; gap:12px; }
 .wp-library :deep(.world-glass__grid) { grid-template-columns:repeat(auto-fill,minmax(min(200px,100%),1fr)); }
 .wp-library :deep(.world-glass__current) { max-width:240px; }
-.wp-full-preview.preview { position:fixed; inset:0; width:100vw; height:100dvh; z-index:3999; background:var(--sc-bg-page); }
+.wp-full-preview.preview { position:fixed; inset:0; width:100vw; height:100dvh; z-index:3999; background:transparent; pointer-events:none; }
 .compact .wp-console__header { grid-template-columns:1fr auto; padding:6px 10px; }
 .compact .wp-console__title small { display:none; }
 .wp-console__actions { min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
