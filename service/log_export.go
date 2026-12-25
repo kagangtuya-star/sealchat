@@ -118,6 +118,8 @@ func loadLogMessagesForExport(job *model.MessageExportJobModel, extra *exportExt
 			break
 		}
 		messages := []*model.MessageModel{}
+		// Filters run before the job's own options, which can only narrow the result further.
+		contentFilter := newLogSourceFilter(section, draft.MessageContentOverrides, job.UserID)
 		stream := logSectionMergeStream(model.GetDB(), p, section, job.UserID, logSectionReadAll(job.UserID, section), false, min(remaining, 1000), func(q *gorm.DB) *gorm.DB {
 			return q.Where("is_revoked = ?", false).Preload("User").Preload("Member")
 		})
@@ -129,13 +131,20 @@ func loadLogMessagesForExport(job *model.MessageExportJobModel, extra *exportExt
 			if m == nil {
 				break
 			}
+			if contentFilter != nil {
+				shown, keep := contentFilter.apply(m)
+				if !keep {
+					continue
+				}
+				m = shown
+			}
 			messages = append(messages, m)
 		}
 		remaining -= len(messages)
 		if err := hydrateWhisperTargetsForExport(messages); err != nil {
 			return nil, err
 		}
-		if display != nil {
+		if display != nil && contentFilter == nil {
 			for i, m := range messages {
 				if override := draft.MessageContentOverrides[m.ID]; override != "" {
 					messages[i] = logApplyContentOverride(display.forChannel(m.ChannelID), m, override)

@@ -6,6 +6,7 @@ import type {
   LogDraft,
   LogElement,
   LogElementType,
+  LogFilteredAnchor,
   LogPageSettings,
   LogPublicDocument,
   LogPublicNode,
@@ -718,6 +719,8 @@ const walkDesignSection = (
   elements: LogElement[],
   complete: boolean,
   visit: { element: (e: LogElement) => void; message: (index: number) => void; started: () => void },
+  /** 被来源过滤移除的消息；其元素保持原顺序输出，但没有可依附的消息。 */
+  filteredAnchors: LogFilteredAnchor[] = [],
 ) => {
   const own = elements.filter((e) => e.anchor.sectionId === sectionId).slice().sort((a, b) => a.order - b.order);
   const byAnchor = new Map<string, LogElement[]>();
@@ -730,12 +733,26 @@ const walkDesignSection = (
   const pushElements = (key: string) => {
     for (const e of byAnchor.get(key) || []) visit.element(e);
   };
+  const filteredAfter = new Map<string, string[]>();
+  for (const { messageId, prevId } of filteredAnchors) {
+    const list = filteredAfter.get(prevId) || [];
+    list.push(messageId);
+    filteredAfter.set(prevId, list);
+  }
+  const pushFiltered = (prevId: string) => {
+    for (const id of filteredAfter.get(prevId) || []) {
+      pushElements(`${id}:before`);
+      pushElements(`${id}:after`);
+    }
+  };
   pushElements('sectionStart');
   visit.started();
+  pushFiltered('');
   messageIds.forEach((id, index) => {
     pushElements(`${id}:before`);
     visit.message(index);
     pushElements(`${id}:after`);
+    pushFiltered(id);
   });
   if (complete) pushElements('sectionEnd');
   return own;
@@ -755,14 +772,17 @@ export const composeDesignSection = (
   contentOverrides?: Record<string, string>,
   /** 片段合并了多个频道。 */
   multiChannel = false,
+  filteredAnchors: LogFilteredAnchor[] = [],
 ): SectionComposition => {
   const nodes: RenderNode[] = [];
   const anchorStates = new Map<string, AnchorState>();
   const toc: TocEntry[] = [];
   let sectionMarker = 0;
+  const filteredIds = new Set(filteredAnchors.map((a) => a.messageId));
   const own = walkDesignSection(sectionId, messages.map((m) => m.message.id), elements, complete, {
     element: (e) => {
       const n = designElementToNode(e);
+      if (n.anchorMessageId && filteredIds.has(n.anchorMessageId)) n.anchorMessageId = undefined;
       nodes.push(n);
       anchorStates.set(e.id, 'attached');
       const entry = headingTocEntry(e, n);
@@ -771,7 +791,8 @@ export const composeDesignSection = (
     started: () => { sectionMarker = nodes.length; },
     message: (index) => {
       const source = messages[index];
-      const override = contentOverrides?.[source.message.id];
+      // 过滤后的正文已由服务端套用工程覆盖。
+      const override = source.presentation?.content ?? contentOverrides?.[source.message.id];
       const item = override === undefined || override === source.message.content ? source : { ...source, message: { ...source.message, content: override } };
       const cacheKey = `${item.version}:${item.capabilities.reorder ? 1 : 0}:${multiChannel ? 1 : 0}`;
       let cached = nodeCache.get(item.message.id);
@@ -782,7 +803,7 @@ export const composeDesignSection = (
       }
       nodes.push(cached.node);
     },
-  });
+  }, filteredAnchors);
   for (const e of own) {
     if (!anchorStates.has(e.id)) anchorStates.set(e.id, complete ? 'orphaned' : 'unloaded');
   }
@@ -800,6 +821,7 @@ export const designSectionToc = (
   sectionTitle: string,
   messageIds: string[],
   elements: LogElement[],
+  filteredAnchors: LogFilteredAnchor[] = [],
 ): TocEntry[] => {
   const toc: TocEntry[] = [];
   const ids: string[] = [];
@@ -813,7 +835,7 @@ export const designSectionToc = (
     },
     started: () => { sectionMarker = ids.length; },
     message: (index) => { ids.push(messageIds[index]); },
-  });
+  }, filteredAnchors);
   const firstId = ids[sectionMarker] || ids[0];
   if (firstId) toc.unshift({ targetId: firstId, text: sectionTitle, level: 1 });
   return toc;

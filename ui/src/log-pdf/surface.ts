@@ -1,7 +1,7 @@
 // 后台 PDF Render Surface：由服务端 Render Session 在回环地址提供，只读取本 chunk 的受控 payload 与资源。
 // 组装、模板、分页、字体规划全部复用正常 LOG 预览的实现（logRenderer / logFrameRuntime / logAssetLoader），
 // 本文件只负责把多个章节片段按顺序排进同一文档、续接页码并补全跨片段目录页码。
-import type { LogDesignMessage, LogDraft, LogElement, LogStylePackage } from '@/types/log';
+import type { LogDesignMessage, LogDraft, LogElement, LogFilteredAnchor, LogStylePackage } from '@/types/log';
 import type { PlatformFontAsset, PlatformFontSubsetManifest } from '@/services/font/platformFontTypes';
 import {
   buildFrameDocument,
@@ -26,11 +26,14 @@ export interface LogPdfPart {
   messages: LogDesignMessage[];
   /** 仅分段章节提供：整章消息顺序，用于计算整章目录。 */
   sectionMessageIds?: string[];
+  /** 整个来源片段中被过滤移除、但仍有元素锚定的消息。 */
+  filteredAnchors?: LogFilteredAnchor[];
 }
 
 export interface LogPdfChapterSection {
   sectionId: string;
   messageIds: string[];
+  filteredAnchors?: LogFilteredAnchor[];
 }
 
 export interface LogPdfPayload {
@@ -76,6 +79,8 @@ export const partElements = (part: LogPdfPart, elements: LogElement[]): LogEleme
   const ids = new Set(part.messages.map((m) => m.message.id));
   const first = part.slice === 0;
   const last = part.slice === part.sliceCount - 1;
+  // 锚定消息被过滤时，元素归属其前一条可见消息所在的切段。
+  for (const a of part.filteredAnchors || []) if (a.prevId ? ids.has(a.prevId) : first) ids.add(a.messageId);
   return elements.filter((e) => {
     if (e.anchor.sectionId !== part.sectionId) return false;
     const anchor = e.anchor;
@@ -102,7 +107,7 @@ export const buildPartDocuments = (payload: LogPdfPayload): LogPdfPartBuild[] =>
   const views = chapterViews(draft);
   const chapterKeys = new Map(views.flatMap((v) => v.sections.map((s) => [s.id, v.key] as const)));
   const viewsByKey = new Map(views.map((v) => [v.key, v] as const));
-  const chapterMessageIds = new Map((payload.chapterSections || []).map((s) => [s.sectionId, s.messageIds] as const));
+  const chapterMessages = new Map((payload.chapterSections || []).map((s) => [s.sectionId, s] as const));
   // 频道标识：名称取自消息携带的频道协议数据，颜色与自定义名称来自 channelMarks。
   const multiSections = new Set(draft.sections.filter((s) => isMultiChannel(s.source)).map((s) => s.id));
   const channelNames = new Map<string, string>();
@@ -124,16 +129,16 @@ export const buildPartDocuments = (payload: LogPdfPayload): LogPdfPartBuild[] =>
     const title = titles.get(parts[0].sectionId) || '';
     const compositions = parts.map((part) => {
       const elements = partElements(part, draft.elements);
-      const comp = composeDesignSection(part.sectionId, title, part.messages, elements, part.slice === part.sliceCount - 1, new Map(), draft.messageContentOverrides, multiSections.has(part.sectionId));
+      const comp = composeDesignSection(part.sectionId, title, part.messages, elements, part.slice === part.sliceCount - 1, new Map(), draft.messageContentOverrides, multiSections.has(part.sectionId), part.filteredAnchors);
       const toc = part.sliceCount > 1 && part.sectionMessageIds
-        ? designSectionToc(part.sectionId, title, part.sectionMessageIds, draft.elements)
+        ? designSectionToc(part.sectionId, title, part.sectionMessageIds, draft.elements, part.filteredAnchors)
         : comp.toc;
       return { nodes: comp.nodes, toc };
     });
     const chapterKey = chapterKeys.get(parts[0].sectionId);
     const chapter = chapterKey ? viewsByKey.get(chapterKey) : undefined;
-    const fullChapterToc = chapter && chapter.sections.every((s) => chapterMessageIds.has(s.id))
-      ? chapter.sections.map((s) => designSectionToc(s.id, title, chapterMessageIds.get(s.id)!, draft.elements))
+    const fullChapterToc = chapter && chapter.sections.every((s) => chapterMessages.has(s.id))
+      ? chapter.sections.map((s) => designSectionToc(s.id, title, chapterMessages.get(s.id)!.messageIds, draft.elements, chapterMessages.get(s.id)!.filteredAnchors))
       : null;
     const tocSources = fullChapterToc || compositions.map((comp) => comp.toc);
     const chapterEntry = tocSources.find((toc) => toc.length)?.[0];

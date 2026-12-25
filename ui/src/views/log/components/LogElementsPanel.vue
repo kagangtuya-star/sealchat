@@ -58,7 +58,7 @@ const stateLabel = (s: AnchorState) => ({ attached: '', orphaned: '锚点不存�
 const excerpt = (messageId: string) => {
   const m = props.messages[messageIndex.value.get(messageId) ?? -1];
   if (!m) return '（未加载的消息）';
-  return `${resolveDesignSpeakerName(m.message)}：${renderMessageBody(m.message.content).plainText.slice(0, 24)}`;
+  return `${resolveDesignSpeakerName(m.message)}：${renderMessageBody(m.presentation?.content ?? m.message.content).plainText.slice(0, 24)}`;
 };
 const anchorText = (a: LogAnchor) => {
   if (a.kind !== 'message') return a.kind === 'sectionStart' ? `${scope.value}开头` : `${scope.value}末尾`;

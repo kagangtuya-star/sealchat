@@ -321,6 +321,9 @@ func logMessagesGet(c *fiber.Ctx) error {
 		items = append(items, item)
 	}
 	data := fiber.Map{"items": items, "sourceVersion": window.SourceVersion}
+	if len(window.FilteredAnchors) > 0 {
+		data["filteredAnchors"] = window.FilteredAnchors
+	}
 	if c.Params("messageId") == "" {
 		data["nextCursor"] = window.NextCursor
 	}

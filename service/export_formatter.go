@@ -164,7 +164,7 @@ func buildExportPayload(job *model.MessageExportJobModel, channelName string, me
 		var htmlContent string
 		var richContent *AgentRichDocument
 		var worldClues []WorldClueExportBlock
-		if expanded, ok := display.expandEmbed(originalContent, includeImages, isDocx); ok {
+		if expanded, ok := display.expandMessageEmbed(msg, includeImages, isDocx); ok {
 			exportContent = expanded.Plain
 			htmlContent = expanded.HTML
 			richContent = expanded.Rich
@@ -181,8 +181,7 @@ func buildExportPayload(job *model.MessageExportJobModel, channelName string, me
 		if plainContent == "" && (!isDocx || !richDocumentHasContent(richContent)) {
 			continue
 		}
-		isBotMessage := msg.User != nil && msg.User.IsBot
-		if !includeDiceCommand && !isBotMessage && isSingleLineDiceCommand(plainContent) {
+		if !includeDiceCommand && isExportDiceCommandMessage(msg, plainContent) {
 			continue
 		}
 		if htmlContent == "" && !isDocx {
@@ -293,6 +292,8 @@ type stickyNoteExportResolver struct {
 	cache     map[string]*model.StickyNoteModel
 	// publicOnly expands only notes visible to every channel member.
 	publicOnly bool
+	// stripImages renders notes as if their images had never been inserted.
+	stripImages bool
 }
 
 type stickyNoteEmbedTarget struct {
@@ -385,6 +386,12 @@ func (r *stickyNoteExportResolver) render(content string, includeImages bool, ri
 		note := r.load(target.NoteID)
 		if note == nil || strings.TrimSpace(note.ChannelID) != r.channelID || (r.publicOnly && !CanViewStickyNote(note, "")) {
 			return stickyNoteExportRender{}, false
+		}
+		if r.stripImages {
+			stripped := *note
+			stripped.Content, _, _ = stripMessageImages(note.Content)
+			stripped.ContentText, _, _ = stripMessageImages(note.ContentText)
+			note = &stripped
 		}
 		adapter := resolveStickyNoteExportAdapter(note.NoteType)
 		plain := buildStickyNoteExportPlain(note, adapter, includeImages)

@@ -45,6 +45,10 @@ func logPDFFail(format string, args ...any) error {
 	return &LogError{Code: "PDF_EXPORT_FAILED", Message: fmt.Sprintf(format, args...)}
 }
 
+func logPDFNodeLimitError() error {
+	return logPDFFail("LOG 内容过多（排版节点上限 %d），请拆分后分别导出 PDF", logPDFMaxNodes)
+}
+
 // logPDFItem is one message as the design API delivers it (LogDesignMessage).
 type logPDFItem struct {
 	Message      *protocol.Message       `json:"message"`
@@ -59,11 +63,15 @@ type logPDFPayloadPart struct {
 	SliceCount        int          `json:"sliceCount"`
 	Messages          []logPDFItem `json:"messages"`
 	SectionMessageIDs []string     `json:"sectionMessageIds,omitempty"`
+	// FilteredAnchors places elements anchored to messages the section's filters
+	// dropped; always the whole section's list, like SectionMessageIDs.
+	FilteredAnchors []LogFilteredAnchor `json:"filteredAnchors,omitempty"`
 }
 
 type logPDFPayloadChapterSection struct {
-	SectionID  string   `json:"sectionId"`
-	MessageIDs []string `json:"messageIds"`
+	SectionID       string              `json:"sectionId"`
+	MessageIDs      []string            `json:"messageIds"`
+	FilteredAnchors []LogFilteredAnchor `json:"filteredAnchors,omitempty"`
 }
 
 type logPDFPayloadFont struct {
@@ -158,15 +166,21 @@ func (s *logPDFSectionStream) fill() error {
 		channelData[id] = channel.ToProtocolType()
 	}
 	for _, m := range window.Messages {
+		message, content := LogDesignMessageData(m, channelData[m.ChannelID]), m.Content
+		if p := window.Presentations[m.ID]; p != nil && p.Content != nil {
+			// Removed content must neither reach the render page nor authorize its assets.
+			content = *p.Content
+			message.Content = content
+		}
 		s.buf = append(s.buf, logPDFStreamItem{
 			item: logPDFItem{
-				Message: LogDesignMessageData(m, channelData[m.ChannelID]),
+				Message: message,
 				Version: m.Version,
 				// Print output never shows design controls; capabilities stay closed.
 				Capabilities: map[string]bool{"edit": false, "changeIdentity": false, "reorder": false, "revoke": false, "remove": false, "editAppearance": false},
 				Presentation: window.Presentations[m.ID],
 			},
-			content: m.Content,
+			content: content,
 			avatar:  m.SenderIdentityAvatarID,
 		})
 	}
@@ -231,6 +245,19 @@ type logPDFSectionPlanInput struct {
 	section LogSection
 	version int64
 	count   int
+	// filteredAnchors locates anchors on messages the section's filters dropped.
+	filteredAnchors []LogFilteredAnchor
+}
+
+// logPDFTimelineElements orders elements the way filtered sections show them.
+func logPDFTimelineElements(elements []LogElement, inputs map[string]logPDFSectionPlanInput) []LogElement {
+	anchors := map[string][]LogFilteredAnchor{}
+	for id, in := range inputs {
+		if len(in.filteredAnchors) > 0 {
+			anchors[id] = in.filteredAnchors
+		}
+	}
+	return logRelocateFilteredAnchors(elements, anchors)
 }
 
 func logPDFSectionChapterKey(d *LogDraft, s LogSection) string {
@@ -290,7 +317,13 @@ func planLogPDFJob(ctx context.Context, p *model.LogProjectModel, d *LogDraft, u
 	inputs := map[string]logPDFSectionPlanInput{}
 	costs := []logPDFSectionCost{}
 	fullIDs := map[string][]string{}
-	total := 0
+	filteredRows := map[string][]logSectionRow{}
+	// Reserve all elements before scanning so filtered sections cannot exhaust the
+	// job's node budget while collecting message IDs for chunk boundaries.
+	remaining := logPDFMaxNodes - len(elements)
+	if remaining < 0 {
+		return nil, nil, nil, logPDFNodeLimitError()
+	}
 	for _, s := range d.Sections {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, nil, err
@@ -300,10 +333,23 @@ func planLogPDFJob(ctx context.Context, p *model.LogProjectModel, d *LogDraft, u
 			return nil, nil, nil, err
 		}
 		var count int64
-		if err := logSourceQuery(p, s, userID).Count(&count).Error; err != nil {
+		// A filtered section is read once here: its count and boundaries depend on content.
+		var filtered []logSectionRow
+		var filteredAnchors []LogFilteredAnchor
+		if logSourceFilterEnabled(s) {
+			if filtered, filteredAnchors, err = logFilteredSectionRows(ctx, p, s, userID, d.MessageContentOverrides, logSectionAnchorIDs(elements, s.ID), remaining); err != nil {
+				return nil, nil, nil, err
+			}
+			filteredRows[s.ID] = filtered
+			count = int64(len(filtered))
+			elements = logRelocateFilteredAnchors(elements, map[string][]LogFilteredAnchor{s.ID: filteredAnchors})
+		} else if err := logSourceQuery(p, s, userID).WithContext(ctx).Count(&count).Error; err != nil {
 			return nil, nil, nil, err
 		}
-		inputs[s.ID] = logPDFSectionPlanInput{section: s, version: version, count: int(count)}
+		if count > int64(remaining) {
+			return nil, nil, nil, logPDFNodeLimitError()
+		}
+		inputs[s.ID] = logPDFSectionPlanInput{section: s, version: version, count: int(count), filteredAnchors: filteredAnchors}
 		fixed, anchored := 0, map[string]int{}
 		for _, e := range elements {
 			if e.Anchor.SectionID != s.ID {
@@ -323,22 +369,16 @@ func planLogPDFJob(ctx context.Context, p *model.LogProjectModel, d *LogDraft, u
 		}
 		if int(count)+elementsTotal > logPDFChunkMax {
 			// Only oversize sections need per-message metadata for boundary selection.
-			var rows []struct {
-				ID               string
-				UserID           string
-				SenderIdentityID string
-			}
-			if logSectionIsMultiChannel(s) {
+			rows := filtered
+			if rows != nil {
+				// Already listed above.
+			} else if logSectionIsMultiChannel(s) {
 				merged, err := logSectionMergedRows(p, s, userID, "user_id, sender_identity_id")
 				if err != nil {
 					return nil, nil, nil, err
 				}
 				for _, m := range merged {
-					rows = append(rows, struct {
-						ID               string
-						UserID           string
-						SenderIdentityID string
-					}{m.ID, m.UserID, m.SenderIdentityID})
+					rows = append(rows, logSectionRow{m.ID, m.UserID, m.SenderIdentityID})
 				}
 			} else if err := logSourceQuery(p, s, userID).Select("id, user_id, sender_identity_id").
 				Order("display_order ASC, created_at ASC, id ASC").Find(&rows).Error; err != nil {
@@ -362,11 +402,11 @@ func planLogPDFJob(ctx context.Context, p *model.LogProjectModel, d *LogDraft, u
 		} else {
 			cost.Fixed = elementsTotal
 		}
-		total += cost.total()
+		remaining -= cost.Messages
+		if remaining < 0 {
+			return nil, nil, nil, logPDFNodeLimitError()
+		}
 		costs = append(costs, cost)
-	}
-	if total > logPDFMaxNodes {
-		return nil, nil, nil, logPDFFail("LOG 内容过多（约 %d 个排版节点，上限 %d），请拆分后分别导出 PDF", total, logPDFMaxNodes)
 	}
 	chunks := planLogPDFChunks(costs, logPDFChunkTarget, logPDFChunkMax)
 	if len(chunks) > logPDFMaxChunks {
@@ -408,7 +448,11 @@ func planLogPDFJob(ctx context.Context, p *model.LogProjectModel, d *LogDraft, u
 			continue
 		}
 		var rows []struct{ ID string }
-		if logSectionIsMultiChannel(s) {
+		if filtered, ok := filteredRows[s.ID]; ok {
+			for _, row := range filtered {
+				rows = append(rows, struct{ ID string }{row.ID})
+			}
+		} else if logSectionIsMultiChannel(s) {
 			merged, err := logSectionMergedRows(p, s, userID, "")
 			if err != nil {
 				return nil, nil, nil, err
@@ -509,6 +553,7 @@ func runLogPDFExportJob(parent context.Context, job *model.MessageExportJobModel
 	if err != nil {
 		return err
 	}
+	draftElements = logPDFTimelineElements(draftElements, inputs)
 	budget := time.Duration(len(chunks)*(logPDFChunkAttempts+1)+2) * deps.timeout
 	if budget > logPDFMaxJobTime {
 		budget = logPDFMaxJobTime
@@ -535,7 +580,7 @@ func runLogPDFExportJob(parent context.Context, job *model.MessageExportJobModel
 				continue
 			}
 			if ids, ok := fullIDs[section.ID]; ok {
-				payload.ChapterSections = append(payload.ChapterSections, logPDFPayloadChapterSection{SectionID: section.ID, MessageIDs: ids})
+				payload.ChapterSections = append(payload.ChapterSections, logPDFPayloadChapterSection{SectionID: section.ID, MessageIDs: ids, FilteredAnchors: inputs[section.ID].filteredAnchors})
 			}
 		}
 		scope := &logPDFAssetScope{
@@ -566,7 +611,7 @@ func runLogPDFExportJob(parent context.Context, job *model.MessageExportJobModel
 			if n < 0 && part.SliceCount > 1 && len(items) != part.End-part.Start {
 				return logError("SOURCE_CHANGED", "来源或排版范围已变化，请重新导出")
 			}
-			pp := logPDFPayloadPart{SectionID: part.SectionID, Slice: part.Slice, SliceCount: part.SliceCount, Messages: make([]logPDFItem, 0, len(items))}
+			pp := logPDFPayloadPart{SectionID: part.SectionID, Slice: part.Slice, SliceCount: part.SliceCount, Messages: make([]logPDFItem, 0, len(items)), FilteredAnchors: in.filteredAnchors}
 			if part.SliceCount > 1 {
 				pp.SectionMessageIDs = fullIDs[part.SectionID]
 			}

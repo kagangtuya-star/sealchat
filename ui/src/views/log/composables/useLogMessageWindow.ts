@@ -3,7 +3,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue';
 import { chatEvent } from '@/stores/chat';
 import { fetchLogSectionMessages, isLogError, describeLogError, LogDomainError, type LogSourceRangeCheck } from '@/services/log/logApi';
-import type { LogDesignMessage, LogProtocolMessage, LogSection } from '@/types/log';
+import type { LogDesignMessage, LogFilteredAnchor, LogProtocolMessage, LogSection } from '@/types/log';
 import { sectionChannels, sectionHasChannel } from '../logChannels';
 
 const PAGE_LIMIT = 100;
@@ -14,6 +14,8 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
   checkRange: (projectId: string, sectionId: string) => Promise<LogSourceRangeCheck>;
 }) => {
   const items = shallowRef<LogDesignMessage[]>([]);
+  /** 被来源过滤移除、但仍有元素锚定的消息；与 items 同步替换或追加。 */
+  const filteredAnchors = shallowRef<LogFilteredAnchor[]>([]);
   const loadedSectionId = ref('');
   const nextCursor = ref<string | null>(null);
   const sourceVersion = ref<number | null>(null);
@@ -85,6 +87,7 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
     let version = append ? sourceVersion.value : null;
     try {
       const incoming: LogDesignMessage[] = [];
+      const incomingAnchors: LogFilteredAnchor[] = [];
       do {
         const window = await fetchLogSectionMessages(pid, sec.id, cursor, PAGE_LIMIT, ctrl.signal);
         if (gen !== generation) return;
@@ -92,10 +95,12 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
           throw new LogDomainError('SOURCE_CHANGED', '来源消息已变化，需要重新加载');
         }
         incoming.push(...window.items);
+        incomingAnchors.push(...(window.filteredAnchors || []));
         version = window.sourceVersion;
         cursor = window.nextCursor;
       } while (preserveCount !== undefined && incoming.length < preserveCount && cursor !== null);
       items.value = append ? items.value.concat(incoming) : incoming;
+      filteredAnchors.value = append ? filteredAnchors.value.concat(incomingAnchors) : incomingAnchors;
       sourceVersion.value = version;
       nextCursor.value = cursor;
       loadedSectionId.value = sec.id;
@@ -109,6 +114,7 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
           : undefined);
         if (count === undefined) {
           items.value = [];
+          filteredAnchors.value = [];
           nextCursor.value = null;
           sourceVersion.value = null;
         }
@@ -176,11 +182,15 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
     const next = items.value.slice();
     // 嵌入展开由服务端按原文投影：原文变化后旧展开作废，可能成为嵌入（站内链接含 #/）时重载取新投影。
     const contentChanged = typeof message.content === 'string' && message.content !== prev.message.content;
-    const presentation = contentChanged && prev.presentation?.embed ? { ...prev.presentation, embed: undefined } : prev.presentation;
+    // 是否移除、移除后剩什么由服务端判定：过滤片段在重载前保持原展示，避免闪现应移除的内容。
+    const filtered = contentChanged && !!(section.value?.source.removeDiceCommands || section.value?.source.removeImages);
+    const presentation = filtered ? { ...prev.presentation, content: prev.presentation?.content ?? prev.message.content }
+      : contentChanged && prev.presentation?.embed ? { ...prev.presentation, embed: undefined } : prev.presentation;
     next[idx] = { ...prev, message: { ...prev.message, ...message }, version, presentation };
     items.value = next;
     ownWrites.set(message.id, version);
-    if (contentChanged && (prev.presentation?.embed || message.content!.includes('#/'))) scheduleReload();
+    if (filtered) scheduleReload(150);
+    else if (contentChanged && (prev.presentation?.embed || message.content!.includes('#/'))) scheduleReload();
   };
 
   const removeLocal = (id: string) => {
@@ -307,9 +317,10 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
 
   watch([() => projectId.value, () => section.value?.id, () => {
     const s = section.value?.source;
-    return s && JSON.stringify([sectionChannels(s), s.mergeMode ?? 'time', s.fromTime, !!s.fromExclusive, s.toTime, s.includeOoc, s.includeArchived, [...(s.identityIds || [])].sort()]);
+    return s && JSON.stringify([sectionChannels(s), s.mergeMode ?? 'time', s.fromTime, !!s.fromExclusive, s.toTime, s.includeOoc, s.includeArchived, [...(s.identityIds || [])].sort(), !!s.removeDiceCommands, !!s.removeImages]);
   }], () => {
     items.value = [];
+    filteredAnchors.value = [];
     loadedSectionId.value = '';
     nextCursor.value = null;
     sourceVersion.value = null;
@@ -347,6 +358,7 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
 
   return {
     items,
+    filteredAnchors,
     loadedSectionId,
     nextCursor,
     sourceVersion,

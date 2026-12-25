@@ -189,7 +189,7 @@ export const formatSourceRange = (source: LogSourceSpec, now = new Date()) => {
 };
 
 export interface LogSourceFlag {
-  key: 'identity' | 'ooc' | 'archived' | 'quote';
+  key: 'identity' | 'ooc' | 'archived' | 'quote' | 'dice' | 'image';
   text: string;
   /** 偏离默认（全部角色、含 OOC、不含归档、隐藏引用）时高亮。 */
   notable: boolean;
@@ -200,4 +200,6 @@ export const sourceFlags = (source: LogSourceSpec): LogSourceFlag[] => [
   { key: 'ooc', text: source.includeOoc ? '含 OOC' : '不含 OOC', notable: !source.includeOoc },
   { key: 'archived', text: source.includeArchived ? '含归档' : '不含归档', notable: source.includeArchived },
   { key: 'quote', text: source.showQuoteContent ? '显示引用' : '隐藏引用', notable: !!source.showQuoteContent },
+  ...(source.removeDiceCommands ? [{ key: 'dice' as const, text: '不含指令', notable: true }] : []),
+  ...(source.removeImages ? [{ key: 'image' as const, text: '不含图片', notable: true }] : []),
 ];

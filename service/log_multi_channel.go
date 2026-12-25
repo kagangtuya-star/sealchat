@@ -284,6 +284,9 @@ type logMergeStream struct {
 	chans      []*logMergeChannel
 	batch      int
 	sequential bool
+	// last is the channel of the most recent Next and lastAfter its key before it.
+	last      *logMergeChannel
+	lastAfter *logCursorKey
 }
 
 type logMergeChannel struct {
@@ -363,6 +366,7 @@ func (m *logMergeStream) Next() (*model.MessageModel, error) {
 		return nil, nil
 	}
 	best.buf = best.buf[1:]
+	m.last, m.lastAfter = best, best.after
 	best.after = &logCursorKey{Order: bestRow.DisplayOrder, CreatedAt: bestRow.CreatedAt, ID: bestRow.ID}
 	return bestRow, nil
 }
@@ -387,6 +391,19 @@ func (m *logMergeStream) Positions() map[string]logCursorKey {
 	for _, c := range m.chans {
 		if c.after != nil {
 			out[c.id] = *c.after
+		}
+	}
+	return out
+}
+
+// PositionsBeforeLast is Positions without the most recent Next, so a page that
+// only looked at that message can resume with it.
+func (m *logMergeStream) PositionsBeforeLast() map[string]logCursorKey {
+	out := m.Positions()
+	if m.last != nil {
+		delete(out, m.last.id)
+		if m.lastAfter != nil {
+			out[m.last.id] = *m.lastAfter
 		}
 	}
 	return out

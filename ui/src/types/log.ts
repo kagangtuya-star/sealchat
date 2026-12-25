@@ -17,6 +17,8 @@ export interface LogCapabilities {
   /** 服务端支持多频道合并来源（LogSourceSpec.channelIds）；缺失时多频道片段只读。 */
   supportsMultiChannelSources?: boolean;
   supportsChannelSequence?: boolean;
+  /** 服务端支持来源片段的掷骰指令与图片过滤；旧版服务端会拒绝含这些字段的草稿。 */
+  supportsSourceContentFilters?: boolean;
 }
 
 export type LogBookmarkVisibility = 'private' | 'shared';
@@ -82,6 +84,9 @@ export interface LogSourceSpec {
   /** 是否在 LOG 中展示回复消息附带的引用块；旧草稿缺失时等价于 false。 */
   showQuoteContent?: boolean;
   identityIds: string[];
+  /** 来源级内容过滤，只影响本片段的呈现；关闭时省略字段，旧草稿缺失即不过滤。 */
+  removeDiceCommands?: boolean;
+  removeImages?: boolean;
 }
 
 /**
@@ -303,6 +308,14 @@ export interface LogMessagePresentation {
   avatarToken?: string;
   whisper?: { targets: LogWhisperTarget[] };
   quote?: LogQuotePresentation;
+  /** 启用来源内容过滤时实际展示的正文；message.content 仍是可编辑的原文。 */
+  content?: string;
+}
+
+/** 被来源内容过滤移除的消息：其元素排在 prevId 之后（为空表示片段开头）。 */
+export interface LogFilteredAnchor {
+  messageId: string;
+  prevId: string;
 }
 
 export interface LogDesignMessage {
@@ -316,6 +329,7 @@ export interface LogMessageWindow {
   items: LogDesignMessage[];
   nextCursor: string | null;
   sourceVersion: number;
+  filteredAnchors?: LogFilteredAnchor[];
 }
 
 export type LogJobState = 'queued' | 'running' | 'done' | 'failed';

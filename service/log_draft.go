@@ -32,6 +32,10 @@ type LogSourceSpec struct {
 	IncludeArchived  bool       `json:"includeArchived"`
 	ShowQuoteContent bool       `json:"showQuoteContent"`
 	IdentityIDs      []string   `json:"identityIds"`
+	// Content filters of this section only (see logSourceFilter). Omitted when off,
+	// so drafts saved before they existed keep their exact shape and cursors.
+	RemoveDiceCommands bool `json:"removeDiceCommands,omitempty"`
+	RemoveImages       bool `json:"removeImages,omitempty"`
 }
 
 // LogSection is the smallest source unit: one linear message range of one channel, or
