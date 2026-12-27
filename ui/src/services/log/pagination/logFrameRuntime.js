@@ -282,22 +282,65 @@
     }
   }
 
-  async function waitFonts() {
-    if (!document.fonts || !document.fonts.ready) return Promise.resolve();
-    // 当前修订的 Blob 字体已注入；显式加载与 FontFaceSet ready 共用一个总超时，异常字体不阻塞分页。
-    var loads = [document.fonts.ready];
+  async function waitFonts(strict) {
+    if (!document.fonts || !document.fonts.ready) {
+      if (strict) throw new Error('无法验证 PDF 字体');
+      return;
+    }
+    // 平台分片已按文档选取；样式包只检查浏览器实际请求的字面，避免加载未使用的资源。
+    var loads = [];
     document.fonts.forEach(function (face) {
-      if (/^['"]?sc-log-platform-/.test(face.family)) loads.push(face.load().catch(function () {}));
+      if (/^['"]?sc-log-platform-/.test(face.family)) loads.push(face.load().catch(function () {
+        if (strict) throw new Error('平台字体加载失败：' + face.family.replace(/["']|sc-log-platform-/g, ''));
+      }));
     });
+    loads.push(document.fonts.ready);
     var timer = 0;
     try {
       await Promise.race([
         Promise.all(loads),
-        new Promise(function (r) { timer = setTimeout(r, 3000); }),
+        new Promise(function (resolve, reject) {
+          timer = setTimeout(function () {
+            if (strict) reject(new Error('PDF 字体加载超时，请检查字体资源后重试'));
+            else resolve();
+          }, strict ? 15000 : 3000);
+        }),
       ]);
+      if (strict) document.fonts.forEach(function (face) {
+        if (face.status === 'error') throw new Error('字体加载失败：' + face.family.slice(0, 120));
+      });
     } finally {
       if (timer) clearTimeout(timer);
     }
+  }
+
+  // 只返回文本实际声明的字体栈，不把页面预设的跨平台候选列表逐个当作缺字。
+  function systemFontStacks(host, doc) {
+    if (!document.createTreeWalker) return [];
+    var stacks = new Set();
+    var local = new Set();
+    if (document.fonts) document.fonts.forEach(function (face) {
+      local.add(face.family.replace(/^["']|["']$/g, '').toLowerCase());
+    });
+    var style = document.createElement('span').style;
+    style.fontFamily = (doc.rootVars || {})['--log-font-family'] || '';
+    var preset = ['serif', 'sans-serif', 'monospace'].includes(doc.page.fontFamily);
+    var walk = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+    var last;
+    while (walk.nextNode() && stacks.size < 32) {
+      var el = walk.currentNode.parentElement;
+      if (!el || el === last || !walk.currentNode.data.trim()) continue;
+      last = el;
+      var stack = getComputedStyle(el).fontFamily;
+      if (!stack || stack.length > 1024) continue;
+      if (stack === style.fontFamily) {
+        if (preset) continue;
+        stack = stack.split(',')[0];
+      }
+      var first = stack.split(',')[0].trim().replace(/^["']|["']$/g, '').toLowerCase();
+      if (!local.has(first) && !/^sc-log-platform-/.test(first)) stacks.add(stack);
+    }
+    return Array.from(stacks);
   }
 
   function nextFrame() { return new Promise(function (r) { setTimeout(r, 0); }); }
@@ -798,7 +841,7 @@
       host.appendChild(staging);
       // 在文档内触发布局后再等待 FontFaceSet，避免先用 fallback 字体测量分页。
       void staging.offsetHeight;
-      await waitFonts();
+      await waitFonts(msg.strictFonts);
       await decodeImages(staging);
       if (rev !== revision) return;
       staging.remove();
@@ -813,6 +856,12 @@
       }
       var map = buildMap(host);
       fillToc(host, map, doc);
+      if (msg.strictFonts) {
+        // 页眉、页脚及页码可能首次使用独立的样式包字体。
+        void host.offsetHeight;
+        await waitFonts(true);
+      }
+      var stacks = systemFontStacks(host, doc);
       if (current.design) addDesignControls(host);
       host.style.visibility = '';
       host.style.position = '';
@@ -828,6 +877,7 @@
       post({
         type: 'layout', revision: rev, pageCount: host.querySelectorAll('.log-page').length,
         map: map, warnings: warnings,
+        systemFontStacks: stacks,
         missingAssets: host.querySelectorAll('.log-img-missing').length,
         nodes: host.querySelectorAll('.log-node').length,
         domNodes: document.getElementsByTagName('*').length,

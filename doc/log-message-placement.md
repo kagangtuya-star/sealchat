@@ -34,6 +34,8 @@ log_draft: { projectId, sectionId, expectedVersion, placements: [{ elementId, an
 
 后台 PDF（含分段 PDF 压缩包）仍可下载。若成品发生锚定组拆页，完成态的 `GET /api/v1/chat/export/:taskId` 通过可选的 `log_pdf_warnings` 返回按上述原因统计的组数；目录回填后的重新渲染替换首轮统计。导出对话框会在完成态显示这些提示。
 
+同一完成态响应可包含 `log_pdf_missing_fonts`（字符串数组，最多 32 项），列出后台 Chromium 按名称未能加载的系统字体。仅检查有限数量的具体字体栈，不代表逐字验证或客户端与服务器完全一致。平台字体或实际使用的样式包字体加载失败时，后台任务失败，不发布回退排版的 PDF。
+
 新发布快照的消息锚定元素包含可选 `anchorNodeId`，只引用本次发布生成的公开消息节点 ID，不包含聊天消息 ID。章节端点不带该字段；旧快照没有可靠的锚点信息，保留原分页，重新发布后可使用同页规则。
 
 ## 来源内容过滤

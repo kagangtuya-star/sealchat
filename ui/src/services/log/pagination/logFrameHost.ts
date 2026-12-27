@@ -35,6 +35,7 @@ export interface FrameDocument {
 export interface FrameAnchor { nodeId: string; fragmentIndex: number; offsetWithinViewport: number }
 
 export interface FrameLayoutResult {
+  systemFontStacks?: string[];
   revision: number;
   pageCount: number;
   map: Record<string, number[]>;
@@ -109,6 +110,7 @@ export interface FrameCollabMark { nodeId: string; label: string; color: string;
 export interface FramePrintRange { fromPage: number; toPage: number }
 
 export interface LayoutRequest {
+  strictFonts?: boolean;
   doc: FrameDocument;
   mode: 'paged' | 'flow';
   spread: boolean;

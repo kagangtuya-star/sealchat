@@ -418,7 +418,7 @@ func TestLogExportCreateAPI(t *testing.T) {
 		// The renderer's final summary is stored in the existing task metadata.
 		job := &model.MessageExportJobModel{
 			UserID: "log-export-owner", Status: model.MessageExportStatusDone, Format: "pdf", FileName: "log.zip",
-			ExtraOptions: fmt.Sprintf(`{"source_kind":"log","log_project_id":%q,"log_pdf_warnings":{"ANCHOR_GROUP_BREAK":1,"ANCHOR_GROUP_OVERSIZE":2}}`, p.ProjectID),
+			ExtraOptions: fmt.Sprintf(`{"source_kind":"log","log_project_id":%q,"log_pdf_warnings":{"ANCHOR_GROUP_BREAK":1,"ANCHOR_GROUP_OVERSIZE":2},"log_pdf_missing_fonts":["KaiTi"]}`, p.ProjectID),
 		}
 		if err := db.Create(job).Error; err != nil {
 			t.Fatal(err)
@@ -442,7 +442,11 @@ func TestLogExportCreateAPI(t *testing.T) {
 			return result
 		}
 		const key = "log_pdf_warnings"
+		const fonts = "log_pdf_missing_fonts"
 		result := get("log-export-owner", 200)
+		if string(result[fonts]) != `["KaiTi"]` {
+			t.Fatalf("unexpected font diagnostics: %s", result[fonts])
+		}
 		var warnings map[string]int
 		if err := json.Unmarshal(result[key], &warnings); err != nil {
 			t.Fatal(err)
@@ -451,13 +455,13 @@ func TestLogExportCreateAPI(t *testing.T) {
 			string(result["status"]) != `"done"` || string(result["message"]) != `""` {
 			t.Fatalf("unexpected completed result: %s", result[key])
 		}
-		if denied := get("log-export-outsider", 403); denied[key] != nil {
+		if denied := get("log-export-outsider", 403); denied[key] != nil || denied[fonts] != nil {
 			t.Fatal("warnings leaked to another user")
 		}
 		if err := db.Model(job).Update("status", model.MessageExportStatusPending).Error; err != nil {
 			t.Fatal(err)
 		}
-		if pending := get("log-export-owner", 200); pending[key] != nil {
+		if pending := get("log-export-owner", 200); pending[key] != nil || pending[fonts] != nil {
 			t.Fatal("a pending task should omit pagination warnings")
 		}
 	})

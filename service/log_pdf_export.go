@@ -105,6 +105,7 @@ type logPDFReport struct {
 	NodePages     map[string]int  `json:"nodePages"`
 	UnresolvedToc []string        `json:"unresolvedToc"`
 	MissingAssets int             `json:"missingAssets"`
+	MissingFonts  []string        `json:"missingFonts"`
 	Warnings      []logPDFWarning `json:"warnings"`
 }
 
@@ -113,25 +114,32 @@ type logPDFWarning struct {
 }
 
 type logPDFChunkState struct {
-	payloadPath string
-	pdfPath     string
-	scope       *logPDFAssetScope
-	pageStart   int
-	pages       int
-	unresolved  []string
-	warnings    []logPDFWarning
+	payloadPath  string
+	pdfPath      string
+	scope        *logPDFAssetScope
+	pageStart    int
+	pages        int
+	unresolved   []string
+	warnings     []logPDFWarning
+	missingFonts []string
 }
 
 // LogPDFExportWarnings returns the anchor pagination warnings for a completed PDF job.
 func LogPDFExportWarnings(job *model.MessageExportJobModel) map[string]int {
+	warnings, _ := LogPDFExportDiagnostics(job)
+	return warnings
+}
+
+// LogPDFExportDiagnostics excludes stale results while a job is being retried.
+func LogPDFExportDiagnostics(job *model.MessageExportJobModel) (map[string]int, []string) {
 	if job == nil || job.Format != exportFormatPDF || job.Status != model.MessageExportStatusDone {
-		return nil
+		return nil, nil
 	}
 	extra := parseExportExtraOptions(job.ExtraOptions)
 	if extra.SourceKind != "log" {
-		return nil
+		return nil, nil
 	}
-	return extra.LogPDFWarnings
+	return extra.LogPDFWarnings, extra.LogPDFMissingFonts
 }
 
 // logPDFSectionStream reads one section in design-window order through
@@ -658,7 +666,7 @@ func runLogPDFExportJob(parent context.Context, job *model.MessageExportJobModel
 		}
 		state.pages = report.PageCount
 		state.unresolved = report.UnresolvedToc
-		state.warnings = report.Warnings
+		state.warnings, state.missingFonts = report.Warnings, report.MissingFonts
 		for id, page := range report.NodePages {
 			if _, ok := globalPages[id]; !ok {
 				globalPages[id] = page
@@ -701,7 +709,7 @@ func runLogPDFExportJob(parent context.Context, job *model.MessageExportJobModel
 		if report.PageCount != state.pages {
 			return logPDFFail("目录页码回填后第 %d 段页数发生变化，无法保证页码正确", i+1)
 		}
-		state.warnings = report.Warnings
+		state.warnings, state.missingFonts = report.Warnings, report.MissingFonts
 	}
 
 	// Edits saved while rendering must not be published as this version.
@@ -748,7 +756,17 @@ func runLogPDFExportJob(parent context.Context, job *model.MessageExportJobModel
 		}
 	}
 	extra.LogPDFWarnings = make(map[string]int)
+	extra.LogPDFMissingFonts = nil
+	seenFonts := make(map[string]bool)
 	for _, state := range states {
+		for _, name := range state.missingFonts {
+			name = strings.TrimSpace(name)
+			key := strings.ToLower(name)
+			if name != "" && len(name) <= 480 && !seenFonts[key] && len(seenFonts) < 32 {
+				seenFonts[key] = true
+				extra.LogPDFMissingFonts = append(extra.LogPDFMissingFonts, name)
+			}
+		}
 		for _, warning := range state.warnings {
 			switch warning.Code {
 			case "ANCHOR_GROUP_BREAK", "ANCHOR_GROUP_OVERSIZE":

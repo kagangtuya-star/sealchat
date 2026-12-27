@@ -14,6 +14,45 @@ export const logPlatformFontId = (family: string): string => {
   return match?.[1] || '';
 };
 
+/** 只探测具体字体名，不将通用族、复杂转义或字体资源别名作为 local() 输入。 */
+export const logSystemFontCandidates = (stack: string): string[] => {
+  const names: string[] = [];
+  for (const part of stack.split(',')) {
+    const name = singleFontFamily(part);
+    if (!/^[\p{L}\p{M}\p{N} ._-]{1,120}$/u.test(name) || /^sc-log-platform-/i.test(name)) break;
+    names.push(name);
+  }
+  return names;
+};
+
+export const missingLogSystemFonts = async (stacks: string[]): Promise<string[]> => {
+  const probes = new Map<string, Promise<boolean | undefined>>();
+  const probe = (name: string) => {
+    const key = name.toLowerCase();
+    if (!probes.has(key) && probes.size < 32) {
+      const task = new FontFace('sc-log-probe', `local("${name}")`).load()
+        .then(() => true, (err: unknown) => err instanceof DOMException && err.name === 'NetworkError' ? false : undefined);
+      probes.set(key, task);
+    }
+    return probes.get(key);
+  };
+  const missing = new Set<string>();
+  const checks = stacks.map(async stack => {
+    const names = logSystemFontCandidates(stack);
+    if (!names.length) return;
+    const results = await Promise.all(names.map(probe));
+    // 若后续候选可用，不将首选项单独报为缺失；超限或探测异常也不能推断为缺失。
+    if (results.every(result => result === false)) names.forEach(name => missing.add(name));
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([Promise.all(checks), new Promise<void>(resolve => { timer = setTimeout(resolve, 1500); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+  return Array.from(missing);
+};
+
 export const logFontChunkToken = (id: string, chunk: PlatformFontChunk): string => {
   // 文件名只用于稳定标识；取字节时重新匹配已验证清单，不从 token 解码路径。
   const key = Array.from(new TextEncoder().encode(chunk.name), byte => byte.toString(16).padStart(2, '0')).join('');

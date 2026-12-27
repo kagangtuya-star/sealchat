@@ -86,6 +86,7 @@ type exportExtraOptions struct {
 	BatchFormat               string            `json:"batch_format,omitempty"`
 	VisibilityByChannel       map[string]bool   `json:"visibility_by_channel,omitempty"`
 	LogPDFWarnings            map[string]int    `json:"log_pdf_warnings,omitempty"`
+	LogPDFMissingFonts        []string          `json:"log_pdf_missing_fonts,omitempty"`
 
 	// Resolved while loading a LOG export; never persisted.
 	logChannelMarks  map[string]LogChannelMark

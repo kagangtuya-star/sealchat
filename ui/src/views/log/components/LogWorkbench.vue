@@ -75,7 +75,7 @@ import { useLogDraft, type LogHistoryDirection } from '../composables/useLogDraf
 import { logHistoryShortcut } from '@/services/log/pagination/logHistoryShortcut';
 import { useLogMessageWindow } from '../composables/useLogMessageWindow';
 import { useLogAssets } from '../composables/useLogAssets';
-import { logPlatformFontId } from '@/services/log/logFontPlan';
+import { logPlatformFontId, logSystemFontCandidates } from '@/services/log/logFontPlan';
 import { ensureEditorPlatformFont } from '@/services/font/platformFontRegistry';
 import { uuid } from '@/utils/uuid';
 import { useLogAssetLibrary } from '../composables/useLogAssetLibrary';
@@ -493,6 +493,11 @@ watch([composition, activePkg, () => draft.value.page, () => draft.value.themeTo
 }, { immediate: true });
 
 const layoutInfo = shallowRef<FrameLayoutResult | null>(null);
+const pdfPreviewFonts = computed(() => {
+  const layout = layoutInfo.value;
+  if (!frame.value || laidOutRevision !== frame.value.revision) return [];
+  return Array.from(new Set(layout?.systemFontStacks?.flatMap(logSystemFontCandidates))).slice(0, 8);
+});
 const layoutError = ref('');
 const layoutBusy = ref(false);
 const previewRef = ref<InstanceType<typeof LogPreviewFrame> | null>(null);
@@ -2644,6 +2649,8 @@ onBeforeUnmount(() => {
 
     <LogPdfExportDialog
       v-if="pdfShow"
+      :page-font="logPlatformFontId(draft.page.fontFamily) ? '' : draft.page.fontFamily"
+      :preview-fonts="pdfPreviewFonts"
       v-model:show="pdfShow"
       :project-id="projectId"
       :draft-ctl="draftCtl"
