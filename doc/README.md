@@ -13,6 +13,7 @@
 ## SealChat 本体开发与 UI 规范
 
 - [开发指南](development.md)：搭建开发环境，运行前后端、本地联调、构建、测试并了解发行结构。
+- [大文件导航](code-index/README.md) 按任务定位源码入口、跨文件调用和相关回归测试。
 - [Fluid Modal 弹窗模板](ui/fluid-modal-template.md)：后台及管理类宽弹窗的布局约定、滚动边界和验证清单。
 - [功能总览与视频提纲](feature-overview.md)：按当前代码和历史整理的产品能力地图，适合快速了解模块边界；它不是稳定协议文档。
 
