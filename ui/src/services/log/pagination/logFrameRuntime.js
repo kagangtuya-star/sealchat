@@ -950,7 +950,8 @@
     var nodes = root.querySelectorAll('[data-log-node]');
     for (var i = 0; i < nodes.length; i++) {
       var r = nodes[i].getBoundingClientRect();
-      if (r.bottom > 0) {
+      // 整像素滚动后上一条可能只剩亚像素残边，重排跨页时不能让它带走视口。
+      if (r.bottom >= 1) {
         return { nodeId: nodes[i].getAttribute('data-log-node'), fragmentIndex: Number(nodes[i].getAttribute('data-log-fragment')) || 0, offsetWithinViewport: r.top };
       }
     }

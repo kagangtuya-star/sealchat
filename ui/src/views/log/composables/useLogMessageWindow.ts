@@ -24,6 +24,8 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
   const errorCode = ref('');
   const staleHint = ref(false);
   const outsideRange = shallowRef<LogSourceRangeCheck | null>(null);
+  // 延长后按展示顺序重取，新增消息可能把原末条挤到下一页。失败重试沿用同一边界。
+  let extension: { tailId: string; limit: number; wasComplete: boolean } | null = null;
   let generation = 0;
   let controller: AbortController | null = null;
   let appending = false;
@@ -88,6 +90,8 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
     try {
       const incoming: LogDesignMessage[] = [];
       const incomingAnchors: LogFilteredAnchor[] = [];
+      const boundary = extension;
+      let foundTail = false;
       do {
         const window = await fetchLogSectionMessages(pid, sec.id, cursor, PAGE_LIMIT, ctrl.signal);
         if (gen !== generation) return;
@@ -95,10 +99,16 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
           throw new LogDomainError('SOURCE_CHANGED', '来源消息已变化，需要重新加载');
         }
         incoming.push(...window.items);
+        if (boundary && !foundTail) foundTail = window.items.some(it => it.message.id === boundary.tailId);
         incomingAnchors.push(...(window.filteredAnchors || []));
         version = window.sourceVersion;
         cursor = window.nextCursor;
-      } while (preserveCount !== undefined && incoming.length < preserveCount && cursor !== null);
+      } while (cursor !== null && preserveCount !== undefined && (
+        incoming.length < preserveCount ||
+        (boundary && !foundTail && incoming.length < boundary.limit) ||
+        (boundary?.wasComplete && incoming.length === preserveCount)
+      ));
+      extension = null;
       items.value = append ? items.value.concat(incoming) : incoming;
       filteredAnchors.value = append ? filteredAnchors.value.concat(incomingAnchors) : incomingAnchors;
       sourceVersion.value = version;
@@ -142,7 +152,7 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
     if (reloadTimer) clearTimeout(reloadTimer);
     reloadTimer = null;
     preserveScheduledWindow = false;
-    return loadPage(false, 0, options?.preserveWindow ? items.value.length : undefined);
+    return loadPage(false, 0, options?.preserveWindow || extension ? items.value.length : undefined);
   };
 
   const loadMore = async () => {
@@ -317,8 +327,23 @@ export const useLogMessageWindow = (projectId: Ref<string>, section: Ref<LogSect
 
   watch([() => projectId.value, () => section.value?.id, () => {
     const s = section.value?.source;
-    return s && JSON.stringify([sectionChannels(s), s.mergeMode ?? 'time', s.fromTime, !!s.fromExclusive, s.toTime, s.includeOoc, s.includeArchived, [...(s.identityIds || [])].sort(), !!s.removeDiceCommands, !!s.removeImages]);
-  }], () => {
+    return s && JSON.stringify([sectionChannels(s), s.mergeMode ?? 'time', s.fromTime, !!s.fromExclusive, s.includeOoc, s.includeArchived, [...(s.identityIds || [])].sort(), !!s.removeDiceCommands, !!s.removeImages]);
+  }, () => section.value?.source.toTime], ([pid, id, filters, end], [oldPid, oldId, oldFilters, oldEnd]) => {
+    if (pid === oldPid && id && id === oldId && filters === oldFilters && end && oldEnd
+      && Date.parse(end) > Date.parse(oldEnd) && loadedSectionId.value === id && items.value.length) {
+      // 旧游标绑定原草稿，不能追加；末条被并发删除时也只在预计新增量内补页。
+      const count = items.value.length;
+      extension = {
+        tailId: items.value[count - 1].message.id,
+        limit: (extension?.limit ?? count) + (outsideRange.value?.count || PAGE_LIMIT),
+        wasComplete: extension?.wasComplete ?? nextCursor.value === null,
+      };
+      outsideRange.value = null;
+      nextCursor.value = null;
+      void load({ preserveWindow: true });
+      return;
+    }
+    extension = null;
     items.value = [];
     filteredAnchors.value = [];
     loadedSectionId.value = '';
