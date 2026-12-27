@@ -9,6 +9,8 @@ import {
   getPlatformFontMeta,
   getPublicPlatformFontManifest,
   getPublicPlatformFontMeta,
+  listPlatformFonts,
+  listPublicPlatformFonts,
 } from '@/services/font/platformFontApi';
 import { resolvePlatformFontChunkUrl } from '@/services/font/platformFontSubsetRuntime';
 import { createLogAssetLoader, type PreparedLogFrame } from '@/services/log/logAssetLoader';
@@ -38,6 +40,7 @@ export interface AssetScope {
 export const useLogAssets = (scope: AssetScope) => {
   const publicScope = !!scope.publicSlug;
   const loader = createLogAssetLoader({
+    listFonts: publicScope ? listPublicPlatformFonts : listPlatformFonts,
     fontInfo: async (id) => {
       const meta = await (publicScope ? getPublicPlatformFontMeta(id) : getPlatformFontMeta(id));
       const manifest = meta.deliveryMode === 'subset'

@@ -89,6 +89,7 @@ type logPDFPayload struct {
 	ChapterSections []logPDFPayloadChapterSection `json:"chapterSections,omitempty"`
 	TocPages        map[string]int                `json:"tocPages,omitempty"`
 	Font            *logPDFPayloadFont            `json:"font,omitempty"`
+	BodyFonts       []*logPDFPayloadFont          `json:"bodyFonts,omitempty"`
 }
 
 type logPDFPayloadChunk struct {
@@ -229,7 +230,11 @@ func loadLogPDFFont(id string) *logPDFPayloadFont {
 	if err != nil || item == nil || item.Status != model.PlatformFontStatusReady {
 		return &logPDFPayloadFont{ID: id}
 	}
-	font := &logPDFPayloadFont{ID: id, Meta: item}
+	return logPDFFontFromAsset(item)
+}
+
+func logPDFFontFromAsset(item *model.PlatformFontAsset) *logPDFPayloadFont {
+	font := &logPDFPayloadFont{ID: item.ID, Meta: item}
 	if item.DeliveryMode == model.PlatformFontDeliverySubset && strings.TrimSpace(item.ManifestObjectKey) != "" {
 		if raw, _, err := readPlatformFontObject(item.ManifestStorageType, item.ManifestObjectKey, "application/json"); err == nil {
 			var manifest PlatformFontSubsetManifestData
@@ -533,6 +538,7 @@ func runLogPDFExportJob(parent context.Context, job *model.MessageExportJobModel
 		}
 	}
 	font := loadLogPDFFont(logPDFDraftFontID(&draft))
+	var bodyFonts logPDFFontCatalog
 
 	_ = os.RemoveAll(workDir)
 	chunkDir := filepath.Join(workDir, "chunks")
@@ -629,6 +635,9 @@ func runLogPDFExportJob(parent context.Context, job *model.MessageExportJobModel
 				}
 			}
 			payload.Parts = append(payload.Parts, pp)
+		}
+		if err := bodyFonts.bind(&payload, scope, draft.MessageContentOverrides, draftElements); err != nil {
+			return err
 		}
 		state := &logPDFChunkState{
 			payloadPath: filepath.Join(chunkDir, logPDFChunkName(i)+".json"),

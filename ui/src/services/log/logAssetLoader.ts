@@ -3,7 +3,8 @@
 // 与后台 PDF Render Surface 共用，保证两边的字体与资源语义一致。
 import type { PlatformFontAsset, PlatformFontSubsetManifest } from '@/services/font/platformFontTypes';
 import { inferPlatformFontFormat, type PlatformFontChunk } from '@/services/font/platformFontSubsetRuntime';
-import { buildLogFontPlan, collectLogFontText, collectLogPlatformFontIds, logFontChunkToken } from './logFontPlan';
+import { uniquePlatformFontIds } from '../font/fontUtils';
+import { buildLogFontPlan, collectLogFontText, collectLogPlatformFontIds, logFontChunkToken, restoreLogFontIds } from './logFontPlan';
 import type { FrameAsset, FrameDocument } from './pagination/logFrameHost';
 
 const MAX_PARALLEL = 6;
@@ -19,6 +20,7 @@ export interface LogAssetSource {
   /** 非字体令牌（att: / body: / style: / proj: / pub:）的取数；不支持的令牌返回 data:null。 */
   fetchAsset: (token: string, signal: AbortSignal) => Promise<FrameAsset>;
   fontInfo: (fontId: string) => Promise<LogFontInfo>;
+  listFonts?: () => Promise<Pick<PlatformFontAsset, 'id' | 'family'>[]>;
   /** chunk 为空表示完整字体文件；返回 null 表示不可用。 */
   fetchFont: (token: string, fontId: string, chunk: PlatformFontChunk | undefined, signal: AbortSignal) => Promise<LogFontBytes | null>;
 }
@@ -28,6 +30,12 @@ export const createLogAssetLoader = (source: LogAssetSource) => {
   const controller = new AbortController();
   // 与当前资源宿主同生命周期，编辑文本时复用清单，不建立全局字体缓存。
   const fontInfo = new Map<string, Promise<LogFontInfo>>();
+  let families: Promise<Map<string, string>> | undefined;
+  const listFonts = source.listFonts;
+  const getFamilies = listFonts && (() => families ??= listFonts().then(uniquePlatformFontIds).catch(() => {
+    families = undefined;
+    return new Map<string, string>();
+  }));
   const getFontInfo = (id: string) => {
     let task = fontInfo.get(id);
     if (!task) {
@@ -96,6 +104,7 @@ export const createLogAssetLoader = (source: LogAssetSource) => {
 
   /** 在任何字节送入运行时前完成分片规划和必要的 full 降级。 */
   const prepare = async (doc: FrameDocument, tokens: string[], hasAsset: (token: string) => boolean): Promise<PreparedLogFrame> => {
+    if (getFamilies) doc = await restoreLogFontIds(doc, getFamilies);
     const ids = collectLogPlatformFontIds(doc);
     if (!ids.length) return { doc, assets: await ensure(tokens.filter(token => !hasAsset(token))) };
     const text = collectLogFontText(doc);
@@ -130,6 +139,7 @@ export const createLogAssetLoader = (source: LogAssetSource) => {
     controller.abort();
     cache.clear();
     fontInfo.clear();
+    families = undefined;
   };
 
   return { ensure, prepare, seed, invalidate, dispose, signal: controller.signal };

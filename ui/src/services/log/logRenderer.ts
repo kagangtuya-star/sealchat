@@ -101,6 +101,16 @@ const SYSTEM_FONTS: Record<string, string> = {
   monospace: '"SFMono-Regular",Consolas,"Liberation Mono",monospace',
 };
 
+export const logPageTypography = (page: LogPageSettings, loadedFamily?: string) => {
+  const id = logPlatformFontId(page.fontFamily);
+  const family = loadedFamily || (id ? `sc-log-platform-${id}` : page.fontFamily);
+  return {
+    '--log-font-family': (!loadedFamily && SYSTEM_FONTS[family]) || `"${family.replace(/["\\]/g, '')}",${SYSTEM_FONTS['sans-serif']}`,
+    '--log-font-size': `${page.fontSizePt}pt`,
+    '--log-line-height': String(page.lineHeight),
+  };
+};
+
 const formatTime = (value: number | string | null | undefined) => {
   if (value === null || value === undefined || value === '') return '';
   const d = dayjs(value);
@@ -634,15 +644,9 @@ export const buildFrameDocument = (opts: BuildOptions): BuildResult => {
     });
   }
 
-  const safePlatformFontId = logPlatformFontId(opts.page.fontFamily);
-  const platformFontFamily = safePlatformFontId ? `sc-log-platform-${safePlatformFontId}` : '';
   const rootVars: Record<string, string> = {
     '--log-page-bg': HEX.test(opts.page.backgroundColor) ? opts.page.backgroundColor : '#ffffff',
-    '--log-font-family': platformFontFamily
-      ? `"${platformFontFamily}",${SYSTEM_FONTS['sans-serif']}`
-      : SYSTEM_FONTS[opts.page.fontFamily] || `"${opts.page.fontFamily.replace(/["\\]/g, '')}",${SYSTEM_FONTS['sans-serif']}`,
-    '--log-font-size': `${opts.page.fontSizePt}pt`,
-    '--log-line-height': String(opts.page.lineHeight),
+    ...logPageTypography(opts.page),
   };
   const rootAttrs: Record<string, string> = {};
   const tokens = opts.style?.tokens || {};

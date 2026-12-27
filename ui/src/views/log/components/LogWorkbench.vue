@@ -63,6 +63,7 @@ import {
   composeDesignSection,
   designBackgroundToken,
   designStyleFromPackage,
+  logPageTypography,
   type DesignNodeCacheEntry,
 } from '@/services/log/logRenderer';
 import type { FrameAnchor, FrameCollabMark, FrameDocument, FrameEvent, FrameLayoutResult, FramePrintRange, FrameProofNode, FrameProofView } from '@/services/log/pagination/logFrameHost';
@@ -74,13 +75,16 @@ import { useLogDraft, type LogHistoryDirection } from '../composables/useLogDraf
 import { logHistoryShortcut } from '@/services/log/pagination/logHistoryShortcut';
 import { useLogMessageWindow } from '../composables/useLogMessageWindow';
 import { useLogAssets } from '../composables/useLogAssets';
+import { logPlatformFontId } from '@/services/log/logFontPlan';
+import { ensureEditorPlatformFont } from '@/services/font/platformFontRegistry';
+import { uuid } from '@/utils/uuid';
 import { useLogAssetLibrary } from '../composables/useLogAssetLibrary';
 import { useLogSelection } from '../composables/useLogSelection';
 import { presenceColor, useLogCollab } from '../composables/useLogCollab';
 import { useLogBookmarks } from '../composables/useLogBookmarks';
 import { setLogContentOverride } from '@/services/log/logMessageEdits';
 import { readResumePosition, writeResumePosition } from '../logResumePosition';
-import { createElement, downloadJson, elementAvailability, insertElement, nextOrderAt, rebindStyle, sameAnchor, setMessageTemplateOverrides } from '../logDraftOps';
+import { createElement, downloadJson, elementAvailability, insertElement, nextOrderAt, packageFontAssets, rebindStyle, sameAnchor, setMessageTemplateOverrides } from '../logDraftOps';
 import type { StyleStudioPreview, StyleStudioRequest } from '../logStyleWorkingCopy';
 import { useLogStyleLibrary } from '../composables/useLogStyleLibrary';
 import { planBatchStep } from '../logBatchOps';
@@ -657,6 +661,35 @@ const onResizeKey = (e: KeyboardEvent) => {
 // ---- 消息编辑 ----
 const editorShow = ref(false);
 const editorTab = ref<'content' | 'identity' | 'appearance'>('content');
+const editorFamily = ref('');
+const editorTypography = computed(() => logPageTypography(draft.value.page, editorFamily.value));
+watch([editorShow, () => draft.value.page.fontFamily, activePkg], async ([open, family, pkg], _, onCleanup) => {
+  editorFamily.value = '';
+  if (!open) return;
+  let stale = false;
+  let face: FontFace | undefined;
+  onCleanup(() => {
+    stale = true;
+    if (face) document.fonts.delete(face);
+  });
+  try {
+    const id = logPlatformFontId(family);
+    if (id) {
+      const loaded = await ensureEditorPlatformFont(id);
+      if (!stale) editorFamily.value = loaded;
+    } else if (packageFontAssets(pkg).some(asset => asset.id === family)) {
+      // 仅注册选中的样式包字体，不把包里的 CSS 注入主页面。
+      const [asset] = await assets.ensure([`style:${family}`]);
+      if (stale || !asset?.data) return;
+      face = await new FontFace(`sc-log-editor-${uuid()}`, asset.data).load();
+      if (stale) return;
+      document.fonts.add(face);
+      editorFamily.value = face.family;
+    }
+  } catch {
+    // 与预览一样，字体不可用时使用页面的系统回退栈。
+  }
+});
 const editorMessageId = ref('');
 const editorItem = computed(() => (editorMessageId.value ? win.byId(editorMessageId.value) : null));
 const editorPosition = computed(() => {
@@ -2597,6 +2630,7 @@ onBeforeUnmount(() => {
       :channel-id="editorItem ? itemChannel(editorItem) : sourceChannelId"
       :can-edit-draft="caps.editDraft"
       :content-override="editorContentOverride"
+      :typography="editorTypography"
       @saved="onEditorSaved"
       @clear-override="clearEditorOverride"
     />

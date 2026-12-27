@@ -1,4 +1,5 @@
 import type { PlatformFontAsset, PlatformFontSubsetManifest } from '../font/platformFontTypes';
+import { singleFontFamily } from '../font/fontUtils';
 import {
   inferPlatformFontFormat,
   isSafePlatformFontChunkName,
@@ -20,6 +21,43 @@ export const logFontChunkToken = (id: string, chunk: PlatformFontChunk): string 
 };
 
 export interface LogFontText { text: string; reliable: boolean }
+
+const textFontFields = [['data-platform-font-id', 'font-family']];
+const rubyFontFields = [
+  ['data-platform-font-id', '--ruby-font-family'],
+  ['data-ruby-base-font-asset-id', '--ruby-base-font-family'],
+  ['data-ruby-rt-font-asset-id', '--ruby-rt-font-family'],
+];
+
+/** 旧版粘贴可能只留下 CSS 字体名。只修复已清洗的正文副本，不改消息、模板或缓存的原始块。 */
+export const restoreLogFontIds = async (doc: FrameDocument, families: () => Promise<Map<string, string>>) => {
+  const holder = document.createElement('template');
+  let ids: Map<string, string> | undefined;
+  let blocks: FrameDocument['blocks'] | undefined;
+  for (const [index, block] of doc.blocks.entries()) {
+    if (!block.html.includes('font-family:')) continue;
+    holder.innerHTML = block.html;
+    let changed = false;
+    for (const el of holder.content.querySelectorAll<HTMLElement>('.log-body :is(span,mark,ruby)[style]')) {
+      for (const [attr, property] of el.localName === 'ruby' ? rubyFontFields : textFontFields) {
+        if (el.hasAttribute(attr)) continue;
+        const family = singleFontFamily(el.style.getPropertyValue(property));
+        if (!family) continue;
+        ids ??= await families();
+        const id = ids.get(family);
+        if (!id) continue;
+        el.setAttribute(attr, id);
+        el.style.setProperty(property, `"sc-log-platform-${id}", "${family}", var(--log-font-family)`);
+        changed = true;
+      }
+    }
+    if (changed) {
+      blocks ??= doc.blocks.slice();
+      blocks[index] = { ...block, html: holder.innerHTML };
+    }
+  }
+  return blocks ? { ...doc, blocks } : doc;
+};
 
 /** Final sanitized body attributes identify fonts independently of their chat family names. */
 export const collectLogPlatformFontIds = (doc: FrameDocument): string[] => {

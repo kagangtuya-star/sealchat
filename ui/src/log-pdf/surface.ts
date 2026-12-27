@@ -47,6 +47,7 @@ export interface LogPdfPayload {
   /** 服务端汇总的跨 chunk 目录页码（全局页码）。 */
   tocPages?: Record<string, number>;
   font?: { id: string; meta?: PlatformFontAsset; manifest?: PlatformFontSubsetManifest } | null;
+  bodyFonts?: Array<{ id: string; meta: PlatformFontAsset; manifest?: PlatformFontSubsetManifest }>;
 }
 
 export interface LogPdfReport {
@@ -191,8 +192,12 @@ export const renderChunk = async (
   const issues = Array.from(new Set(built.flatMap((b) => b.issues)));
   // 目录只会指向标题元素或章节首节点；只汇报这些节点，报告大小与消息数无关。
   const tocTargets = new Set(built.flatMap((b) => b.tocTargets));
+  let offset = 0;
   for (let i = 0; i < built.length; i++) {
-    const doc: FrameDocument = { ...built[i].doc, css, pageNumberStart: pageStart };
+    // prepare 也可能为旧正文恢复字体标记，按原片段边界取回处理后的块。
+    const blocks = prepared.doc.blocks.slice(offset, offset + built[i].doc.blocks.length);
+    offset += blocks.length;
+    const doc: FrameDocument = { ...built[i].doc, blocks, css, pageNumberStart: pageStart };
     const result = await port.layout(doc, i + 1);
     if (!result) throw new Error('排版被中断');
     const count = dom.collectPages();
@@ -222,8 +227,10 @@ export const renderChunk = async (
 /** Render Session 的受控取数端：所有字节都经由同源 asset 端点，服务端按白名单与 LOG 权限解析。 */
 export const createSessionAssetLoader = (payload: LogPdfPayload, base = '') => {
   const font = payload.font || null;
+  const bodyFonts = new Map((payload.bodyFonts || []).map(item => [item.id, item]));
   return createLogAssetLoader({
-    fontInfo: async (id) => (font && font.id === id ? { meta: font.meta, manifest: font.manifest } : {}),
+    listFonts: async () => Array.from(bodyFonts.values(), item => item.meta),
+    fontInfo: async (id) => (font?.id === id ? font : bodyFonts.get(id) || {}),
     fetchFont: async (token, _fontId, _chunk, signal) => {
       const r = await fetch(`${base}asset?t=${encodeURIComponent(token)}`, { signal, credentials: 'omit' });
       if (!r.ok) return null;

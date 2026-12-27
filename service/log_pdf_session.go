@@ -74,6 +74,7 @@ type logPDFAssetScope struct {
 	FontID         string
 	FontItem       *model.PlatformFontAsset
 	FontManifest   *PlatformFontSubsetManifestData
+	BodyFonts      map[string]*logPDFPayloadFont
 	ProjectAssets  map[string]bool
 	attachmentSeen sync.Map
 }
@@ -390,10 +391,20 @@ func resolveLogPDFAsset(ctx context.Context, scope *logPDFAssetScope, token stri
 		return a.Data, a.MIME, nil
 	case "platform-font":
 		m := logPDFFontToken.FindStringSubmatch(id)
-		if m == nil || scope.FontItem == nil || m[1] != scope.FontID {
+		if m == nil {
 			return nil, "", errLogPDFAssetDenied
 		}
-		item := scope.FontItem
+		item, manifest := scope.FontItem, scope.FontManifest
+		if m[1] != scope.FontID {
+			font := scope.BodyFonts[m[1]]
+			if font == nil {
+				return nil, "", errLogPDFAssetDenied
+			}
+			item, manifest = font.Meta, font.Manifest
+		}
+		if item == nil || item.ID != m[1] || item.Status != model.PlatformFontStatusReady {
+			return nil, "", errLogPDFAssetDenied
+		}
 		if m[2] == "full" {
 			if strings.TrimSpace(item.OriginalObjectKey) == "" {
 				return nil, "", errLogPDFAssetDenied
@@ -402,11 +413,11 @@ func resolveLogPDFAsset(ctx context.Context, scope *logPDFAssetScope, token stri
 			return data, ctype, err
 		}
 		raw, err := hex.DecodeString(m[3])
-		if err != nil || scope.FontManifest == nil || strings.TrimSpace(item.SubsetObjectKey) == "" {
+		if err != nil || manifest == nil || strings.TrimSpace(item.SubsetObjectKey) == "" {
 			return nil, "", errLogPDFAssetDenied
 		}
 		name := string(raw)
-		for _, chunk := range scope.FontManifest.Chunks {
+		for _, chunk := range manifest.Chunks {
 			if chunk.Name == name && !strings.Contains(name, "..") {
 				return readPlatformFontObject(item.SubsetStorageType, storage.BuildPlatformFontSubsetObjectKey(item.ID, name), chunk.MimeType)
 			}
