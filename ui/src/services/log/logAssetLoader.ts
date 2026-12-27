@@ -103,7 +103,7 @@ export const createLogAssetLoader = (source: LogAssetSource) => {
 
   /** 在任何字节送入运行时前完成分片规划和必要的 full 降级。 */
   const prepare = async (doc: FrameDocument, tokens: string[], hasAsset: (token: string) => boolean): Promise<PreparedLogFrame> => {
-    const binding = getFamilies ? await bindLogFontFamilies(doc, await getFamilies()) : { doc, aliases: new Map<string, string>() };
+    const binding = await bindLogFontFamilies(doc, getFamilies ? await getFamilies() : new Map());
     doc = binding.doc;
     const ids = Array.from(new Set([...collectLogPlatformFontIds(doc), ...binding.aliases.keys()]));
     if (!ids.length) return { doc, assets: await ensure(tokens.filter(token => !hasAsset(token))) };

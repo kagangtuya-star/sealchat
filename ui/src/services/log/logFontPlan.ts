@@ -113,9 +113,20 @@ const weightOf = (weight = '') => weight === 'bold' ? '700' : /^[1-9]00( [1-9]00
 const styleOf = (style?: string) => style === 'italic' || style === 'oblique' ? style : 'normal';
 const validAlias = (name: string) => /^[\p{L}\p{M}\p{N} ._-]{1,120}$/u.test(name) &&
   !/^(?:sc-log-platform-|__LOGASSET_|(?:inherit|initial|unset|revert|revert-layer)$)/i.test(name);
+// 与后台 logPDFLocalizedFamilies 对齐。上传表单默认使用文件名，CSS 则可能使用中英文族名。
+const localizedFamilies = new Map<string, string[]>();
+for (const names of [
+  ['KaiTi', '楷体', 'simkai'], ['FangSong', '仿宋', 'simfang'],
+  ['SimHei', '黑体'], ['SimSun', '宋体'], ['NSimSun', '新宋体'],
+  ['Microsoft YaHei', '微软雅黑', 'msyh'],
+]) {
+  for (const name of names) localizedFamilies.set(name.toLowerCase(), names);
+}
 const familyKey = (value: string) => {
   const name = singleFontFamily(value);
-  return validAlias(name) ? name.toLowerCase() : '';
+  if (!validAlias(name)) return '';
+  const key = name.toLowerCase();
+  return localizedFamilies.get(key)?.[0].toLowerCase() ?? key;
 };
 
 // 同族的不同字重、斜体由浏览器选字面；相同描述符有歧义时只接受显式 ID。
@@ -141,7 +152,8 @@ export const logFontCatalog = (fonts: LogFontFace[]) => {
 /** 只改渲染副本。样式包与明确的资源引用优先，然后是平台字面，最后才是本机候选。 */
 export const bindLogFontFamilies = async (doc: FrameDocument, catalog: ReturnType<typeof logFontCatalog>) => {
   const aliases = new Map<string, string>();
-  if (!catalog.size) return { doc, aliases };
+  const unifiedId = doc.page?.unifyPlatformFont ? logPlatformFontId(doc.page.fontFamily) : '';
+  if (!catalog.size && !unifiedId) return { doc, aliases };
   const bundled = new Set<string>();
   const declarations: CSSStyleDeclaration[] = [];
   const variables = new Map<string, CSSStyleDeclaration[]>();
@@ -172,14 +184,21 @@ export const bindLogFontFamilies = async (doc: FrameDocument, catalog: ReturnTyp
   }
 
   const pending = new Set<string>(['--log-font-family']);
-  const preferStack = (stack: string) => {
+  const explicitFace = (part: string) => bundled.has(familyKey(part)) || /^["']?sc-log-platform-/i.test(part.trim());
+  const preferStack = (stack: string, unify = false) => {
     // 仅重排简单的候选列表，不拆开引号内的逗号或函数参数。
     if (!stack || /[()]/.test(stack) || /["']/.test(stack.replace(/"[^",]*"|'[^',]*'/g, ''))) return stack;
+    if (unify && !/^(inherit|initial|unset|revert|revert-layer)$/i.test(stack.trim()) && CSS.supports('font-family', stack)) {
+      // 只替换样式包的系统候选，不改 @font-face、资源 ID 或正文局部格式。
+      const explicit = new Set(stack.split(',').map(part => part.trim()).filter(explicitFace));
+      explicit.add(`"sc-log-platform-${unifiedId}"`);
+      return Array.from(explicit).join(', ');
+    }
     const priority: string[] = [], platform: string[] = [], system: string[] = [];
     for (const part of stack.split(',')) {
       const name = familyKey(part);
       const faces = catalog.get(name);
-      if (bundled.has(name) || /^["']?sc-log-platform-/i.test(part.trim())) {
+      if (explicitFace(part)) {
         priority.push(part.trim());
       } else if (faces) {
         for (const face of faces) aliases.set(face.id, face.family.trim());
@@ -188,34 +207,47 @@ export const bindLogFontFamilies = async (doc: FrameDocument, catalog: ReturnTyp
     }
     return platform.length ? [...priority, ...platform, ...system].join(', ') : stack;
   };
-  const prefer = (stack: string) => {
-    if (!stack.includes('var(')) return preferStack(stack);
+  const prefer = (stack: string, unify = false) => {
+    if (!stack.includes('var(')) return preferStack(stack, unify);
     for (const match of stack.matchAll(/var\(\s*(--[\w-]+)/g)) pending.add(match[1]);
     const value = stack.replace(/var\(\s*(--[\w-]+)\s*,\s*([^()]+)\)/g,
-      (_, key, fallback) => `var(${key}, ${preferStack(fallback)})`);
+      (_, key, fallback) => `var(${key}, ${preferStack(fallback, unify)})`);
+    if (unify) {
+      // 只拆分简单的混合列表；含嵌套回退的变量保持原结构。
+      const parts = value.split(',').map(part => part.trim());
+      if (parts.every(part => /^var\(\s*--[\w-]+\s*\)$/.test(part) || CSS.supports('font-family', part) && !/[()]/.test(part))) {
+        return parts.filter(part => part.startsWith('var(') || explicitFace(part)).join(', ');
+      }
+      return value;
+    }
     // 混合变量与字面名称时保留作者的变量位置，仍注册直接引用的字面。
     for (const part of stack.split(',')) if (!/[()]/.test(part)) preferStack(part);
     return value;
   };
   const unique = uniquePlatformFontIds(Array.from(catalog.entries())
-    .filter(([name]) => !bundled.has(name)).flatMap(([, faces]) => faces));
-  doc = await restoreLogFontIds(doc, async () => unique, prefer);
+    .filter(([name, faces]) => !bundled.has(name) && faces.length === 1).flatMap(([, faces]) => faces));
+  if (catalog.size) doc = await restoreLogFontIds(doc, async () => unique, prefer);
   let changed = false;
   const apply = (style: CSSStyleDeclaration, name: string) => {
     const value = style.getPropertyValue(name);
-    const next = prefer(value);
+    const next = prefer(value, !!unifiedId);
     if (value === next) return;
     style.setProperty(name, next, style.getPropertyPriority(name));
     changed = true;
   };
   for (const style of declarations) {
     if (style.fontFamily) apply(style, 'font-family');
-    else prefer(style.font);
+    else if (!unifiedId) prefer(style.font);
+    else {
+      // 含变量的 font 简写不会被 CSSOM 展开。只追踪末尾字体变量，避免改写字重、字号或行高。
+      const family = style.font.match(/var\(\s*(--[\w-]+)(?:\s*,[^()]*)?\)\s*$/);
+      if (family) pending.add(family[1]);
+    }
   }
   const rootVars = { ...doc.rootVars };
   // Set 迭代会访问新发现的变量，重复引用和循环引用只处理一次。
   for (const name of pending) {
-    if (rootVars[name]) rootVars[name] = prefer(rootVars[name]);
+    if (rootVars[name]) rootVars[name] = prefer(rootVars[name], !!unifiedId);
     for (const style of variables.get(name) || []) apply(style, name);
   }
   const css = changed && sheet ? Array.from(sheet.cssRules, rule => rule.cssText).join('\n') : doc.css;
@@ -300,11 +332,13 @@ export const buildLogFontPlan = (
   const subset = selected.length > 0;
   const faces = subset ? selected.map(chunk => ({ token: logFontChunkToken(id, chunk), name: chunk.name, mime: chunk.mimeType, range: chunk.unicodeRange }))
     : [{ token: `platform-font:${id}:full`, name: meta?.sourceFileName || '', mime: meta?.sourceMimeType, range: undefined }];
+  const names = [`sc-log-platform-${id}`];
+  if (alias && validAlias(alias) && familyKey(alias)) {
+    names.push(...(localizedFamilies.get(alias.toLowerCase()) ?? [alias]));
+  }
   const css = faces.map(face => {
     const format = inferPlatformFontFormat(face.name, face.mime);
     // meta 的 weight/style 不是任意 CSS 注入入口。
-    const names = [`sc-log-platform-${id}`];
-    if (alias && validAlias(alias) && familyKey(alias)) names.push(alias);
     return names.map(name => `@font-face{font-family:"${name}";src:url("__LOGASSET_${face.token}__")${format ? ` format("${format}")` : ''};font-weight:${weightOf(meta?.weight)};font-style:${styleOf(meta?.style)};font-display:swap;${face.range ? `unicode-range:${face.range};` : ''}}`).join('\n');
   }).join('\n');
   return { tokens: faces.map(face => face.token), css, subset };

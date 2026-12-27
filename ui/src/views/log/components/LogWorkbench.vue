@@ -2485,7 +2485,11 @@ onBeforeUnmount(() => {
               :library="assetLibrary"
               @request-insert="requestInsert"
             />
-            <LogPagePanel v-else-if="panelTab === 'page'" :draft="draft" :update="draftCtl.update" :style-package="activePkg" :can-edit="caps.editDraft" :library="assetLibrary" />
+            <LogPagePanel
+              v-else-if="panelTab === 'page'"
+              :draft="draft" :update="draftCtl.update" :style-package="activePkg" :can-edit="caps.editDraft" :library="assetLibrary"
+              :unified-platform-font-supported="!!caps.supportsUnifiedPlatformFont"
+            />
             <LogStylePanel
               v-else-if="panelTab === 'style'"
               :draft="draft"

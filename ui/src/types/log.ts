@@ -19,6 +19,7 @@ export interface LogCapabilities {
   supportsChannelSequence?: boolean;
   /** 服务端支持来源片段的掷骰指令与图片过滤；旧版服务端会拒绝含这些字段的草稿。 */
   supportsSourceContentFilters?: boolean;
+  supportsUnifiedPlatformFont?: boolean;
 }
 
 export type LogBookmarkVisibility = 'private' | 'shared';
@@ -173,6 +174,7 @@ export interface LogPageSettings {
   /** 当前 LOG 工程素材 id（LogDraft.assets）；与 backgroundAssetId 互斥，旧草稿不存在。 */
   backgroundProjectAssetId?: string | null;
   fontFamily: string;
+  unifyPlatformFont?: boolean;
   fontSizePt: number;
   lineHeight: number;
   headerTemplateId: string | null;

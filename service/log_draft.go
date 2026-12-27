@@ -72,6 +72,7 @@ type LogPageSettings struct {
 	BackgroundColor   string  `json:"backgroundColor"`
 	BackgroundAssetID *string `json:"backgroundAssetId"`
 	FontFamily        string  `json:"fontFamily"`
+	UnifyPlatformFont bool    `json:"unifyPlatformFont,omitempty"`
 	FontSizePT        float64 `json:"fontSizePt"`
 	LineHeight        float64 `json:"lineHeight"`
 	HeaderTemplateID  *string `json:"headerTemplateId"`
@@ -267,6 +268,9 @@ func parseLogDraft(raw []byte) (LogDraft, error) {
 	}
 	if (p.Preset != "a4" && p.Preset != "a5" && p.Preset != "custom") || p.WidthMM < 50 || p.WidthMM > 1000 || p.HeightMM < 50 || p.HeightMM > 1000 || m.Top+m.Bottom >= p.HeightMM || m.Left+m.Right+p.GutterMM >= p.WidthMM || (p.Columns != 1 && p.Columns != 2) || p.FontSizePT < 6 || p.FontSizePT > 72 || p.LineHeight < 1 || p.LineHeight > 3 || !logColorPattern.MatchString(p.BackgroundColor) {
 		return draft, logError("INVALID_INPUT", "页面设置超出允许范围")
+	}
+	if p.UnifyPlatformFont && !isLogPlatformFont(p.FontFamily) {
+		return draft, logError("INVALID_INPUT", "统一字体时须选择平台字体")
 	}
 	if draft.StylePackageID == "" && p.FontFamily != "sans-serif" && p.FontFamily != "serif" && p.FontFamily != "monospace" && !isLogPlatformFont(p.FontFamily) {
 		return draft, logError("INVALID_INPUT", "字体未登记")

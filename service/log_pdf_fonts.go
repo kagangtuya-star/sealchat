@@ -95,6 +95,15 @@ func (r logPDFFontRefs) document(content string) {
 	r.body(renderLogRichDocumentHTML(doc, false))
 }
 
+// Keep in sync with localizedFamilies in logFontPlan.ts. The upload form also
+// uses the filename stem when the administrator leaves the family blank.
+var logPDFLocalizedFamilies = map[string]string{
+	"楷体": "kaiti", "simkai": "kaiti",
+	"仿宋": "fangsong", "simfang": "fangsong",
+	"黑体": "simhei", "宋体": "simsun", "新宋体": "nsimsun",
+	"微软雅黑": "microsoft yahei", "msyh": "microsoft yahei",
+}
+
 // Match the renderer's concrete family names, never CSS generics or internal aliases.
 func logPDFFamilyKey(value string) string {
 	name := strings.TrimSpace(value)
@@ -107,6 +116,9 @@ func logPDFFamilyKey(value string) string {
 	}
 	if name == "FangSong" {
 		return key
+	}
+	if family := logPDFLocalizedFamilies[key]; family != "" {
+		return family
 	}
 	switch key {
 	case "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "emoji", "math", "fangsong",
@@ -132,13 +144,15 @@ func newLogPDFFontCatalog(draft *LogDraft, style *LogStylePackage) logPDFFontCat
 		bundled: map[string]bool{},
 		cache:   &logPDFFontCache{files: map[string]logPDFFontFile{}},
 	}
-	switch draft.Page.FontFamily {
-	case "serif":
-		c.styles.stack("Songti SC,STSong,SimSun,Noto Serif CJK SC,Source Han Serif SC")
-	case "monospace":
-		c.styles.stack("SFMono-Regular,Consolas,Liberation Mono")
-	default:
-		c.styles.stack("PingFang SC,Hiragino Sans GB,Microsoft YaHei,Noto Sans CJK SC,Source Han Sans SC")
+	if !draft.Page.UnifyPlatformFont {
+		switch draft.Page.FontFamily {
+		case "serif":
+			c.styles.stack("Songti SC,STSong,SimSun,Noto Serif CJK SC,Source Han Serif SC")
+		case "monospace":
+			c.styles.stack("SFMono-Regular,Consolas,Liberation Mono")
+		default:
+			c.styles.stack("PingFang SC,Hiragino Sans GB,Microsoft YaHei,Noto Sans CJK SC,Source Han Sans SC")
+		}
 	}
 	if style == nil {
 		return c
@@ -183,7 +197,7 @@ func newLogPDFFontCatalog(draft *LogDraft, style *LogStylePackage) logPDFFontCat
 			}
 			if inFace {
 				c.bundled[logPDFFamilyKey(value.String())] = true
-			} else {
+			} else if !draft.Page.UnifyPlatformFont {
 				stacks = append(stacks, value.String())
 			}
 		}

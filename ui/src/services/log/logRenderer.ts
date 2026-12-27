@@ -89,6 +89,7 @@ export interface RenderStyle {
   name: string;
   templates: Record<string, string>;
   css: string;
+  cssAssets?: string[];
   rules: LogStyleRule[];
   tokens: Record<string, LogTokenValue>;
   settingsSchema: Record<string, unknown>;
@@ -123,14 +124,18 @@ const PACKAGE_URL = /url\(\s*([^'")\s]+)\s*\)/g;
 
 export const designStyleFromPackage = (pkg: LogStylePackage, themeTokens: Record<string, LogTokenValue>): RenderStyle => {
   const byPath = new Map(pkg.assets.map((a) => [a.path, a.id]));
+  const cssAssets = new Set<string>();
   const css = String(pkg.css || '').replace(PACKAGE_URL, (whole, path: string) => {
     const id = byPath.get(path);
-    return id ? `url(__LOGASSET_style:${id}__)` : 'url(about:blank)';
+    if (!id) return 'url(about:blank)';
+    cssAssets.add(`style:${id}`);
+    return `url(__LOGASSET_style:${id}__)`;
   });
   return {
     name: pkg.name,
     templates: pkg.templates,
     css,
+    cssAssets: Array.from(cssAssets),
     rules: pkg.rules,
     tokens: { ...pkg.tokens, ...pickKnownTokens(pkg.tokens, themeTokens) },
     settingsSchema: pkg.settingsSchema,
@@ -159,10 +164,16 @@ const PUBLIC_URL = /url\(\s*(['"]?)\/api\/v1\/public\/log\/[a-z0-9]{4,64}\/asset
 
 export const publicStyleFromDocument = (style: LogPublicStylePackage | null): RenderStyle | null => {
   if (!style) return null;
+  const cssAssets = new Set<string>();
+  const css = String(style.css || '').replace(PUBLIC_URL, (_w, _q, key: string) => {
+    cssAssets.add(`pub:${key}`);
+    return `url("__LOGASSET_pub:${key}__")`;
+  });
   return {
     name: style.name,
     templates: style.templates,
-    css: String(style.css || '').replace(PUBLIC_URL, (_w, _q, key: string) => `url("__LOGASSET_pub:${key}__")`),
+    css,
+    cssAssets: Array.from(cssAssets),
     rules: style.rules,
     tokens: style.tokens,
     settingsSchema: style.settingsSchema,
@@ -528,7 +539,7 @@ export const buildFrameDocument = (opts: BuildOptions): BuildResult => {
   const issues: string[] = [];
   const library = opts.style ? buildTemplateLibrary(opts.style.templates, opts.style.settingsSchema) : null;
   if (library) issues.push(...library.issues.map((i) => `${i.templateId ? `[${i.templateId}] ` : ''}${i.message}`));
-  const assets = new Set<string>();
+  const assets = new Set(opts.style?.cssAssets);
   const blocks: FrameBlock[] = [];
   const merge = opts.page.mergeNeighbors;
   let prev: RenderMessageNode | null = null;
