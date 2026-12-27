@@ -197,7 +197,7 @@ export const renderChunk = async (
     // prepare 也可能为旧正文恢复字体标记，按原片段边界取回处理后的块。
     const blocks = prepared.doc.blocks.slice(offset, offset + built[i].doc.blocks.length);
     offset += blocks.length;
-    const doc: FrameDocument = { ...built[i].doc, blocks, css, pageNumberStart: pageStart };
+    const doc: FrameDocument = { ...built[i].doc, blocks, css, rootVars: prepared.doc.rootVars, pageNumberStart: pageStart };
     const result = await port.layout(doc, i + 1);
     if (!result) throw new Error('排版被中断');
     const count = dom.collectPages();

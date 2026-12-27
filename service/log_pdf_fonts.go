@@ -2,8 +2,12 @@ package service
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
+	"sync"
 
+	"github.com/tdewolff/parse/v2"
+	"github.com/tdewolff/parse/v2/css"
 	"golang.org/x/net/html"
 
 	"sealchat/model"
@@ -11,9 +15,67 @@ import (
 
 // Catalog and manifests live for one job. Only referenced assets enter a chunk's scope.
 type logPDFFontCatalog struct {
-	items  []*model.PlatformFontAsset
-	unique map[string]string
-	loaded map[string]*logPDFPayloadFont
+	items   []*model.PlatformFontAsset
+	unique  map[logPDFFace]string
+	loaded  map[string]*logPDFPayloadFont
+	styles  logPDFFontRefs
+	bundled map[string]bool
+	cache   *logPDFFontCache
+}
+
+// Only used after the current chunk's ID and manifest checks. Do not hold the
+// lock across storage I/O or retain failed reads across render retries.
+type logPDFFontCache struct {
+	mu    sync.Mutex
+	bytes int
+	files map[string]logPDFFontFile
+}
+
+type logPDFFontFile struct {
+	data []byte
+	mime string
+}
+
+func (c *logPDFFontCache) read(token string, storageType model.StorageType, key, mime string) ([]byte, string, error) {
+	if c == nil {
+		return readPlatformFontObject(storageType, key, mime)
+	}
+	c.mu.Lock()
+	file, ok := c.files[token]
+	c.mu.Unlock()
+	if ok {
+		return file.data, file.mime, nil
+	}
+	data, mime, err := readPlatformFontObject(storageType, key, mime)
+	if err == nil && len(data) > 0 {
+		c.mu.Lock()
+		// Retain at most one full font budget per job, across all chunks.
+		if _, exists := c.files[token]; !exists && len(data) <= logPDFMaxFontBytes-c.bytes {
+			c.files[token] = logPDFFontFile{data, mime}
+			c.bytes += len(data)
+		}
+		c.mu.Unlock()
+	}
+	return data, mime, err
+}
+
+type logPDFFace struct{ family, weight, style string }
+
+var logPDFFontWeight = regexp.MustCompile(`^[1-9]00( [1-9]00)?$`)
+var logPDFFamilyName = regexp.MustCompile(`^[\p{L}\p{M}\p{N} ._-]{1,120}$`)
+
+func logPDFFaceKey(item *model.PlatformFontAsset) logPDFFace {
+	weight := item.Weight
+	if weight == "bold" {
+		weight = "700"
+	} else if !logPDFFontWeight.MatchString(weight) {
+		weight = "400"
+	}
+	style := item.Style
+	if style != "italic" && style != "oblique" {
+		style = "normal"
+	}
+	return logPDFFace{logPDFFamilyKey(item.Family), weight, style}
 }
 
 type logPDFFontRefs struct {
@@ -33,24 +95,126 @@ func (r logPDFFontRefs) document(content string) {
 	r.body(renderLogRichDocumentHTML(doc, false))
 }
 
-// Match singleFontFamily in the client: no fallback stacks or generic CSS families.
-func logPDFSingleFamily(value string) string {
+// Match the renderer's concrete family names, never CSS generics or internal aliases.
+func logPDFFamilyKey(value string) string {
 	name := strings.TrimSpace(value)
 	if len(name) >= 2 && (name[0] == '"' || name[0] == '\'') && name[len(name)-1] == name[0] {
 		name = name[1 : len(name)-1]
 	}
-	if strings.ContainsAny(name, `,"'`) {
+	key := strings.ToLower(name)
+	if !logPDFFamilyName.MatchString(name) || strings.HasPrefix(key, "sc-log-platform-") || strings.HasPrefix(key, "__logasset_") {
 		return ""
 	}
 	if name == "FangSong" {
-		return name
+		return key
 	}
-	switch strings.ToLower(name) {
+	switch key {
 	case "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "emoji", "math", "fangsong",
-		"ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded":
+		"ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded", "inherit", "initial", "unset", "revert", "revert-layer":
 		return ""
 	}
-	return name
+	return key
+}
+
+func (r logPDFFontRefs) stack(value string) {
+	for part := range strings.SplitSeq(value, ",") {
+		if key := logPDFFamilyKey(part); key != "" {
+			r.families[key] = true
+		}
+	}
+}
+
+// Page presets mirror SYSTEM_FONTS in logRenderer.ts. Parse the validated style
+// once per job, following only variables used by font declarations.
+func newLogPDFFontCatalog(draft *LogDraft, style *LogStylePackage) logPDFFontCatalog {
+	c := logPDFFontCatalog{
+		styles:  logPDFFontRefs{families: map[string]bool{}},
+		bundled: map[string]bool{},
+		cache:   &logPDFFontCache{files: map[string]logPDFFontFile{}},
+	}
+	switch draft.Page.FontFamily {
+	case "serif":
+		c.styles.stack("Songti SC,STSong,SimSun,Noto Serif CJK SC,Source Han Serif SC")
+	case "monospace":
+		c.styles.stack("SFMono-Regular,Consolas,Liberation Mono")
+	default:
+		c.styles.stack("PingFang SC,Hiragino Sans GB,Microsoft YaHei,Noto Sans CJK SC,Source Han Sans SC")
+	}
+	if style == nil {
+		return c
+	}
+	vars := map[string][]string{}
+	for name, token := range style.Tokens {
+		if override, ok := draft.ThemeTokens[name]; ok {
+			token = override
+		}
+		if s, ok := token.(string); ok {
+			vars["--log-"+name] = []string{s}
+		}
+	}
+	var stacks []string
+	p := css.NewParser(parse.NewInputString(style.CSS), false)
+	inFace := false
+	for {
+		g, _, data := p.Next()
+		if g == css.ErrorGrammar {
+			break
+		}
+		name := string(data)
+		switch g {
+		case css.BeginAtRuleGrammar:
+			inFace = strings.EqualFold(name, "@font-face")
+		case css.EndAtRuleGrammar:
+			inFace = false
+		case css.CustomPropertyGrammar:
+			for _, token := range p.Values() {
+				vars[name] = append(vars[name], string(token.Data))
+			}
+		case css.DeclarationGrammar:
+			if name != "font-family" && name != "font" {
+				continue
+			}
+			var value strings.Builder
+			for _, token := range p.Values() {
+				if string(token.Data) == "!" {
+					break
+				}
+				value.Write(token.Data)
+			}
+			if inFace {
+				c.bundled[logPDFFamilyKey(value.String())] = true
+			} else {
+				stacks = append(stacks, value.String())
+			}
+		}
+	}
+	for len(stacks) > 0 {
+		stack := stacks[0]
+		stacks = stacks[1:]
+		lexer := css.NewLexer(parse.NewInputString(stack))
+		var family []string
+		for {
+			tt, data := lexer.Next()
+			switch tt {
+			case css.CustomPropertyNameToken:
+				key := string(data)
+				stacks = append(stacks, vars[key]...)
+				delete(vars, key) // Also terminates cycles between custom properties.
+			case css.StringToken, css.IdentToken:
+				family = append(family, string(data))
+			case css.WhitespaceToken, css.CommentToken:
+			default:
+				if tt == css.CommaToken || tt == css.ErrorToken || tt == css.RightParenthesisToken {
+					c.styles.stack(strings.Join(family, " "))
+				}
+				family = nil
+			}
+			if tt == css.ErrorToken {
+				break
+			}
+		}
+	}
+	return c
 }
 
 // Only inspect server-rendered static marks, never HTML supplied as raw message text.
@@ -100,9 +264,7 @@ func (r logPDFFontRefs) body(body string) {
 				if explicit[attr] {
 					continue
 				}
-				if name := logPDFSingleFamily(value); name != "" {
-					r.families[name] = true
-				}
+				r.stack(value)
 			}
 		}
 	}
@@ -136,8 +298,9 @@ func logPDFBodyFontRefs(parts []logPDFPayloadPart, scope *logPDFAssetScope, over
 }
 
 func (c *logPDFFontCatalog) bind(payload *logPDFPayload, scope *logPDFAssetScope, overrides map[string]string, elements []LogElement) error {
+	scope.fontCache = c.cache
 	refs := logPDFBodyFontRefs(payload.Parts, scope, overrides, elements)
-	if len(refs.ids)+len(refs.families) == 0 {
+	if len(refs.ids)+len(refs.families)+len(c.styles.families) == 0 {
 		return nil
 	}
 	if c.unique == nil {
@@ -145,13 +308,13 @@ func (c *logPDFFontCatalog) bind(payload *logPDFPayload, scope *logPDFAssetScope
 		if err != nil {
 			return err
 		}
-		c.items, c.unique, c.loaded = items, map[string]string{}, map[string]*logPDFPayloadFont{}
+		c.items, c.unique, c.loaded = items, map[logPDFFace]string{}, map[string]*logPDFPayloadFont{}
 		for _, item := range items {
-			name := strings.TrimSpace(item.Family)
-			if _, found := c.unique[name]; found {
-				c.unique[name] = ""
+			key := logPDFFaceKey(item)
+			if _, found := c.unique[key]; found {
+				c.unique[key] = ""
 			} else {
-				c.unique[name] = item.ID
+				c.unique[key] = item.ID
 			}
 		}
 	}
@@ -159,7 +322,8 @@ func (c *logPDFFontCatalog) bind(payload *logPDFPayload, scope *logPDFAssetScope
 	for _, item := range c.items {
 		name := strings.TrimSpace(item.Family)
 		// Uniqueness must be determined before filtering to this chunk's explicit IDs.
-		if c.unique[name] != item.ID || !refs.families[name] {
+		key := logPDFFaceKey(item)
+		if c.unique[key] != item.ID || c.bundled[key.family] || !(refs.families[key.family] || c.styles.families[key.family]) {
 			name = ""
 		}
 		if !refs.ids[item.ID] && name == "" {

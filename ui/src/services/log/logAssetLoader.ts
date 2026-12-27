@@ -3,8 +3,7 @@
 // 与后台 PDF Render Surface 共用，保证两边的字体与资源语义一致。
 import type { PlatformFontAsset, PlatformFontSubsetManifest } from '@/services/font/platformFontTypes';
 import { inferPlatformFontFormat, type PlatformFontChunk } from '@/services/font/platformFontSubsetRuntime';
-import { uniquePlatformFontIds } from '../font/fontUtils';
-import { buildLogFontPlan, collectLogFontText, collectLogPlatformFontIds, logFontChunkToken, restoreLogFontIds } from './logFontPlan';
+import { bindLogFontFamilies, buildLogFontPlan, collectLogFontText, collectLogPlatformFontIds, logFontCatalog, logFontChunkToken } from './logFontPlan';
 import type { FrameAsset, FrameDocument } from './pagination/logFrameHost';
 
 const MAX_PARALLEL = 6;
@@ -20,7 +19,7 @@ export interface LogAssetSource {
   /** 非字体令牌（att: / body: / style: / proj: / pub:）的取数；不支持的令牌返回 data:null。 */
   fetchAsset: (token: string, signal: AbortSignal) => Promise<FrameAsset>;
   fontInfo: (fontId: string) => Promise<LogFontInfo>;
-  listFonts?: () => Promise<Pick<PlatformFontAsset, 'id' | 'family'>[]>;
+  listFonts?: () => Promise<Pick<PlatformFontAsset, 'id' | 'family' | 'weight' | 'style'>[]>;
   /** chunk 为空表示完整字体文件；返回 null 表示不可用。 */
   fetchFont: (token: string, fontId: string, chunk: PlatformFontChunk | undefined, signal: AbortSignal) => Promise<LogFontBytes | null>;
 }
@@ -30,11 +29,11 @@ export const createLogAssetLoader = (source: LogAssetSource) => {
   const controller = new AbortController();
   // 与当前资源宿主同生命周期，编辑文本时复用清单，不建立全局字体缓存。
   const fontInfo = new Map<string, Promise<LogFontInfo>>();
-  let families: Promise<Map<string, string>> | undefined;
+  let families: Promise<ReturnType<typeof logFontCatalog>> | undefined;
   const listFonts = source.listFonts;
-  const getFamilies = listFonts && (() => families ??= listFonts().then(uniquePlatformFontIds).catch(() => {
+  const getFamilies = listFonts && (() => families ??= listFonts().then(logFontCatalog).catch(() => {
     families = undefined;
-    return new Map<string, string>();
+    return new Map();
   }));
   const getFontInfo = (id: string) => {
     let task = fontInfo.get(id);
@@ -104,17 +103,19 @@ export const createLogAssetLoader = (source: LogAssetSource) => {
 
   /** 在任何字节送入运行时前完成分片规划和必要的 full 降级。 */
   const prepare = async (doc: FrameDocument, tokens: string[], hasAsset: (token: string) => boolean): Promise<PreparedLogFrame> => {
-    if (getFamilies) doc = await restoreLogFontIds(doc, getFamilies);
-    const ids = collectLogPlatformFontIds(doc);
+    const binding = getFamilies ? await bindLogFontFamilies(doc, await getFamilies()) : { doc, aliases: new Map<string, string>() };
+    doc = binding.doc;
+    const ids = Array.from(new Set([...collectLogPlatformFontIds(doc), ...binding.aliases.keys()]));
     if (!ids.length) return { doc, assets: await ensure(tokens.filter(token => !hasAsset(token))) };
     const text = collectLogFontText(doc);
     const missing = (items: string[]) => items.filter(token => !hasAsset(token));
     const fonts = await Promise.all(ids.map(async id => {
       const info = text.text || !text.reliable ? await getFontInfo(id) : {};
-      let plan = buildLogFontPlan(id, text, info.meta, info.manifest);
+      const alias = binding.aliases.get(id);
+      let plan = buildLogFontPlan(id, text, info.meta, info.manifest, false, alias);
       let assets = await ensure(missing(plan.tokens));
       if (plan.subset && assets.some(asset => !asset.data)) {
-        plan = buildLogFontPlan(id, text, info.meta, undefined, true);
+        plan = buildLogFontPlan(id, text, info.meta, undefined, true, alias);
         assets = await ensure(missing(plan.tokens));
       }
       return { plan, assets };

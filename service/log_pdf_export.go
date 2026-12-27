@@ -546,7 +546,7 @@ func runLogPDFExportJob(parent context.Context, job *model.MessageExportJobModel
 		}
 	}
 	font := loadLogPDFFont(logPDFDraftFontID(&draft))
-	var bodyFonts logPDFFontCatalog
+	bodyFonts := newLogPDFFontCatalog(&draft, style)
 
 	_ = os.RemoveAll(workDir)
 	chunkDir := filepath.Join(workDir, "chunks")
