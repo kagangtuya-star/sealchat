@@ -165,7 +165,7 @@ onMounted(() => { void refreshPlatformFonts(); });
             >统一使用平台字体</n-checkbox>
           </span>
         </template>
-        {{ logPlatformFontId(local.fontFamily) ? '替换角色名、标题等处的系统字体，保留正文局部字体、注音和样式包自带字体。' : '请先在上方选择平台字体。' }}
+        {{ logPlatformFontId(local.fontFamily) ? '角色名默认跟随页面字体。勾选后也替换标题、页眉页脚等处的系统字体，保留正文局部字体、注音和样式包自带字体。' : '请先在上方选择平台字体。' }}
       </n-tooltip>
     </n-form-item>
     <n-form-item label="字号">

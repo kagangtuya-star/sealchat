@@ -78,6 +78,8 @@ body {
 .log-link { text-decoration: underline; }
 .log-fallback-message { margin: 0 0 0.8em; }
 .log-fallback-message .log-speaker { font-weight: 700; }
+/* 昵称默认跟随页面字体，样式包直接给昵称指定的字体优先。 */
+:where(.log-speaker) { font-family: var(--log-font-family); }
 /* 页面字体明确作用于消息正文，避免旧样式在消息外壳上指定字体后让正文只继承样式字体；更具体的骰子/富文本字体仍可覆盖。 */
 .log-body { font-family: var(--log-font-family); }
 /* Static TipTap subset only. No chat palette, spoiler, performance or interaction CSS. */
