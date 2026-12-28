@@ -10,6 +10,7 @@ const CHAT_EMBED_FRAMES = [
   '.sc-split-panes .sc-split-iframe.is-chat',
   '.theater-host .theater-host-chat .theater-host-chat-frame',
   '.theater-floating-host .theater-floating-window.is-chat .theater-floating-window__frame',
+  '.discussion-panel .discussion-panel__iframe',
 ].join(', ')
 
 /** Only actual same-origin, built-in chat frames change the embed surface. */

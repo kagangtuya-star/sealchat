@@ -1315,7 +1315,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="sc-embed-root">
+  <div class="sc-embed-root" :class="{ 'sc-app-shell': route.query.discussion === '1' }">
     <ChatHeader
       v-if="showChatHeader"
       :sidebar-collapsed="true"
@@ -1346,7 +1346,6 @@ onBeforeUnmount(() => {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  background: var(--sc-bg-page);
 }
 
 :global(html),
@@ -1356,7 +1355,6 @@ onBeforeUnmount(() => {
   margin: 0;
   padding: 0;
   overflow: hidden;
-  background: var(--sc-bg-page);
 }
 
 .sc-embed-chat {
