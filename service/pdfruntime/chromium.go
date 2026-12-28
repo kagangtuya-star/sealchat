@@ -52,6 +52,8 @@ type RenderRequest struct {
 	// WorkDir hosts the per-render temporary browser profile.
 	WorkDir string
 	Timeout time.Duration
+	// OnPrint measures printToPDF even if it times out after layout completed.
+	OnPrint func(state json.RawMessage, elapsed time.Duration, err error)
 }
 
 // RenderResult carries the surface's final ready state for the caller to decode.
@@ -321,7 +323,7 @@ func (r *ChromiumRenderer) Render(parent context.Context, req RenderRequest) (*R
 	}
 	timeout := req.Timeout
 	if timeout <= 0 {
-		timeout = 2 * time.Minute
+		timeout = (Config{}).Timeout()
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
@@ -353,15 +355,15 @@ func (r *ChromiumRenderer) Render(parent context.Context, req RenderRequest) (*R
 
 	result, err := r.drive(ctx, proc.conn, req)
 	if err != nil {
+		// A deadline also kills the process. Preserve the failed stage without
+		// attaching stderr from the page or mistaking that exit for a crash.
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, timeoutErr(ctx, err)
+		}
 		if proc.conn.Crashed() {
 			err = ErrRenderCrashed
 		}
 		err = proc.describe(err)
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			if msg := summarizeOutput(proc.stderr.Bytes()); msg != "" {
-				err = fmt.Errorf("%v（Chromium: %s）", err, msg)
-			}
-		}
 		return nil, timeoutErr(ctx, err)
 	}
 	return result, nil
@@ -408,7 +410,8 @@ func (r *ChromiumRenderer) drive(ctx context.Context, conn *cdpConn, req RenderR
 		Stream string `json:"stream"`
 		Data   string `json:"data"`
 	}
-	if err := conn.Call(ctx, session, "Page.printToPDF", map[string]any{
+	started := time.Now()
+	err = conn.Call(ctx, session, "Page.printToPDF", map[string]any{
 		"printBackground":     true,
 		"preferCSSPageSize":   true,
 		"displayHeaderFooter": false,
@@ -417,7 +420,11 @@ func (r *ChromiumRenderer) drive(ctx context.Context, conn *cdpConn, req RenderR
 		"marginLeft":          0,
 		"marginRight":         0,
 		"transferMode":        "ReturnAsStream",
-	}, &printed); err != nil {
+	}, &printed)
+	if req.OnPrint != nil {
+		req.OnPrint(state, time.Since(started), err)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("调用 Chromium PDF 打印: %w", err)
 	}
 	written, err := writePDFStream(ctx, conn, session, printed.Stream, printed.Data, req.OutputPath)

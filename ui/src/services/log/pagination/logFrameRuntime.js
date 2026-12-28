@@ -841,7 +841,9 @@
       host.appendChild(staging);
       // 在文档内触发布局后再等待 FontFaceSet，避免先用 fallback 字体测量分页。
       void staging.offsetHeight;
+      var fontStart = performance.now();
       await waitFonts(msg.strictFonts);
+      var fontWaitMs = performance.now() - fontStart;
       await decodeImages(staging);
       if (rev !== revision) return;
       staging.remove();
@@ -859,7 +861,9 @@
       if (msg.strictFonts) {
         // 页眉、页脚及页码可能首次使用独立的样式包字体。
         void host.offsetHeight;
+        fontStart = performance.now();
         await waitFonts(true);
+        fontWaitMs += performance.now() - fontStart;
       }
       var stacks = systemFontStacks(host, doc);
       if (current.design) addDesignControls(host);
@@ -878,6 +882,7 @@
         type: 'layout', revision: rev, pageCount: host.querySelectorAll('.log-page').length,
         map: map, warnings: warnings,
         systemFontStacks: stacks,
+        fontWaitMs: Math.round(fontWaitMs),
         missingAssets: host.querySelectorAll('.log-img-missing').length,
         nodes: host.querySelectorAll('.log-node').length,
         domNodes: document.getElementsByTagName('*').length,

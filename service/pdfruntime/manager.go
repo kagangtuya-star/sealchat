@@ -38,7 +38,7 @@ func (c Config) concurrency() int {
 // Timeout is the per-chunk render timeout.
 func (c Config) Timeout() time.Duration {
 	if c.TimeoutSeconds <= 0 {
-		return 2 * time.Minute
+		return 5 * time.Minute
 	}
 	return time.Duration(c.TimeoutSeconds) * time.Second
 }

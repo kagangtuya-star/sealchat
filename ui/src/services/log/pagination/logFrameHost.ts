@@ -36,6 +36,7 @@ export interface FrameAnchor { nodeId: string; fragmentIndex: number; offsetWith
 
 export interface FrameLayoutResult {
   systemFontStacks?: string[];
+  fontWaitMs?: number;
   revision: number;
   pageCount: number;
   map: Record<string, number[]>;

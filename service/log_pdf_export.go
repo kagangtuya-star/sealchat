@@ -107,6 +107,9 @@ type logPDFReport struct {
 	MissingAssets int             `json:"missingAssets"`
 	MissingFonts  []string        `json:"missingFonts"`
 	Warnings      []logPDFWarning `json:"warnings"`
+	PrepareMS     int             `json:"prepareMs"`
+	FontWaitMS    int             `json:"fontWaitMs"`
+	LayoutMS      int             `json:"layoutMs"`
 }
 
 type logPDFWarning struct {
@@ -528,7 +531,7 @@ func runLogPDFExportJob(parent context.Context, job *model.MessageExportJobModel
 		return logPDFFail("当前程序未包含 PDF 渲染页面，请使用完整构建")
 	}
 	if deps.timeout <= 0 {
-		deps.timeout = 2 * time.Minute
+		deps.timeout = (pdfruntime.Config{}).Timeout()
 	}
 	p, err := loadLogProjectForExport(job.UserID, extra)
 	if err != nil {
@@ -568,19 +571,24 @@ func runLogPDFExportJob(parent context.Context, job *model.MessageExportJobModel
 		return err
 	}
 	draftElements = logPDFTimelineElements(draftElements, inputs)
-	budget := time.Duration(len(chunks)*(logPDFChunkAttempts+1)+2) * deps.timeout
+	// Leave room for smaller replacement chunks and TOC reflow, still bounded by
+	// the worker's parent context and the job-wide deadline.
+	budget := time.Duration(len(chunks)*(logPDFChunkAttempts+1)+2*logPDFMaxSplitDepth+2) * deps.timeout
 	if budget > logPDFMaxJobTime {
 		budget = logPDFMaxJobTime
 	}
 	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 
+	projectAssets := logProjectAssetIDs(&draft)
+renderPass:
 	streams := map[string]*logPDFSectionStream{}
-	states := make([]*logPDFChunkState, len(chunks))
+	states := make([]*logPDFChunkState, 0, len(chunks))
 	globalPages := map[string]int{}
 	pageStart := 1
-	projectAssets := logProjectAssetIDs(&draft)
-	for i, plan := range chunks {
+	for i := 0; i < len(chunks); {
+		plan := chunks[i]
+		consumed := make(map[string][]logPDFStreamItem)
 		payload := logPDFPayload{
 			Version: 1,
 			Chunk:   logPDFPayloadChunk{Index: i, Count: len(chunks), PageStart: pageStart},
@@ -622,9 +630,10 @@ func runLogPDFExportJob(parent context.Context, job *model.MessageExportJobModel
 			if err != nil {
 				return err
 			}
-			if n < 0 && part.SliceCount > 1 && len(items) != part.End-part.Start {
+			if len(items) != part.End-part.Start {
 				return logError("SOURCE_CHANGED", "来源或排版范围已变化，请重新导出")
 			}
+			consumed[part.SectionID] = append(consumed[part.SectionID], items...)
 			pp := logPDFPayloadPart{SectionID: part.SectionID, Slice: part.Slice, SliceCount: part.SliceCount, Messages: make([]logPDFItem, 0, len(items)), FilteredAnchors: in.filteredAnchors}
 			if part.SliceCount > 1 {
 				pp.SectionMessageIDs = fullIDs[part.SectionID]
@@ -661,8 +670,32 @@ func runLogPDFExportJob(parent context.Context, job *model.MessageExportJobModel
 			return err
 		}
 		report, err := renderLogPDFChunk(ctx, deps, job, extra.LogDraftVersion, i, len(chunks), raw, state, profileDir)
+		// A previously unsliced section may need its full order for a TOC
+		// after a timeout, including one during the second pass.
+		if err != nil || len(report.UnresolvedToc) != 0 {
+			for id, items := range consumed {
+				if _, ok := fullIDs[id]; !ok {
+					ids := make([]string, len(items))
+					for j, item := range items {
+						ids[j] = item.item.Message.ID
+					}
+					fullIDs[id] = ids
+				}
+			}
+		}
 		if err != nil {
-			return err
+			next, retry := retryLogPDFTimeout(ctx, job.ID, chunks, i, err)
+			if !retry {
+				return err
+			}
+			// Reuse the exact authorized rows already read, before the next cursor
+			// window. Rebuild each child session's message and font allowlists.
+			for id, items := range consumed {
+				stream := streams[id]
+				stream.buf = append(items, stream.buf...)
+			}
+			chunks = next
+			continue
 		}
 		state.pages = report.PageCount
 		state.unresolved = report.UnresolvedToc
@@ -672,8 +705,9 @@ func runLogPDFExportJob(parent context.Context, job *model.MessageExportJobModel
 				globalPages[id] = page
 			}
 		}
-		states[i] = state
+		states = append(states, state)
 		pageStart += report.PageCount
+		i++
 	}
 
 	// Second pass: chunks whose TOC points into other chunks are re-rendered with
@@ -704,6 +738,12 @@ func runLogPDFExportJob(parent context.Context, job *model.MessageExportJobModel
 		}
 		report, err := renderLogPDFChunk(ctx, deps, job, extra.LogDraftVersion, i, len(chunks), raw, state, profileDir)
 		if err != nil {
+			if next, retry := retryLogPDFTimeout(ctx, job.ID, chunks, i, err); retry {
+				// A new page boundary invalidates existing TOC overrides. Rebuild
+				// the pagination map from the same version before publishing.
+				chunks = next
+				goto renderPass
+			}
 			return err
 		}
 		if report.PageCount != state.pages {
@@ -833,6 +873,41 @@ func truncateLogPDFError(err error) string {
 	return msg
 }
 
+type logPDFTimeoutError struct{ *LogError }
+
+func (e *logPDFTimeoutError) Unwrap() error { return e.LogError }
+
+func retryLogPDFTimeout(ctx context.Context, jobID string, chunks []logPDFChunkPlan, index int, err error) ([]logPDFChunkPlan, bool) {
+	var timeout *logPDFTimeoutError
+	if ctx.Err() != nil || !errors.As(err, &timeout) {
+		return chunks, false
+	}
+	next, ok := splitLogPDFChunk(chunks, index)
+	if ok {
+		log.Printf("export: PDF 任务 %s 第 %d 段超时，拆分重试（第 %d 层，共 %d 段）", jobID, index+1, next[index].splitDepth, len(next))
+	}
+	return next, ok
+}
+
+// Chromium diagnostics may contain a live loopback URL, console output or
+// document text. Persist only known error categories, never the raw stderr.
+func logPDFRenderReason(err error) string {
+	for _, reason := range []error{pdfruntime.ErrRenderTimeout, pdfruntime.ErrRenderCrashed, pdfruntime.ErrBrowserExited,
+		pdfruntime.ErrOutputTooLarge, pdfruntime.ErrPDFNotPDF, pdfruntime.ErrPDFMissing, pdfruntime.ErrPDFTooSmall, pdfruntime.ErrPDFTruncated} {
+		if errors.Is(err, reason) {
+			return reason.Error()
+		}
+	}
+	var surface *pdfruntime.SurfaceError
+	if errors.As(err, &surface) {
+		if strings.Contains(surface.Message, "字体") {
+			return "字体加载失败，请检查页面、正文和样式包使用的字体"
+		}
+		return "页面排版失败，请检查样式和素材"
+	}
+	return "无法生成 PDF，请管理员检查渲染器及导出目录"
+}
+
 // renderLogPDFChunk renders one chunk through a fresh Render Session, retrying a
 // limited number of times. Output is written to a .tmp file, validated, then
 // renamed into the chunk path.
@@ -842,14 +917,24 @@ func renderLogPDFChunk(ctx context.Context, deps logPDFDeps, job *model.MessageE
 		if err := ctx.Err(); err != nil {
 			return nil, logPDFFail("PDF 任务超时")
 		}
+		started := time.Now()
 		report, err := renderLogPDFChunkOnce(ctx, deps, job, draftVersion, index, payload, state, profileDir)
 		if err == nil {
 			return report, nil
 		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, logPDFFail("PDF 任务超时")
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		lastErr = err
-		log.Printf("export: PDF 任务 %s 第 %d/%d 段第 %d 次渲染失败: %v", job.ID, index+1, count, attempt+1, err)
+		log.Printf("export: PDF 任务 %s 第 %d/%d 段第 %d 次渲染失败（%dms）: %s", job.ID, index+1, count, attempt+1, time.Since(started).Milliseconds(), logPDFRenderReason(err))
+		if errors.Is(err, pdfruntime.ErrRenderTimeout) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, &logPDFTimeoutError{&LogError{Code: "PDF_EXPORT_FAILED", Message: fmt.Sprintf("第 %d/%d 段渲染超时（%s），请提高单段超时或缩小导出范围", index+1, count, deps.timeout)}}
+		}
 	}
-	return nil, logPDFFail("PDF 渲染失败（第 %d/%d 段）：%s", index+1, count, truncateLogPDFError(lastErr))
+	return nil, logPDFFail("PDF 渲染失败（第 %d/%d 段）：%s", index+1, count, logPDFRenderReason(lastErr))
 }
 
 func renderLogPDFChunkOnce(ctx context.Context, deps logPDFDeps, job *model.MessageExportJobModel, draftVersion int64, index int, payload []byte, state *logPDFChunkState, profileDir string) (*logPDFReport, error) {
@@ -861,7 +946,16 @@ func renderLogPDFChunkOnce(ctx context.Context, deps logPDFDeps, job *model.Mess
 	tmp := state.pdfPath + ".tmp"
 	_ = os.Remove(tmp)
 	defer os.Remove(tmp)
-	res, err := deps.renderer.Render(ctx, pdfruntime.RenderRequest{URL: url, OutputPath: tmp, WorkDir: profileDir, Timeout: deps.timeout})
+	res, err := deps.renderer.Render(ctx, pdfruntime.RenderRequest{
+		URL: url, OutputPath: tmp, WorkDir: profileDir, Timeout: deps.timeout,
+		OnPrint: func(raw json.RawMessage, elapsed time.Duration, printErr error) {
+			var stats logPDFReport
+			if json.Unmarshal(raw, &stats) == nil {
+				log.Printf("export: PDF 任务 %s 第 %d 段 %d 页，资源准备 %dms，字体等待 %dms，排版 %dms，打印 %dms，打印成功=%t",
+					job.ID, index+1, stats.PageCount, stats.PrepareMS, stats.FontWaitMS, stats.LayoutMS, elapsed.Milliseconds(), printErr == nil)
+			}
+		},
+	})
 	if err != nil {
 		return nil, err
 	}

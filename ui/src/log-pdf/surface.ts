@@ -53,6 +53,9 @@ export interface LogPdfPayload {
 export interface LogPdfReport {
   status: 'ready';
   pageCount: number;
+  prepareMs: number;
+  fontWaitMs: number;
+  layoutMs: number;
   /** 本 chunk 中可能被目录引用的节点（元素节点与各片段首节点）的全局起始页。 */
   nodePages: Record<string, number>;
   /** 本 chunk 目录中仍无法确定页码的目标。 */
@@ -176,12 +179,15 @@ export const renderChunk = async (
   port: LogPdfLayoutPort,
   dom: LogPdfDom,
 ): Promise<LogPdfReport> => {
+  const started = performance.now();
   const built = buildPartDocuments(payload);
   if (!built.length) throw new Error('渲染内容为空');
   const merged: FrameDocument = { ...built[0].doc, blocks: built.flatMap((b) => b.doc.blocks) };
   const tokens = Array.from(new Set(built.flatMap((b) => b.assetTokens)));
   const prepared = await loader.prepare(merged, tokens, port.hasAsset);
   await port.provideAssets(prepared.assets);
+  const preparedAt = performance.now();
+  let fontWaitMs = 0;
   const css = prepared.doc.css;
 
   let pageStart = Math.max(1, Math.floor(payload.chunk.pageStart || 1));
@@ -200,6 +206,7 @@ export const renderChunk = async (
     const doc: FrameDocument = { ...built[i].doc, blocks, css, rootVars: prepared.doc.rootVars, pageNumberStart: pageStart };
     const result = await port.layout(doc, i + 1);
     if (!result) throw new Error('排版被中断');
+    fontWaitMs += result.fontWaitMs || 0;
     const count = dom.collectPages();
     if (count !== result.pageCount || count < 1) throw new Error('排版结果页数异常');
     for (const [id, pages] of Object.entries(result.map)) {
@@ -221,7 +228,11 @@ export const renderChunk = async (
     if (page && page > 0) cell.set(String(page));
     else if (!cell.current()) unresolved.add(cell.target);
   }
-  return { status: 'ready', pageCount: total, nodePages, unresolvedToc: Array.from(unresolved), warnings, missingAssets, issues };
+  return {
+    status: 'ready', pageCount: total, nodePages, unresolvedToc: Array.from(unresolved), warnings, missingAssets, issues,
+    prepareMs: Math.round(preparedAt - started), fontWaitMs,
+    layoutMs: Math.max(0, Math.round(performance.now() - preparedAt) - fontWaitMs),
+  };
 };
 
 /** Render Session 的受控取数端：所有字节都经由同源 asset 端点，服务端按白名单与 LOG 权限解析。 */
