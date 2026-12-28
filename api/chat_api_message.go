@@ -1121,6 +1121,13 @@ func apiMessageRemove(ctx *ChatContext, data *messageRemovePayload) (any, error)
 	}, nil
 }
 
+func messageQuoteIDs(m *model.MessageModel) []string {
+	if m.QuoteID == "" {
+		return nil
+	}
+	return []string{m.QuoteID}
+}
+
 func hydrateMessagesForBroadcast(messages []*model.MessageModel) {
 	if len(messages) == 0 {
 		return
@@ -1151,13 +1158,8 @@ func hydrateMessagesForBroadcast(messages []*model.MessageModel) {
 		}
 	}
 
-	utils.QueryOneToManyMap(model.GetDB(), messages, func(i *model.MessageModel) []string {
-		if i.QuoteID == "" {
-			return nil
-		}
-		return []string{i.QuoteID}
-	}, func(i *model.MessageModel, x []*model.MessageModel) {
-		if len(x) == 0 {
+	utils.QueryOneToManyMap(model.GetDB(), messages, messageQuoteIDs, func(i *model.MessageModel, x []*model.MessageModel) {
+		if len(x) == 0 || x[0] == nil {
 			return
 		}
 		if x[0].IsWhisper || x[0].IsRevoked || x[0].IsDeleted || x[0].ChannelID != i.ChannelID {
@@ -3075,10 +3077,8 @@ func apiMessageList(ctx *ChatContext, data *struct {
 		items = items[:limit]
 	}
 
-	utils.QueryOneToManyMap(model.GetDB(), items, func(i *model.MessageModel) []string {
-		return []string{i.QuoteID}
-	}, func(i *model.MessageModel, x []*model.MessageModel) {
-		if len(x) == 0 || x[0].ChannelID != i.ChannelID || x[0].IsDeleted || x[0].IsRevoked {
+	utils.QueryOneToManyMap(model.GetDB(), items, messageQuoteIDs, func(i *model.MessageModel, x []*model.MessageModel) {
+		if len(x) == 0 || x[0] == nil || x[0].ChannelID != i.ChannelID || x[0].IsDeleted || x[0].IsRevoked {
 			return
 		}
 		i.Quote = x[0]

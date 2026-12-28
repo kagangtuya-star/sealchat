@@ -205,6 +205,69 @@ func relocateBatchTestCtx(user *model.UserModel) *ChatContext {
 	return &ChatContext{User: user, ChannelUsersMap: &utils.SyncMap[string, *utils.SyncSet[string]]{}, UserId2ConnInfo: &utils.SyncMap[string, *utils.SyncMap[*WsSyncConn, *ConnInfo]]{}}
 }
 
+func listChannelForQuoteTest[T any](t *testing.T, ctx *ChatContext, channelID string, list func(*ChatContext, *T) (any, error)) []*model.MessageModel {
+	t.Helper()
+	var req T
+	if err := json.Unmarshal([]byte(fmt.Sprintf(`{"channel_id":%q}`, channelID)), &req); err != nil {
+		t.Fatal(err)
+	}
+	result, err := list(ctx, &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, ok := result.(*struct {
+		Data          []*model.MessageModel `json:"data"`
+		Next          string                `json:"next"`
+		CanReorderAll bool                  `json:"can_reorder_all"`
+	})
+	if !ok || response == nil {
+		t.Fatalf("unexpected message.list result: %T", result)
+	}
+	return response.Data
+}
+
+func TestMessageQuoteLookup(t *testing.T) {
+	owner, _, originalID := setupRelocateBatchTest(t)
+	channelID := utils.NewID()
+	if service.ChannelNew(channelID, "non-public", "Quotes", "rb-world", owner.ID, "") == nil {
+		t.Fatal("create channel failed")
+	}
+	if err := model.GetDB().Model(&model.MessageModel{}).Where("channel_id = ?", originalID).UpdateColumn("channel_id", channelID).Error; err != nil {
+		t.Fatal(err)
+	}
+	for id, quoteID := range map[string]string{"b": "missing", "c": "a"} {
+		if err := model.GetDB().Model(&model.MessageModel{}).Where("id = ?", id).UpdateColumn("quote_id", quoteID).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(t *testing.T, messages []*model.MessageModel) {
+		t.Helper()
+		if len(messages) != 6 {
+			t.Fatalf("got %d messages, want 6", len(messages))
+		}
+		for _, m := range messages {
+			if m.ID == "c" {
+				if m.Quote == nil || m.Quote.ID != "a" {
+					t.Error("valid quote not loaded")
+				}
+			} else if m.Quote != nil {
+				t.Errorf("unexpected quote for %s", m.ID)
+			}
+		}
+	}
+	t.Run("list", func(t *testing.T) {
+		check(t, listChannelForQuoteTest(t, relocateBatchTestCtx(owner), channelID, apiMessageList))
+	})
+	t.Run("broadcast", func(t *testing.T) {
+		var messages []*model.MessageModel
+		if err := model.GetDB().Where("channel_id = ?", channelID).Find(&messages).Error; err != nil {
+			t.Fatal(err)
+		}
+		hydrateMessagesForBroadcast(messages)
+		check(t, messages)
+	})
+}
+
 func relocateBatchTestOrder(t *testing.T, channelID string) string {
 	t.Helper()
 	var messages []model.MessageModel
