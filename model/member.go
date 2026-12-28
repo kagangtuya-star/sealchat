@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
+
 	"sealchat/protocol"
 )
 
@@ -42,12 +44,17 @@ func (m *MemberModel) UpdateRecentSent() {
 func MemberGetByUserIDAndChannelIDBase(userId string, channelId string, defaultName string, createIfNotExists bool) (*MemberModel, error) {
 	var member MemberModel
 	err := db.Where("user_id = ? AND channel_id = ?", userId, channelId).Limit(1).Find(&member).Error
+	if err != nil {
+		return nil, err
+	}
 	if member.ID == "" {
 		// 未找到记录，尝试创建新的记录
 		if createIfNotExists {
 			x := MemberModel{UserID: userId, ChannelID: channelId, Nickname: defaultName}
-			err = db.Create(&x).Error
-			return &x, err
+			if err := createChannelUserState(channelId, func(tx *gorm.DB) error { return tx.Create(&x).Error }); err != nil {
+				return nil, err
+			}
+			return &x, nil
 		}
 		return nil, nil
 	}

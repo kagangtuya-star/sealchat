@@ -14,6 +14,8 @@ import { VirtualList } from 'vue-tiny-virtual-list';
 import { chatEvent, useChatStore, type InlineChatSplitOpenPayload, type PendingMessageJump } from '@/stores/chat';
 import { markDiscussionRead, type DiscussionUpdatedEvent } from '@/features/channel-discussion/api';
 import { useChannelDiscussionStore } from '@/features/channel-discussion/store';
+import { isDiscussionFocusMessage } from '@/features/channel-discussion/host';
+import { HISTORY_SESSION_DRAFT_PREFIX, HISTORY_SESSION_DRAFT_WINDOW_PREFIX } from '@/utils/sessionDraftKeys';
 import type { Event, Message, User } from '@satorijs/protocol'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import type { AvatarDecoration, ChannelIdentity, ChannelIdentityFolder, ChannelIdentityManageCandidate, ChannelIdentityVariant, GalleryItem, SatoriMessage, UserInfo, SChannel, WhisperMeta } from '@/types'
@@ -1457,9 +1459,29 @@ const handleDiscussionSendPermissionUpdated = (event?: DiscussionUpdatedEvent) =
   void refreshChannelSendPermission();
 };
 chatEvent.on('channel-discussion-updated', handleDiscussionSendPermissionUpdated);
+// 断线期间的状态变化不会补发，重连后重新确认讨论区发言权限。
+const handleDiscussionReconnected = () => {
+  if (chat.curChannel?.discussionParentId) void refreshChannelSendPermission();
+};
+chatEvent.on('connected', handleDiscussionReconnected);
+// 「继续讨论」：权限确认恢复后只聚焦输入框，不发送消息。
+let pendingDiscussionFocus = false;
+const handleDiscussionFocusRequest = (event: MessageEvent) => {
+  if (!isDiscussionFocusMessage(event, chat.curChannel?.id)) return;
+  pendingDiscussionFocus = true;
+  void refreshChannelSendPermission();
+};
+window.addEventListener('message', handleDiscussionFocusRequest);
+watch(channelSendAllowed, (allowed) => {
+  if (!allowed || !pendingDiscussionFocus) return;
+  pendingDiscussionFocus = false;
+  void nextTick(() => ensureInputFocus());
+});
 onBeforeUnmount(() => {
   sendPermissionSeq += 1;
   chatEvent.off('channel-discussion-updated', handleDiscussionSendPermissionUpdated);
+  chatEvent.off('connected', handleDiscussionReconnected);
+  window.removeEventListener('message', handleDiscussionFocusRequest);
 });
 const spectatorInputDisabled = computed(() => !channelSendAllowed.value);
 const webhookDrawerVisible = ref(false);
@@ -11031,8 +11053,6 @@ const HISTORY_CHANNEL_FALLBACK = '__global__';
 const MAX_HISTORY_PER_CHANNEL = 5;
 const HISTORY_PREVIEW_MAX = 120;
 const LEGACY_HISTORY_AUTORESTORE_STORAGE_KEY = 'sealchat_input_history_autorestore_v1';
-const HISTORY_SESSION_DRAFT_PREFIX = 'sealchat_input_session_draft_v1';
-const HISTORY_SESSION_DRAFT_WINDOW_PREFIX = 'sealchat_input_session_draft_window_v1:';
 const HISTORY_SESSION_DRAFT_TTL = 24 * 60 * 60 * 1000;
 
 interface HistoryImageInfo {

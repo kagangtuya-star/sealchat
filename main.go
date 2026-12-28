@@ -302,6 +302,7 @@ func main() {
 		log.Fatalf("UI builtin customizations: %v", err)
 	}
 	service.StartLogWorker(ctx, api.BroadcastMessageMutation)
+	service.StartChannelDiscussionAutoArchiveWorker(ctx, api.BroadcastChannelDiscussionState)
 	go service.TTSPrimeMPSCatalogs()
 
 	// 未读提醒取代旧未读邮件提醒主链路；旧代码保留但不再默认启动。

@@ -102,7 +102,7 @@ const handleDiscussionOpenMessage = (event: MessageEvent) => {
   if (discussionId) channelDiscussion.openDiscussion(discussionId)
 }
 // 关注的讨论区有新回复时提示；正在查看该讨论区时不提示（store 已过滤）。
-watch(() => channelDiscussion.lastNotice, (notice) => {
+watch(() => channelDiscussion.lastNotice, (notice, _, onCleanup) => {
   if (!notice || notice.worldId !== chat.currentWorldId) return
   const label = `${notice.mentioned ? '有人在讨论区提到你' : '讨论区有新回复'}「${notice.title || '讨论区'}」${notice.speakerName ? ` · ${notice.speakerName}` : ''}${notice.preview ? `：${notice.preview}` : ''}`
   const toast = message.info(() => h('span', {
@@ -112,6 +112,7 @@ watch(() => channelDiscussion.lastNotice, (notice) => {
       toast.destroy()
     },
   }, label), { duration: 5000, closable: true })
+  onCleanup(() => toast.destroy())
 })
 
 const computedCollapsed = computed(() => isMobileViewport.value || isSidebarCollapsed.value || immersiveActive.value)
@@ -371,6 +372,30 @@ watch(
     void syncUrlWithSelection();
   },
   { immediate: true },
+);
+
+// 讨论区链接：等父频道就绪后打开；每个链接只处理一次，之后关闭面板不会被重新打开。
+let handledDiscussionLink = '';
+watch(
+  () => {
+    const id = typeof route.query.discussionId === 'string' ? route.query.discussionId.trim() : '';
+    if (!id) return '';
+    if (!isHomeRoute.value || chat.isObserver || deepLinkPending.value || deepLinkError.value) return 'pending';
+    const ready = chat.currentWorldId === route.params.worldId && chat.curChannel?.id === route.params.channelId;
+    return `${ready ? 'ready' : 'denied'}:${id}`;
+  },
+  (state) => {
+    if (!state) {
+      handledDiscussionLink = '';
+      return;
+    }
+    const id = state.slice(state.indexOf(':') + 1);
+    if (state === 'pending' || handledDiscussionLink === id) return;
+    handledDiscussionLink = id;
+    if (state.startsWith('ready:')) channelDiscussion.openDiscussion(id);
+    else message.warning('无法打开该讨论区：它不存在，或你没有访问权限');
+  },
+  { immediate: true, flush: 'post' },
 );
 
 const handleMessageLinkJump = async () => {

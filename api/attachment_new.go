@@ -247,9 +247,10 @@ func AttachmentUploadQuick(c *fiber.Ctx) error {
 		return wrapError(c, err, "提交的数据存在问题")
 	}
 
-	db := model.GetDB()
-	var item model.AttachmentModel
-	model.OrdinaryAttachments(db).Where("hash = ? and size = ?", hashBytes, body.Size).Limit(1).Find(&item)
+	item, err := quickUploadSource(hashBytes, body.Size)
+	if err != nil {
+		return wrapError(c, err, "检查附件失败")
+	}
 	if item.ID == "" {
 		return wrapError(c, nil, "此项数据无法进行快速上传")
 	}
@@ -268,7 +269,7 @@ func AttachmentUploadQuick(c *fiber.Ctx) error {
 		ownerUserID = actor.TargetUserID
 	}
 
-	_, newItem := model.AttachmentCreate(&model.AttachmentModel{
+	tx, newItem := model.AttachmentCreate(&model.AttachmentModel{
 		Filename:    item.Filename,
 		Size:        item.Size,
 		Hash:        hashBytes,
@@ -292,6 +293,10 @@ func AttachmentUploadQuick(c *fiber.Ctx) error {
 		CreatorAvatar: ui.Avatar,
 	})
 
+	if tx.Error != nil {
+		return wrapError(c, tx.Error, "上传失败，请重试")
+	}
+	hideDiscussionStorageLocation(c, newItem)
 	return c.JSON(fiber.Map{
 		"message": "上传成功",
 		"file":    newItem,

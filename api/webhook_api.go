@@ -434,6 +434,16 @@ func webhookMessageCreate(c *fiber.Ctx, integration *model.ChannelWebhookIntegra
 	if err != nil {
 		return wrapError(c, err, "解析引用消息失败")
 	}
+	var quote *model.MessageModel
+	if quoteID != "" {
+		quote, err = loadMessageQuote(model.GetDB(), channel.ID, quoteID, botUser.ID, nil)
+		if err != nil {
+			return wrapError(c, err, "读取引用消息失败")
+		}
+		if quote == nil {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"ok": false, "error": "bad_request", "message": "引用消息不可用"})
+		}
+	}
 
 	now := time.Now()
 	displayOrder := float64(now.UnixMilli())
@@ -490,7 +500,11 @@ func webhookMessageCreate(c *fiber.Ctx, integration *model.ChannelWebhookIntegra
 	}
 
 	db := model.GetDB()
-	if err := db.Create(msg).Error; err != nil {
+	guard, err := service.NewChannelDiscussionSendGuard(botUser.ID, channel.ID, true)
+	if err != nil {
+		return channelDiscussionErrorResponse(c, err)
+	}
+	if _, err := guard.Create(db, msg); err != nil {
 		return wrapError(c, err, "创建消息失败")
 	}
 	if collector := metrics.Get(); collector != nil {
@@ -516,20 +530,7 @@ func webhookMessageCreate(c *fiber.Ctx, integration *model.ChannelWebhookIntegra
 	}
 	msg.User = botUser
 	msg.Member = member
-	if msg.QuoteID != "" {
-		var quote model.MessageModel
-		_ = db.Preload("User", func(db *gorm.DB) *gorm.DB {
-			return db.Select("id, username, nickname, avatar, is_bot")
-		}).Preload("Member", func(db *gorm.DB) *gorm.DB {
-			return db.Select("id, nickname, channel_id, user_id")
-		}).Where("id = ?", msg.QuoteID).Limit(1).Find(&quote).Error
-		if quote.ID != "" {
-			if quote.IsRevoked || quote.IsDeleted {
-				quote.Content = ""
-			}
-			msg.Quote = &quote
-		}
-	}
+	msg.Quote = quote
 	messageData := buildProtocolMessage(msg, channelData)
 	ev := &protocol.Event{
 		Type:    protocol.EventMessageCreated,

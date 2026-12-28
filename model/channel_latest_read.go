@@ -367,6 +367,21 @@ func ChannelMentionInvalidateForChannel(channelID string, senderID string) error
 	return channelMentionInvalidateForChannelTx(db, channelID, senderID)
 }
 
+// 关联记录的新增与讨论区删除对同一内部频道行互斥。更新已有行不会重新插入记录。
+func createChannelUserState(channelID string, create func(*gorm.DB) error) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		var ch ChannelModel
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id", "status", "discussion_parent_id").
+			Where("id = ?", channelID).Limit(1).Find(&ch).Error; err != nil {
+			return err
+		}
+		if ch.DiscussionParentID != "" && ch.Status == ChannelStatusDeleted {
+			return gorm.ErrRecordNotFound
+		}
+		return create(tx)
+	})
+}
+
 func ChannelReadSet(channelId, userId string) error {
 	var record ChannelLatestReadModel
 	err := db.Where("channel_id = ? AND user_id = ?", channelId, userId).Limit(1).Find(&record).Error
@@ -381,7 +396,7 @@ func ChannelReadSet(channelId, userId string) error {
 			MessageTime:       time.Now().UnixMilli(),
 			LatestMentionTime: int64Ptr(0),
 		}
-		return db.Create(&record).Error
+		return createChannelUserState(channelId, func(tx *gorm.DB) error { return tx.Create(&record).Error })
 	}
 
 	return db.Model(&ChannelLatestReadModel{}).
@@ -404,7 +419,11 @@ func ChannelReadSetInBatch(channelIds []string, userIds []string) error {
 }
 
 func ChannelReadInit(channelId, userId string) error {
-	return db.Clauses(clause.OnConflict{
+	return createChannelUserState(channelId, func(tx *gorm.DB) error { return ChannelReadInitTx(tx, channelId, userId) })
+}
+
+func ChannelReadInitTx(tx *gorm.DB, channelId, userId string) error {
+	return tx.Clauses(clause.OnConflict{
 		DoNothing: true, // 对应 INSERT OR IGNORE
 	}).Create(&ChannelLatestReadModel{
 		ChannelId:   channelId,
@@ -423,9 +442,9 @@ func ChannelReadInitInBatches(channelId string, userIds []string) error {
 		}
 	}
 
-	return db.Clauses(clause.OnConflict{
-		DoNothing: true, // 对应 INSERT OR IGNORE
-	}).CreateInBatches(models, 100).Error
+	return createChannelUserState(channelId, func(tx *gorm.DB) error {
+		return tx.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(models, 100).Error
+	})
 }
 
 type FirstUnreadFilterOptions struct {

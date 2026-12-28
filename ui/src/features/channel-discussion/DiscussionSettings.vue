@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { useChatStore } from '@/stores/chat'
 import type { DiscussionConfigPatch, DiscussionView } from './api'
+import { DISCUSSION_AUTO_ARCHIVE_OPTIONS, formatRelativeTime } from './presentation'
 import { useChannelDiscussionStore } from './store'
 
 const props = defineProps<{
@@ -13,7 +14,7 @@ const chat = useChatStore()
 const discussion = useChannelDiscussionStore()
 const message = useMessage()
 
-const saving = ref<'' | 'title' | 'dice' | 'mode'>('')
+const saving = ref<'' | 'title' | 'autoArchive' | 'dice' | 'mode'>('')
 const botNames = ref<Record<string, string>>({})
 
 const titleDraft = ref('')
@@ -80,12 +81,12 @@ onMounted(async () => {
   }
 })
 
-const run = async (kind: 'title' | 'dice' | 'mode', task: () => Promise<unknown>, success: string) => {
+const run = async (kind: 'title' | 'autoArchive' | 'dice' | 'mode', task: () => Promise<unknown>, success: string) => {
   if (saving.value) return
   saving.value = kind
   try {
     await task()
-    const reset = { title: resetTitle, dice: resetDice, mode: resetMode }
+    const reset = { title: resetTitle, autoArchive: () => {}, dice: resetDice, mode: resetMode }
     reset[kind]()
     message.success(success)
   } catch (error) {
@@ -96,6 +97,15 @@ const run = async (kind: 'title' | 'dice' | 'mode', task: () => Promise<unknown>
 }
 
 const saveTitle = () => run('title', () => discussion.patchState(props.item.id, { title: titleDraft.value.trim() }), titleDraft.value.trim() ? '标题已更新' : '已恢复默认标题')
+
+// 选择后立即保存；控件显示服务端当前值，失败时自然回到原值。
+const saveAutoArchive = (minutes: number) => run('autoArchive', () => discussion.patchState(props.item.id, { autoArchiveMinutes: minutes }), '自动归档时间已更新')
+const autoArchiveLabel = computed(() => DISCUSSION_AUTO_ARCHIVE_OPTIONS.find((option) => option.value === props.item.autoArchiveMinutes)?.label || '永不')
+
+const infoText = computed(() => [
+  props.item.creatorName && `${props.item.creatorName} 创建于 ${formatRelativeTime(props.item.createdAt)}`,
+  props.item.parentChannelName && `来自 # ${props.item.parentChannelName}`,
+].filter(Boolean).join(' · '))
 
 const saveDice = (follow: boolean) => {
   const patch: DiscussionConfigPatch = follow
@@ -132,14 +142,33 @@ const parentModeLabel = computed(() => {
 <template>
   <div class="discussion-settings">
     <section v-if="canManage" class="discussion-settings__section">
-      <h4>标题</h4>
+      <h4>讨论区名称</h4>
       <div class="discussion-settings__row">
         <n-input v-model:value="titleDraft" size="small" maxlength="80" placeholder="留空则使用来源消息摘要" clearable />
         <n-button size="small" type="primary" :loading="saving === 'title'" @click="saveTitle">保存</n-button>
       </div>
     </section>
 
-    <template v-if="config">
+    <section class="discussion-settings__section">
+      <h4>自动归档</h4>
+      <n-select
+        v-if="canManage"
+        :value="item.autoArchiveMinutes"
+        size="small"
+        :options="DISCUSSION_AUTO_ARCHIVE_OPTIONS"
+        :loading="saving === 'autoArchive'"
+        :disabled="saving === 'autoArchive'"
+        aria-label="自动归档时间"
+        @update:value="saveAutoArchive"
+      />
+      <p class="discussion-settings__hint">{{ canManage ? '最后一次发言后超过该时间将自动归档；锁定期间暂停计时。' : `无人发言超过该时间后自动归档：${autoArchiveLabel}` }}</p>
+    </section>
+
+    <p v-if="infoText" class="discussion-settings__hint">{{ infoText }}</p>
+
+    <n-collapse v-if="config">
+      <n-collapse-item title="掷骰与机器人" name="dice">
+      <div class="discussion-settings__group">
       <section class="discussion-settings__section">
         <h4>
           默认骰
@@ -212,7 +241,9 @@ const parentModeLabel = computed(() => {
         </template>
         <p v-else class="discussion-settings__hint">需要父频道的频道设置权限才能修改。</p>
       </section>
-    </template>
+      </div>
+      </n-collapse-item>
+    </n-collapse>
   </div>
 </template>
 
@@ -223,6 +254,12 @@ const parentModeLabel = computed(() => {
   gap: 12px;
   padding: 10px 12px;
   font-size: 13px;
+}
+
+.discussion-settings__group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .discussion-settings__section h4 {

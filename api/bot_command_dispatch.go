@@ -22,7 +22,9 @@ func canDispatchBotCommand(ctx *ChatContext, channelID string) bool {
 		return false
 	}
 	if len(channelID) < 30 {
-		return pm.CanWithChannelRole(ctx.User.ID, channelID, pm.PermFuncChannelTextSend, pm.PermFuncChannelTextSendAll)
+		// 归档或锁定的讨论区不能借机器人命令绕过发言限制。
+		return pm.CanWithChannelRole(ctx.User.ID, channelID, pm.PermFuncChannelTextSend, pm.PermFuncChannelTextSendAll) &&
+			service.ChannelDiscussionCheckSend(ctx.User.ID, channelID, ctx.User.IsBot) == nil
 	}
 	fr, _ := model.FriendRelationGetByID(channelID)
 	if fr.ID == "" {

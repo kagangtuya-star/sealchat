@@ -49,6 +49,7 @@ import { parseSingleBattleReportEmbedLinkText } from '@/utils/battleReportEmbedL
 import { copyTextWithFallback } from '@/utils/clipboard'
 import { chatEvent } from '@/stores/chat'
 import { navigateToMessageTarget } from '@/utils/messageJump'
+import { useChannelDiscussionStore } from '@/features/channel-discussion/store'
 import { normalizeAvatarDecorations } from '@/utils/avatarDecorations'
 import ChatSkinLayers from '@/features/chat-skin/ChatSkinLayers.vue'
 import { buildChatSkinRenderWithAssets } from '@/features/chat-skin/chatSkinRuntime'
@@ -3189,13 +3190,23 @@ const processStateTextWidgets = () => {
   });
 };
 
-const handleMessageLinkClick = async (info: { worldId: string; channelId: string; messageId?: string; isCurrentWorld: boolean }) => {
+const handleMessageLinkClick = async (info: { worldId: string; channelId: string; messageId?: string; discussionId?: string; isCurrentWorld: boolean }) => {
+  const discussionStore = info.discussionId ? useChannelDiscussionStore() : null;
+  // 讨论区只在主界面打开：分屏窗格交给主界面处理，不切换窗格自身的频道。
+  if (discussionStore && info.discussionId && discussionStore.hostMode !== 'self') {
+    if (!discussionStore.openDiscussion(info.discussionId)) message.info('请在主界面中打开讨论区');
+    return;
+  }
   try {
     await navigateToMessageTarget(chat, {
       worldId: info.worldId,
       channelId: info.channelId,
       messageId: info.messageId,
     });
+    if (discussionStore && info.discussionId) {
+      await nextTick();
+      discussionStore.openDiscussion(info.discussionId);
+    }
   } catch (error: any) {
     message.error(error?.message || '跳转失败');
   }

@@ -10,6 +10,7 @@ export interface MessageLinkRenderInfo {
   worldId: string
   channelId: string
   messageId?: string
+  discussionId?: string
   worldName: string
   channelName: string
   isCurrentWorld: boolean
@@ -33,7 +34,7 @@ export function resolveMessageLinkInfo(
   const params = parseChatLink(url)
   if (!params) return null
 
-  const { worldId, channelId, messageId } = params
+  const { worldId, channelId, messageId, discussionId } = params
   const worldInfo = context.worldMap[worldId]
   const channelInfo = context.findChannelById(channelId, worldId)
   const isCurrentWorld = worldId === context.currentWorldId
@@ -67,11 +68,16 @@ export function resolveMessageLinkInfo(
     }
   }
 
+  if (discussionId && !customTitle) {
+    resolvedCustomTitle = `${resolvedCustomTitle || channelName} · 讨论区`
+  }
+
   return {
     url,
     worldId,
     channelId,
     messageId,
+    ...(discussionId ? { discussionId } : {}),
     worldName,
     channelName,
     isCurrentWorld,

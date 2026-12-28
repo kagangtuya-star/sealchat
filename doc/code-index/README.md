@@ -14,6 +14,8 @@
 | 消息行与输入区样式 | [chat.scoped.scss](../../ui/src/views/chat/styles/chat.scoped.scss) | `.message-row__surface--tone-ic`、`.chat-input-editor-row--minimal` |
 | WebSocket 分发、出站队列 | [chat_websocket.go](../../api/chat_websocket.go) | `websocketWorks`、`outboundWriter` |
 | 消息查询、写入与排序 | [chat_api_message.go](../../api/chat_api_message.go) | `apiMessageList`、`apiMessageCreate` |
+| 讨论区权限、归档、删除与发言守卫 | [channel_discussion_lifecycle.go](../../service/channel_discussion_lifecycle.go) | `ChannelDiscussionSendGuard`、`ChannelDiscussionUpdate`、`ChannelDiscussionDelete` |
+| 讨论区失效与草稿清理 | [channel_discussion.go](../../api/channel_discussion.go)、[store.ts](../../ui/src/features/channel-discussion/store.ts) | `404 not_found` 仅在确认内部频道已删除时附带 `deletedId`；客户端核对目标 ID 后才清草稿。普通 404 和 `channel-discussion-updated` 的 `access_lost`（仅讨论区 ID）清可见缓存，保留草稿。 |
 
 ## [剧场舞台与导入](theater.md)
 

@@ -101,7 +101,7 @@ type UserRoleMappingModel struct {
 	StringPKBaseModel
 	RoleType string `json:"roleType" gorm:"index"` // 可以是 "channel" 或 "system"
 	UserID   string `json:"userId" gorm:"index:idx_user_id;index:idx_user_role,unique"`
-	RoleID   string `json:"roleId" gorm:"index:idx_user_role,unique"`
+	RoleID   string `json:"roleId" gorm:"index:idx_user_role,unique;index"`
 	// 一条有效角色关联可同时拥有手动和世界继承两种授权。
 	GrantSource string `json:"grantSource" gorm:"size:16;not null;default:manual"`
 
@@ -329,8 +329,12 @@ func otherRoleGrantSource(source string) (string, error) {
 
 // UserRoleMappingListByUserID 获取用户所属的角色列表
 func UserRoleMappingListByUserID(userID string, channelId string, roleType string) ([]string, error) {
+	return UserRoleMappingListByUserIDTx(db, userID, channelId, roleType)
+}
+
+func UserRoleMappingListByUserIDTx(tx *gorm.DB, userID string, channelId string, roleType string) ([]string, error) {
 	var roleIDs []string
-	q := db.Model(&UserRoleMappingModel{}).
+	q := tx.Model(&UserRoleMappingModel{}).
 		Where("user_id = ?", userID)
 
 	switch roleType {

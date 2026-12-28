@@ -271,6 +271,9 @@ func ChannelMove(channelID, parentID, actorID string) error {
 		if strings.TrimSpace(channel.ID) == "" {
 			return ErrChannelMoveNotFound
 		}
+		if channel.DiscussionParentID != "" {
+			return errDiscussionChannelLifecycle
+		}
 		if channel.IsPrivate || strings.EqualFold(strings.TrimSpace(channel.PermType), "private") ||
 			strings.ToLower(strings.TrimSpace(channel.Status)) != model.ChannelStatusActive ||
 			strings.TrimSpace(channel.WorldID) == "" {
@@ -287,6 +290,9 @@ func ChannelMove(channelID, parentID, actorID string) error {
 			}
 			if strings.TrimSpace(parent.ID) == "" {
 				return ErrChannelMoveParentNotFound
+			}
+			if parent.DiscussionParentID != "" {
+				return errDiscussionChannelLifecycle
 			}
 			if strings.TrimSpace(parent.WorldID) != strings.TrimSpace(channel.WorldID) {
 				return ErrChannelMoveCrossWorld
@@ -592,6 +598,21 @@ func ensureChannelSpectatorRole(channelID string) {
 	})
 }
 
+var errDiscussionChannelLifecycle = errors.New("讨论区请在讨论区面板中管理")
+
+// rejectDiscussionChannels：讨论区的归档与删除有独立流程，频道级操作会绕过其状态与权限规则。
+func rejectDiscussionChannels(tx *gorm.DB, channelIDs []string) error {
+	var count int64
+	if err := tx.Model(&model.ChannelModel{}).
+		Where("id IN ? AND discussion_parent_id <> ''", channelIDs).Count(&count).Error; err != nil {
+		return err
+	}
+	if count > 0 {
+		return errDiscussionChannelLifecycle
+	}
+	return nil
+}
+
 func ChannelDissolve(channelID, operatorID string) (err error) {
 	channelID = strings.TrimSpace(channelID)
 	if channelID == "" {
@@ -610,6 +631,9 @@ func ChannelDissolve(channelID, operatorID string) (err error) {
 	}
 	if ch.IsPrivate || strings.EqualFold(ch.PermType, "private") {
 		return errors.New("私聊频道无法解散")
+	}
+	if ch.DiscussionParentID != "" {
+		return errDiscussionChannelLifecycle
 	}
 
 	if strings.TrimSpace(ch.WorldID) != "" {
@@ -682,7 +706,6 @@ func ChannelArchive(channelIDs []string, userID string, includeChildren bool) er
 	if worldID == "" {
 		return errors.New("仅支持世界频道归档")
 	}
-
 	// 检查权限：世界管理员或拥有者
 	if !IsWorldAdmin(worldID, userID) && !pm.CanWithSystemRole(userID, pm.PermModAdmin) {
 		return errors.New("仅世界管理员可归档频道")
@@ -712,6 +735,9 @@ func ChannelArchive(channelIDs []string, userID string, includeChildren bool) er
 	}
 
 	err := model.GetDB().Transaction(func(tx *gorm.DB) error {
+		if err := rejectDiscussionChannels(tx, targetIDs); err != nil {
+			return err
+		}
 		var world model.WorldModel
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", worldID).Take(&world).Error; err != nil {
 			return err
@@ -762,7 +788,6 @@ func ChannelUnarchive(channelIDs []string, userID string, includeChildren bool) 
 	if worldID == "" {
 		return errors.New("仅支持世界频道恢复")
 	}
-
 	// 检查权限：世界管理员或拥有者
 	if !IsWorldAdmin(worldID, userID) && !pm.CanWithSystemRole(userID, pm.PermModAdmin) {
 		return errors.New("仅世界管理员可恢复频道")
@@ -792,6 +817,9 @@ func ChannelUnarchive(channelIDs []string, userID string, includeChildren bool) 
 	}
 
 	return model.GetDB().Transaction(func(tx *gorm.DB) error {
+		if err := rejectDiscussionChannels(tx, targetIDs); err != nil {
+			return err
+		}
 		if err := tx.Model(&model.ChannelModel{}).
 			Where("id IN ? AND status = ?", targetIDs, model.ChannelStatusArchived).
 			Update("status", model.ChannelStatusActive).Error; err != nil {
@@ -820,7 +848,6 @@ func ChannelPermanentDelete(channelIDs []string, userID string) error {
 	if worldID == "" {
 		return errors.New("仅支持世界频道删除")
 	}
-
 	// 检查权限：仅世界拥有者
 	if !IsWorldOwner(worldID, userID) && !pm.CanWithSystemRole(userID, pm.PermModAdmin) {
 		return errors.New("仅世界拥有者可永久删除频道")
@@ -848,6 +875,9 @@ func ChannelPermanentDelete(channelIDs []string, userID string) error {
 
 	var appInstanceIDs []string
 	err = model.GetDB().Transaction(func(tx *gorm.DB) error {
+		if err := rejectDiscussionChannels(tx, targetIDs); err != nil {
+			return err
+		}
 		if err := cleanupTheaterChannels(tx, targetIDs); err != nil {
 			return err
 		}

@@ -59,6 +59,10 @@ func AttachmentThumb(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"message": "附件不存在"})
 	}
 
+	scoped, ok := checkAttachmentLifecycle(c, &att)
+	if !ok {
+		return c.SendStatus(fiber.StatusNotFound)
+	}
 	managed := att.IsChannelManaged()
 	if managed && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(att.MimeType)), "image/") {
 		return AttachmentGet(c)
@@ -103,7 +107,7 @@ func AttachmentThumb(c *fiber.Ctx) error {
 		}
 		return nil, generateThumbnail(originalPath, thumbPath, size)
 	})
-	if err != nil || sendThumbFile(c, thumbPath, managed) != nil {
+	if err != nil || sendThumbFile(c, thumbPath, managed || scoped) != nil {
 		return AttachmentGet(c)
 	}
 	return nil

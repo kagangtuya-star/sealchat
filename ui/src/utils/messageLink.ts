@@ -30,7 +30,11 @@ export interface ChannelLinkParams {
 
 export interface ChatLinkParams extends ChannelLinkParams {
   messageId?: string
+  discussionId?: string
 }
+
+// 讨论区链接指向父频道并附带讨论区 ID。不能命名为 discussion：该参数是嵌入窗格的标记。
+export const DISCUSSION_LINK_QUERY = 'discussionId'
 
 export interface ParsedSingleChatLink extends ChatLinkParams {
   rawLink: string
@@ -55,6 +59,13 @@ export function generateChannelLink(
   const { worldId, channelId } = params
   const base = resolveMessageLinkBase(options?.base)
   return `${base}/#/${worldId}/${channelId}`
+}
+
+export function generateDiscussionLink(
+  params: ChannelLinkParams & { discussionId: string },
+  options?: { base?: string }
+): string {
+  return `${generateChannelLink(params, options)}?${DISCUSSION_LINK_QUERY}=${encodeURIComponent(params.discussionId)}`
 }
 
 function resolveMessageLinkBase(base?: string): string {
@@ -83,6 +94,8 @@ export function parseChatLink(url: string): ChatLinkParams | null {
   const search = new URLSearchParams(queryString || '')
   if (search.has('clue')) return null
   const messageId = (search.get('msg') || '').trim()
+  const discussionId = (search.get(DISCUSSION_LINK_QUERY) || '').trim()
+  if (discussionId) return { worldId, channelId, discussionId }
 
   return messageId
     ? { worldId, channelId, messageId }

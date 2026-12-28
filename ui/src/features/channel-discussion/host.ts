@@ -24,6 +24,14 @@ export const resolveDiscussionHostMode = (): DiscussionHostMode => {
   return 'none'
 }
 
+// 主界面在「继续讨论」成功后请求讨论区窗格聚焦输入框；只聚焦，不发送任何内容。
+export const DISCUSSION_FOCUS_MESSAGE = 'sealchat.discussion.focus-input'
+
+export const isDiscussionFocusMessage = (event: MessageEvent, discussionId?: string): boolean => (
+  event.origin === window.location.origin && event.source === window.parent && window.parent !== window
+  && event.data?.type === DISCUSSION_FOCUS_MESSAGE && !!discussionId && event.data.discussionId === discussionId
+)
+
 export interface DiscussionOpenMessage {
   type: typeof DISCUSSION_OPEN_MESSAGE
   discussionId: string

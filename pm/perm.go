@@ -116,6 +116,11 @@ func canBase(uid, channelId, roleType string, permissions ...gorbac.Permission) 
 		}
 	}
 
+	return RolesGrant(roles, permissions...)
+}
+
+// RolesGrant 供事务内已读取角色映射的调用者复用相同的 RBAC 判定。
+func RolesGrant(roles []string, permissions ...gorbac.Permission) bool {
 	for _, permission := range permissions {
 		if gorbac.AnyGranted(perm, roles, permission, nil) {
 			return true

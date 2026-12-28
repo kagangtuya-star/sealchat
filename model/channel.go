@@ -63,7 +63,8 @@ func (*ChannelModel) TableName() string {
 
 func (m *ChannelModel) UpdateRecentSent() {
 	m.RecentSentAt = time.Now().UnixMilli()
-	db.Model(m).Update("recent_sent_at", m.RecentSentAt)
+	// 发言提交后的延迟更新不能改动删除墓碑的时间。
+	db.Model(m).Where("status IS NULL OR status <> ?", ChannelStatusDeleted).Update("recent_sent_at", m.RecentSentAt)
 }
 
 func parseSQLiteTime(value string) (time.Time, bool) {

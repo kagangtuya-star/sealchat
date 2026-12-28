@@ -17,6 +17,19 @@ const (
 	ChannelDiscussionAudienceWhisper = "whisper" // 仅来源悄悄话的参与者可访问
 )
 
+// 归档原因决定谁能恢复归档。archived_by 无法单独区分“自动归档”与“创建者以管理员身份归档”。
+const (
+	ChannelDiscussionArchivedAuto      = "auto"    // 到期自动归档：有正常发言权的成员可恢复
+	ChannelDiscussionArchivedByCreator = "creator" // 创建者手动归档：创建者与管理员可恢复
+	ChannelDiscussionArchivedByAdmin   = "admin"   // 管理员手动归档：仅管理员可恢复
+)
+
+// ChannelDiscussionAutoArchiveDefaultMinutes 只用于新建讨论区（7 天）；存量行保持 0（永不）。
+const ChannelDiscussionAutoArchiveDefaultMinutes = 7 * 24 * 60
+
+// ChannelDiscussionAutoArchiveOptions 是允许的非零自动归档时长（分钟）：1 小时、24 小时、3 天、7 天。
+var ChannelDiscussionAutoArchiveOptions = []int{60, 24 * 60, 3 * 24 * 60, ChannelDiscussionAutoArchiveDefaultMinutes}
+
 type ChannelDiscussionModel struct {
 	StringPKBaseModel
 	WorldID         string `json:"worldId" gorm:"size:100;index"`
@@ -28,18 +41,40 @@ type ChannelDiscussionModel struct {
 	CustomTitle         string     `json:"customTitle" gorm:"size:120;not null;default:''"`
 	AudienceMode        string     `json:"audienceMode" gorm:"size:16;not null;default:'channel'"`
 	AudienceUserIDsJSON string     `json:"-" gorm:"type:text"`
-	IsArchived          bool       `json:"isArchived" gorm:"not null;default:false;index:idx_channel_discussion_parent,priority:2"`
+	IsArchived          bool       `json:"isArchived" gorm:"not null;default:false;index:idx_channel_discussion_parent,priority:2;index:idx_channel_discussion_auto_archive,priority:1"`
 	ArchivedAt          *time.Time `json:"archivedAt,omitempty"`
 	ArchivedBy          string     `json:"archivedBy,omitempty" gorm:"size:100"`
-	IsLocked            bool       `json:"isLocked" gorm:"not null;default:false"`
-	LockedAt            *time.Time `json:"lockedAt,omitempty"`
-	LockedBy            string     `json:"lockedBy,omitempty" gorm:"size:100"`
+	// ArchiveReason 见 ChannelDiscussionArchived*；旧数据为空，读取一律经 EffectiveArchiveReason。
+	ArchiveReason string     `json:"archiveReason,omitempty" gorm:"size:16;not null;default:''"`
+	IsLocked      bool       `json:"isLocked" gorm:"not null;default:false;index:idx_channel_discussion_auto_archive,priority:2"`
+	LockedAt      *time.Time `json:"lockedAt,omitempty"`
+	LockedBy      string     `json:"lockedBy,omitempty" gorm:"size:100"`
+	// AutoArchiveMinutes 为 0 表示永不自动归档。
+	AutoArchiveMinutes int `json:"autoArchiveMinutes" gorm:"not null;default:0;index:idx_channel_discussion_auto_archive,priority:3"`
+	// ActivityAnchorAt 是自动归档的计时起点（毫秒）：最近一次发言，或创建、取消归档、解锁的时间。
+	// 它与消息写入同事务更新，同时充当讨论区行的写入互斥点；channels.recent_sent_at 两者都做不到。
+	ActivityAnchorAt int64 `json:"-" gorm:"not null;default:0;index:idx_channel_discussion_auto_archive,priority:4"`
 	// ConfigOverridesJSON 保存相对父频道的显式局部覆盖；缺省字段表示跟随父频道。
 	ConfigOverridesJSON string `json:"-" gorm:"type:text"`
 }
 
 func (*ChannelDiscussionModel) TableName() string {
 	return "channel_discussions"
+}
+
+// EffectiveArchiveReason 返回归档原因。升级前的归档没有记录原因：归档人是创建者本人时视为创建者归档，
+// 其余保守地视为管理员归档。
+func (m *ChannelDiscussionModel) EffectiveArchiveReason() string {
+	if m == nil || !m.IsArchived {
+		return ""
+	}
+	if m.ArchiveReason != "" {
+		return m.ArchiveReason
+	}
+	if m.ArchivedBy != "" && m.ArchivedBy == m.CreatorID {
+		return ChannelDiscussionArchivedByCreator
+	}
+	return ChannelDiscussionArchivedByAdmin
 }
 
 // ChannelDiscussionFollowModel 记录用户对讨论区的关注；关注不授予任何访问权限。

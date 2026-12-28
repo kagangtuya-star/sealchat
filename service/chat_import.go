@@ -107,6 +107,9 @@ func ChatImportExecute(channelID string, userID string, req *model.ChatImportExe
 	if channel == nil {
 		return nil, errors.New("频道不存在")
 	}
+	if channel.DiscussionParentID != "" {
+		return nil, errors.New("讨论区不支持导入聊天记录")
+	}
 
 	// 检查世界管理员权限
 	worldID := channel.WorldID

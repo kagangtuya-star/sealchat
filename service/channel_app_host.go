@@ -156,7 +156,8 @@ func channelAppUserPermissions(resolved *ResolvedChannelApp, userID, channelID s
 		WorldRole:        member.Role,
 		CanManageWorld:   member.Role == model.WorldRoleOwner || member.Role == model.WorldRoleAdmin || pm.CanWithSystemRole(userID, pm.PermModAdmin),
 		CanManageChannel: CanManageChannelAppInstances(userID, channelID),
-		CanSendMessage:   pm.CanWithChannelRole(userID, channelID, pm.PermFuncChannelTextSend, pm.PermFuncChannelTextSendAll),
+		CanSendMessage: pm.CanWithChannelRole(userID, channelID, pm.PermFuncChannelTextSend, pm.PermFuncChannelTextSendAll) &&
+			ChannelDiscussionCheckSend(userID, channelID, false) == nil,
 	}, nil
 }
 
