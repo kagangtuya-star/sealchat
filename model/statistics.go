@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"log"
 	"time"
 
 	"gorm.io/gorm"
@@ -73,8 +74,9 @@ func runMessageStats(ctx context.Context, conn *gorm.DB, discussion bool, query 
 	if conn.Dialector.Name() != "sqlite" {
 		return query(conn.WithContext(ctx))
 	}
-	slot, timeout := statusStatsSlot, 30*time.Second
+	slot, timeout, op := statusStatsSlot, 30*time.Second, "message_status"
 	if discussion {
+		op = "discussion_stats"
 		timeout = 5 * time.Second
 		if pool, err := conn.DB(); err == nil && pool.Stats().MaxOpenConnections > 2 {
 			slot = discussionStatsSlot
@@ -82,13 +84,15 @@ func runMessageStats(ctx context.Context, conn *gorm.DB, discussion bool, query 
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	start := time.Now()
 	select {
 	case slot <- struct{}{}:
 		defer func() { <-slot }()
 	case <-ctx.Done():
+		log.Printf("SQLite op=%s queue=%s canceled before pool", op, time.Since(start))
 		return ctx.Err()
 	}
-	return query(conn.WithContext(ctx))
+	return withSQLiteTiming(ctx, conn, op, time.Since(start), query)
 }
 
 func messageStatusQuery(conn *gorm.DB) *gorm.DB {

@@ -207,7 +207,7 @@ func TestMessageStatisticsDiscardStaleDiscussion(t *testing.T) {
 	if err := conn.Callback().Raw().Before("gorm:raw").Register("test:revoke", func(tx *gorm.DB) {
 		if !injected && strings.Contains(tx.Statement.SQL.String(), "INTO discussion_message_stats") {
 			injected = true
-			if err := conn.Exec("UPDATE messages SET is_revoked=1 WHERE id='b'").Error; err != nil {
+			if err := tx.Session(&gorm.Session{NewDB: true}).Exec("UPDATE messages SET is_revoked=1 WHERE id='b'").Error; err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -233,7 +233,7 @@ func TestMessageStatisticsCalibration(t *testing.T) {
 	if err := conn.Callback().Raw().Before("gorm:raw").Register("test:interleave", func(tx *gorm.DB) {
 		if !injected && strings.HasPrefix(tx.Statement.SQL.String(), "UPDATE message_status_stats SET total_messages") {
 			injected = true
-			if err := conn.Exec(`INSERT INTO messages(id,ic_mode,visible_char_count) VALUES ('n','ooc',7)`).Error; err != nil {
+			if err := tx.Session(&gorm.Session{NewDB: true}).Exec(`INSERT INTO messages(id,ic_mode,visible_char_count) VALUES ('n','ooc',7)`).Error; err != nil {
 				t.Fatal(err)
 			}
 		}

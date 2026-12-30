@@ -323,9 +323,9 @@ func main() {
 	}
 
 	autoSave := func() {
-		walTicker := time.NewTicker(3 * 60 * time.Second)
+		walTimer := time.NewTimer(3 * time.Minute)
 		vacuumTicker := time.NewTicker(15 * time.Minute)
-		defer walTicker.Stop()
+		defer walTimer.Stop()
 		defer vacuumTicker.Stop()
 
 		idleSince := time.Now()
@@ -337,8 +337,9 @@ func main() {
 			select {
 			case <-ctx.Done():
 				return
-			case <-walTicker.C:
-				model.FlushWAL()
+			case <-walTimer.C:
+				model.CheckpointSQLite(ctx)
+				walTimer.Reset(3 * time.Minute)
 			case <-vacuumTicker.C:
 				if !model.IsSQLite() {
 					continue

@@ -334,6 +334,11 @@ func DBInit(cfg *utils.AppConfig) {
 		if err := initSQLiteMessageStats(db); err != nil {
 			log.Printf("初始化 SQLite 消息增量统计失败，回退到索引查询: %v", err)
 		}
+		if sqliteCfg.OptimizeOnInit {
+			if err := optimizeSQLiteIndexes(db); err != nil {
+				log.Printf("SQLite 索引统计维护失败: %v", err)
+			}
+		}
 		go func() {
 			if err := ensureSQLiteFTSManager(db); err != nil {
 				log.Printf("初始化消息全文索引失败: %v", err)
@@ -620,20 +625,6 @@ func SQLiteFTSReady() bool {
 	return sqliteFTSReady
 }
 
-func FlushWAL() {
-	if db == nil {
-		return
-	}
-	switch db.Dialector.(type) {
-	case *sqlite.Dialector: // SQLite 数据库，进行落盘
-	default:
-		return
-	}
-
-	_ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
-	_ = db.Exec("PRAGMA shrink_memory")
-}
-
 // VacuumSQLite 执行 SQLite VACUUM，通常用于空闲期空间整理。
 func VacuumSQLite() error {
 	if db == nil || !IsSQLite() {
@@ -698,9 +689,6 @@ func applySQLitePragmas(conn *gorm.DB, cfg utils.SQLiteConfig) {
 	conn.Exec("PRAGMA temp_store = memory")
 	if cfg.Synchronous != "" {
 		conn.Exec(fmt.Sprintf("PRAGMA synchronous = %s", strings.ToUpper(cfg.Synchronous)))
-	}
-	if cfg.OptimizeOnInit {
-		conn.Exec("PRAGMA optimize")
 	}
 }
 
