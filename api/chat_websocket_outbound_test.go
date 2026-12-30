@@ -4,13 +4,39 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"sync"
 	"testing"
 	"time"
 
+	fastws "github.com/fasthttp/websocket"
+
 	"sealchat/service/perfprofiler"
 )
+
+func TestWsSyncConnReadDiagnostics(t *testing.T) {
+	c := &WsSyncConn{}
+	for _, tc := range []struct {
+		err    error
+		reason string
+		code   int
+	}{
+		{&fastws.CloseError{Code: 1000, Text: "private"}, "peer_close", 1000},
+		{&fastws.CloseError{Code: 1006, Text: "private"}, "abnormal_close", 1006},
+		{os.ErrDeadlineExceeded, "read_timeout", 0},
+		{errors.New("private"), "read_failed", 0},
+	} {
+		if reason, code := c.readFailure(tc.err); reason != tc.reason || code != tc.code {
+			t.Fatal(reason, code)
+		}
+	}
+	_ = c.closeWithReason("idle_timeout")
+	_ = c.Close()
+	if reason, _ := c.readFailure(os.ErrDeadlineExceeded); reason != "idle_timeout" {
+		t.Fatal(reason)
+	}
+}
 
 type recordingWSOutboundSocket struct {
 	mu                sync.Mutex

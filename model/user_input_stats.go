@@ -418,15 +418,28 @@ func inputStatsTimeline(conn *gorm.DB, userID string, f InputStatsFilter, granul
 
 // UserInputStatsSessionMessages 获取用于团次分析的消息时间和字数列表
 func UserInputStatsSessionMessages(userID string, f InputStatsFilter) ([]InputStatsSessionMessage, error) {
-	return statsQuery(db, "input_sessions", func(c *gorm.DB) ([]InputStatsSessionMessage, error) {
+	result, err := UserInputStatsSessionsWithOverview(userID, f)
+	return result.Messages, err
+}
+
+type InputStatsSessionsResult struct {
+	Messages []InputStatsSessionMessage `json:"messages"`
+	Overview *InputStatsOverview        `json:"overview"`
+}
+
+// UserInputStatsSessionsWithOverview 让概览与团次分析使用同一批消息。
+func UserInputStatsSessionsWithOverview(userID string, f InputStatsFilter) (InputStatsSessionsResult, error) {
+	return statsQuery(db, "input_sessions", func(c *gorm.DB) (InputStatsSessionsResult, error) {
 		return inputStatsSessionMessages(c, userID, f)
 	})
 }
 
-func inputStatsSessionMessages(conn *gorm.DB, userID string, f InputStatsFilter) ([]InputStatsSessionMessage, error) {
+func inputStatsSessionMessages(conn *gorm.DB, userID string, f InputStatsFilter) (InputStatsSessionsResult, error) {
+	var acc typingSpeedAccumulator
 	msgs := make([]InputStatsSessionMessage, 0, inputStatsBatchSize)
 	err := scanInputStatsMessages(conn, userID, f, func(batch []inputStatsMessageRow) error {
 		for _, msg := range batch {
+			acc.add(msg.CreatedAt, msg.CharCount)
 			msgs = append(msgs, InputStatsSessionMessage{
 				ID:        msg.ID,
 				CreatedAt: msg.CreatedAt,
@@ -437,8 +450,8 @@ func inputStatsSessionMessages(conn *gorm.DB, userID string, f InputStatsFilter)
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return InputStatsSessionsResult{}, err
 	}
 
-	return msgs, nil
+	return InputStatsSessionsResult{Messages: msgs, Overview: acc.overview()}, nil
 }

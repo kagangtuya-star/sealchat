@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	fastws "github.com/fasthttp/websocket"
 	"github.com/gofiber/contrib/websocket"
 	"github.com/gofiber/fiber/v2"
 
@@ -30,6 +31,7 @@ type ApiMsgPayload struct {
 }
 
 var (
+	wsDiagnosticSeq        atomic.Uint64
 	errWSConnectionClosed  = errors.New("websocket connection closed")
 	errWSOutboundQueueFull = errors.New("websocket outbound queue full: slow consumer")
 )
@@ -84,6 +86,8 @@ type WsSyncConn struct {
 	*websocket.Conn
 	Mux sync.RWMutex
 
+	diagnosticID        uint64
+	closeReason         atomic.Pointer[string]
 	outbound            chan wsOutboundMessage
 	interactiveOutbound chan wsOutboundMessage
 	done                chan struct{}
@@ -111,6 +115,7 @@ func newChatConn(raw *websocket.Conn, queueSize int, qos *httpQoS) *WsSyncConn {
 		outboundSocket = raw
 	}
 	c := &WsSyncConn{
+		diagnosticID:        wsDiagnosticSeq.Add(1),
 		Conn:                raw,
 		qos:                 qos,
 		outbound:            make(chan wsOutboundMessage, queueSize),
@@ -221,7 +226,7 @@ func (c *WsSyncConn) enqueueOutbound(message wsOutboundMessage) error {
 		return errWSConnectionClosed
 	default:
 		perfprofiler.RecordWSReliableQueueFull(message.diagnosticTag == wsOutboundDiagnosticMessageCreateResponse)
-		_ = c.Close()
+		_ = c.closeWithReason("reliable_queue_full")
 		return errWSOutboundQueueFull
 	}
 }
@@ -253,7 +258,7 @@ func (c *WsSyncConn) enqueueInteractiveOutbound(message wsOutboundMessage) error
 		return errWSConnectionClosed
 	default:
 		perfprofiler.RecordWSReliableQueueFull(message.diagnosticTag == wsOutboundDiagnosticMessageCreateResponse)
-		_ = c.Close()
+		_ = c.closeWithReason("interactive_queue_full")
 		return errWSOutboundQueueFull
 	}
 }
@@ -331,7 +336,7 @@ func (c *WsSyncConn) outboundWriter() {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			log.Printf("[WS] outbound writer panic: %v\n%s", recovered, debug.Stack())
-			_ = c.Close()
+			_ = c.closeWithReason("writer_panic")
 		}
 	}()
 
@@ -427,7 +432,7 @@ func (c *WsSyncConn) outboundWriter() {
 			perfprofiler.RecordMessageResponseWrite(message.enqueuedAtNs)
 		}
 		if err != nil {
-			_ = c.Close()
+			_ = c.closeWithReason("write_failed")
 			return
 		}
 	}
@@ -458,11 +463,16 @@ func (c *WsSyncConn) writeOutboundMessage(message wsOutboundMessage) error {
 }
 
 func (c *WsSyncConn) Close() error {
+	return c.closeWithReason("server_close")
+}
+
+func (c *WsSyncConn) closeWithReason(reason string) error {
 	if c == nil {
 		return nil
 	}
 	var closeErr error
 	c.closeOnce.Do(func() {
+		c.closeReason.Store(&reason)
 		if c.done != nil {
 			close(c.done)
 		}
@@ -484,6 +494,36 @@ func (c *WsSyncConn) Close() error {
 		}()
 	})
 	return closeErr
+}
+
+func (c *WsSyncConn) readFailure(err error) (string, int) {
+	if reason := c.closeReason.Load(); reason != nil {
+		return *reason, 0
+	}
+	var closed *fastws.CloseError
+	var network net.Error
+	switch {
+	case errors.As(err, &closed):
+		if closed.Code == fastws.CloseAbnormalClosure {
+			return "abnormal_close", closed.Code
+		}
+		return "peer_close", closed.Code
+	case errors.As(err, &network) && network.Timeout():
+		return "read_timeout", 0
+	default:
+		return "read_failed", 0
+	}
+}
+
+// 只传入已匹配的路由名。池等待增量是全进程指标，不能当成本次请求的独占等待时间。
+func (c *WsSyncConn) logSlowDispatch(op string, start time.Time, waitCount int64, waitDuration time.Duration) {
+	elapsed := time.Since(start)
+	if elapsed < time.Second {
+		return
+	}
+	pool, _ := model.DBPoolStats()
+	log.Printf("[WS] slow_dispatch conn=%d op=%s elapsed=%s pool_in_use=%d pool_max=%d global_pool_wait_count_delta=%d global_pool_wait_delta=%s",
+		c.diagnosticID, op, elapsed, pool.InUse, pool.MaxOpenConnections, pool.WaitCount-waitCount, pool.WaitDuration-waitDuration)
 }
 
 // CloseAndWait lets the handler return only after socket writes and close have finished.
@@ -1312,7 +1352,7 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int, qos *h
 				for _, entry := range staleConns {
 					if _, deleted := connMap.LoadAndDelete(entry.conn); deleted {
 						log.Printf("[WS] 健康检查：关闭用户 %s 的僵尸连接（无心跳超 %d 秒）", userId, entry.timeoutSeconds)
-						entry.conn.Close()
+						entry.conn.closeWithReason("idle_timeout")
 						cleanedCount++
 						if collector := metrics.Get(); collector != nil {
 							collector.RecordConnectionClosed(userId)
@@ -1378,8 +1418,10 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int, qos *h
 			_ = c.CloseAndWait()
 		}()
 
+		lastFrame := time.Now()
 		// 设置pong处理器，收到pong时更新连接活跃状态
 		rawConn.SetPongHandler(func(appData string) error {
+			lastFrame = time.Now()
 			qos.pong(c.peer.Load(), appData, time.Now())
 			if curConnInfo != nil {
 				curConnInfo.LastAliveTime = time.Now().UnixMilli()
@@ -1417,8 +1459,7 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int, qos *h
 				}
 				payload := qos.ping(c.peer.Load())
 				if err := rawConn.WriteControl(websocket.PingMessage, payload, time.Now().Add(wsDataWriteTimeout)); err != nil {
-					log.Printf("WebSocket ping failed, closing connection: %v", err)
-					_ = c.Close()
+					_ = c.closeWithReason("ping_failed")
 					return
 				}
 			}
@@ -1426,10 +1467,13 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int, qos *h
 
 		for {
 			if _, msg, err = c.ReadMessage(); err != nil {
-				log.Println("[WS] read:", err)
+				reason, code := c.readFailure(err)
+				log.Printf("[WS] disconnected conn=%d authenticated=%t reason=%s code=%d last_frame_age=%s",
+					c.diagnosticID, curUser != nil, reason, code, time.Since(lastFrame))
 				// 解析错误或超时
 				break
 			}
+			lastFrame = time.Now()
 			setReadDeadline(curUser != nil)
 			if curConnInfo != nil {
 				curConnInfo.LastAliveTime = time.Now().UnixMilli()
@@ -1453,8 +1497,9 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int, qos *h
 						solved = true
 						break
 					}
-					fmt.Println("新客户端接入")
+					before, _ := model.DBPoolStats()
 					curUser, curConnInfo = clientEnter(c, gatewayMsg.Body, clientAddr)
+					c.logSlowDispatch("identify", lastFrame, before.WaitCount, before.WaitDuration)
 					if curUser == nil {
 						_ = c.Close()
 						return
@@ -1599,6 +1644,7 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int, qos *h
 				}
 				apiMsg := ApiMsgPayload{}
 				err := json.Unmarshal(msg, &apiMsg)
+				before, _ := model.DBPoolStats()
 				// A previous command may have switched channel; such app
 				// sessions are revoked before anything else runs.
 				channelAppSyncConnection(c, curConnInfo)
@@ -2020,6 +2066,9 @@ func websocketWorks(app *fiber.App, webUrl string, outboundQueueSize int, qos *h
 					case "auth.quick_login.deny":
 						apiWrap(ctx, msg, apiQuickLoginDeny)
 						solved = true
+					}
+					if solved {
+						c.logSlowDispatch(apiMsg.Api, lastFrame, before.WaitCount, before.WaitDuration)
 					}
 				}
 			}

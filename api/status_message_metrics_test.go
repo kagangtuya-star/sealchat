@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -14,6 +15,41 @@ import (
 	"sealchat/service/metrics"
 	"sealchat/utils"
 )
+
+func TestInputStatsSessionsCompatibility(t *testing.T) {
+	initOneBotAPITestEnv(t)
+	user := createOneBotTestUser(t, "stats-viewer", false, "")
+	app := fiber.New()
+	app.Get("/sessions", func(c *fiber.Ctx) error {
+		c.Locals("user", user)
+		return UserInputStatsSessions(c)
+	})
+	app.Get("/busy", func(c *fiber.Ctx) error {
+		return respondStatsError(c, model.ErrStatsBusy)
+	})
+	request := func(path string) *http.Response {
+		t.Helper()
+		res, err := app.Test(httptest.NewRequest(http.MethodGet, path, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { res.Body.Close() })
+		return res
+	}
+	var legacy []model.InputStatsSessionMessage
+	res := request("/sessions")
+	if err := json.NewDecoder(res.Body).Decode(&legacy); err != nil || res.StatusCode != http.StatusOK || legacy == nil || len(legacy) != 0 {
+		t.Fatal(res.StatusCode, legacy, err)
+	}
+	var bundle model.InputStatsSessionsResult
+	res = request("/sessions?withOverview=true")
+	if err := json.NewDecoder(res.Body).Decode(&bundle); err != nil || res.StatusCode != http.StatusOK || bundle.Messages == nil || bundle.Overview == nil || bundle.Overview.TotalMessages != 0 {
+		t.Fatal(res.StatusCode, bundle, err)
+	}
+	if res = request("/busy"); res.StatusCode != http.StatusTooManyRequests || res.Header.Get("Retry-After") != "3" {
+		t.Fatal(res.StatusCode, res.Header)
+	}
+}
 
 func TestStatusWebhookMessageMetrics(t *testing.T) {
 	initOneBotAPITestEnv(t)

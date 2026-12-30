@@ -241,12 +241,16 @@ func UserInputStatsSessions(c *fiber.Ctx) error {
 	}
 
 	f := parseStatsFilterParams(c)
-	msgs, err := model.UserInputStatsSessionMessages(u.ID, f)
+	result, err := model.UserInputStatsSessionsWithOverview(u.ID, f)
 	if err != nil {
 		return respondStatsError(c, err)
 	}
 
-	return c.Status(http.StatusOK).JSON(msgs)
+	c.Set("Cache-Control", "private, no-store")
+	if c.Query("withOverview") == "true" {
+		return c.JSON(result)
+	}
+	return c.JSON(result.Messages)
 }
 
 // UserInputStatsHeroesActiveDays 只返回当前用户有有效输入的自然日。

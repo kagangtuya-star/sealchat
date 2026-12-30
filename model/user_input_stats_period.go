@@ -57,6 +57,7 @@ type InputStatsPeriodQuery struct {
 	Start                  time.Time
 	End                    time.Time
 	DayLocation            *time.Location
+	DayBounds              []time.Time // 可选，查看者时区的自然日边界，含周期起止
 	ICMode                 string
 	ExcludeBotsAndDisabled bool
 }
@@ -107,15 +108,50 @@ func inputStatsPeriodAggregate(conn *gorm.DB, pq InputStatsPeriodQuery) (map[str
 	if loc == nil {
 		loc = time.Local
 	}
+	accs := map[string]*inputStatsPeriodAcc{}
+	table := inputStatsTable(conn, false)
+	if dailyStats.db == db && len(pq.DayBounds) >= 2 && pq.DayBounds[0].Equal(pq.Start) && pq.DayBounds[len(pq.DayBounds)-1].Equal(pq.End) {
+		if err := dailyStats.aggregate(conn, table, pq, accs); err != nil {
+			return nil, err
+		}
+	} else {
+		err := scanInputStatsPeriod(conn, table, pq, func(row inputStatsPeriodRow) {
+			acc := accs[row.UserID]
+			if acc == nil {
+				acc = &inputStatsPeriodAcc{}
+				accs[row.UserID] = acc
+			}
+			acc.speed.add(row.CreatedAt, row.CharCount)
+			y, m, d := row.CreatedAt.In(loc).Date()
+			if day := y*10000 + int(m)*100 + d; day != acc.lastDay {
+				acc.days++
+				acc.lastDay = day
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	out := make(map[string]*InputStatsPeriodTotals, len(accs))
+	for id, acc := range accs {
+		out[id] = &InputStatsPeriodTotals{
+			TotalChars:    acc.speed.totalChars,
+			TotalMessages: int64(acc.speed.msgCount),
+			TypingSpeed:   acc.speed.speed(),
+			ActiveMinutes: acc.speed.active.Minutes(),
+			ActiveDays:    acc.days,
+		}
+	}
+	return out, nil
+}
+
+func scanInputStatsPeriod(conn *gorm.DB, table string, pq InputStatsPeriodQuery, visit func(inputStatsPeriodRow)) error {
 	selectClause := "m.id, m.created_at, " + visibleCharCountExpr("m.visible_char_count") + " AS char_count, m.user_id"
 
 	// 沿用个人输入统计的消息过滤；排行榜周期使用严格的排他上界。
 	start := pq.Start.In(time.Local)
 	end := pq.End.In(time.Local)
 	f := InputStatsFilter{ICMode: pq.ICMode}
-	table := inputStatsTable(conn, false)
-
-	accs := map[string]*inputStatsPeriodAcc{}
 	var lastCreatedAt *time.Time
 	lastID := ""
 	for {
@@ -134,20 +170,10 @@ func inputStatsPeriodAggregate(conn *gorm.DB, pq InputStatsPeriodQuery) (map[str
 
 		var batch []inputStatsPeriodRow
 		if err := q.Find(&batch).Error; err != nil {
-			return nil, err
+			return err
 		}
 		for _, row := range batch {
-			acc := accs[row.UserID]
-			if acc == nil {
-				acc = &inputStatsPeriodAcc{}
-				accs[row.UserID] = acc
-			}
-			acc.speed.add(row.CreatedAt, row.CharCount)
-			y, m, d := row.CreatedAt.In(loc).Date()
-			if day := y*10000 + int(m)*100 + d; day != acc.lastDay {
-				acc.days++
-				acc.lastDay = day
-			}
+			visit(row)
 		}
 		if len(batch) < inputStatsBatchSize {
 			break
@@ -158,17 +184,7 @@ func inputStatsPeriodAggregate(conn *gorm.DB, pq InputStatsPeriodQuery) (map[str
 		lastID = last.ID
 	}
 
-	out := make(map[string]*InputStatsPeriodTotals, len(accs))
-	for id, acc := range accs {
-		out[id] = &InputStatsPeriodTotals{
-			TotalChars:    acc.speed.totalChars,
-			TotalMessages: int64(acc.speed.msgCount),
-			TypingSpeed:   acc.speed.speed(),
-			ActiveMinutes: acc.speed.active.Minutes(),
-			ActiveDays:    acc.days,
-		}
-	}
-	return out, nil
+	return nil
 }
 
 // SQLite 在开始接收请求前一次性建索引，避免运行中与聊天争用写锁。

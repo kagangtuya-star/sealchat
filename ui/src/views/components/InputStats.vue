@@ -149,9 +149,11 @@ const runningTimeValueRef = ref<HTMLElement | null>(null)
 const chartRef = ref<HTMLDivElement | null>(null)
 // Session chart
 const sessionChartRef = ref<HTMLDivElement | null>(null)
-let fetchAllRequestSeq = 0
-let sessionDataRequestSeq = 0
-let channelRequestSeq = 0
+let statsRequest: AbortController | undefined
+let channelRequest: AbortController | undefined
+let loadedKey = ''
+let loadedUntil = 0
+let refreshTimer: ReturnType<typeof setTimeout> | undefined
 let runningTimeResizeObserver: ResizeObserver | null = null
 
 const timelineChart = useECharts(chartRef, isDark, echarts)
@@ -211,9 +213,23 @@ const sessionChartSummary = computed(() => calcSessionSummary(sessions.value))
 const overviewRunningMinutes = computed(() => calcOccupiedWindowMinutes(sessionMessages.value, sessionThreshold.value))
 
 // === API calls ===
+function cancelRequests() {
+  clearTimeout(refreshTimer)
+  statsRequest?.abort()
+  channelRequest?.abort()
+  loading.value = false
+}
+
+function scheduleRefresh() {
+  cancelRequests()
+  if (!heroesOpen.value) refreshTimer = setTimeout(fetchAll, 150)
+}
+
 async function fetchAll() {
-  const requestId = ++fetchAllRequestSeq
-  const sessionRequestId = ++sessionDataRequestSeq
+  cancelRequests()
+  if (heroesOpen.value) return
+  statsRequest = new AbortController()
+  const { signal } = statsRequest
   loading.value = true
   loadError.value = ''
   const prevExpanded = expandedWorldId.value
@@ -222,37 +238,33 @@ async function fetchAll() {
     const headers = { Authorization: user.token }
     const params = queryParams.value
 
-    const ovRes = await api.get('api/v1/user/input-stats/overview', { headers, params })
-    if (requestId !== fetchAllRequestSeq) return
-    const wRes = await api.get('api/v1/user/input-stats/by-world', { headers, params })
-    if (requestId !== fetchAllRequestSeq) return
-    const tlRes = await api.get('api/v1/user/input-stats/timeline', { headers, params })
-    if (requestId !== fetchAllRequestSeq) return
-    const ssRes = await api.get('api/v1/user/input-stats/sessions', { headers, params })
-
-    if (requestId !== fetchAllRequestSeq) {
-      return
+    // 只复用当前组件已持有的个人结果，世界和频道名称始终重新校验可见性。
+    const key = JSON.stringify([user.info.id, params])
+    const wRes = await api.get('api/v1/user/input-stats/by-world', { headers, params, signal })
+    if (signal.aborted) return
+    if (!user.info.id || key !== loadedKey || Date.now() >= loadedUntil) {
+      const { data } = await api.get('api/v1/user/input-stats/sessions', {
+        headers, params: { ...params, withOverview: true }, signal,
+      })
+      if (signal.aborted) return
+      // 未升级的服务端忽略 withOverview，仍只返回消息数组。
+      const summary = Array.isArray(data)
+        ? (await api.get('api/v1/user/input-stats/overview', { headers, params, signal })).data
+        : data.overview
+      const tlRes = await api.get('api/v1/user/input-stats/timeline', { headers, params, signal })
+      if (signal.aborted) return
+      overview.value = summary
+      sessionMessages.value = Array.isArray(data) ? data : data.messages
+      timelineData.value = tlRes.data || []
+      loadedKey = key
+      loadedUntil = Date.now() + 15000
     }
-
-    overview.value = ovRes.data
     worldStats.value = wRes.data || []
-    timelineData.value = tlRes.data || []
-    if (sessionRequestId === sessionDataRequestSeq) {
-      sessionMessages.value = ssRes.data || []
-    }
 
     // Preserve expanded channel list — re-fetch if a world was expanded
-    if (prevExpanded) {
-      try {
-        const channelReqId = ++channelRequestSeq
-        const chRes = await api.get('api/v1/user/input-stats/by-channel', {
-          headers, params: { ...params, worldId: prevExpanded }
-        })
-        if (requestId !== fetchAllRequestSeq || channelReqId !== channelRequestSeq) {
-          return
-        }
-        channelStats.value = { ...channelStats.value, [prevExpanded]: chRes.data || [] }
-      } catch { /* keep old */ }
+    if (prevExpanded && expandedWorldId.value === prevExpanded && !channelStats.value[prevExpanded]) {
+      await fetchChannels(prevExpanded)
+      if (signal.aborted) return
     }
 
     // If opened with currentWorldId and first fetch, auto-select the world
@@ -265,40 +277,38 @@ async function fetchAll() {
     }
 
     await nextTick()
-    if (requestId !== fetchAllRequestSeq) {
-      return
-    }
+    if (signal.aborted) return
     renderChart()
     renderSessionChart()
   } catch (err: any) {
-    if (requestId === fetchAllRequestSeq) {
+    if (!signal.aborted) {
       loadError.value = err?.response?.status === 429 ? '统计繁忙，请稍后重试' : '统计加载失败，请稍后重试'
     }
   } finally {
-    if (requestId === fetchAllRequestSeq) {
+    if (!signal.aborted) {
       loading.value = false
     }
   }
 }
 
 async function fetchChannels(worldId: string) {
+  channelRequest?.abort()
   if (channelStats.value[worldId]) {
     expandedWorldId.value = expandedWorldId.value === worldId ? null : worldId
     return
   }
 
+  channelRequest = new AbortController()
+  const { signal } = channelRequest
   try {
-    const requestId = ++channelRequestSeq
     const headers = { Authorization: user.token }
     const params = { ...queryParams.value, worldId }
-    const res = await api.get('api/v1/user/input-stats/by-channel', { headers, params })
-    if (requestId !== channelRequestSeq) {
-      return
-    }
+    const res = await api.get('api/v1/user/input-stats/by-channel', { headers, params, signal })
+    if (signal.aborted) return
     channelStats.value = { ...channelStats.value, [worldId]: res.data || [] }
     expandedWorldId.value = worldId
-  } catch (err) {
-    console.error('fetch channel stats failed', err)
+  } catch {
+    if (!signal.aborted) loadError.value = '频道统计加载失败，请稍后重试'
   }
 }
 
@@ -665,14 +675,14 @@ function toggleChannelFilter(channelId: string, mode: 'include' | 'exclude') {
     selectedChannelIds.value = [channelId]
   }
   savePrefs()
-  fetchAll()
+  scheduleRefresh()
 }
 
 function resetChannelFilter() {
   filterChannelMode.value = 'none'
   selectedChannelIds.value = []
   savePrefs()
-  fetchAll()
+  scheduleRefresh()
 }
 
 // Channel filter note
@@ -696,7 +706,7 @@ onMounted(() => {
     selectedWorldIds.value = [props.currentWorldId]
   }
 
-  fetchAll()
+  scheduleRefresh()
   window.addEventListener('resize', handleResize)
   nextTick(() => {
     fitRunningTimeText()
@@ -713,6 +723,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  cancelRequests()
   if (heroesOpen.value) {
     void router.replace({ query: queryWithoutHeroes() })
   }
@@ -729,13 +740,22 @@ function handleResize() {
   fitRunningTimeText()
 }
 
-watch([activeTab, timeRange, customStart, customEnd], () => {
-  fetchAll()
+watch([activeTab, timeRange, customStart, customEnd], scheduleRefresh)
+
+watch(() => user.info.id, () => {
+  loadedKey = ''
+  overview.value = null
+  sessionMessages.value = []
+  timelineData.value = []
+  worldStats.value = []
+  channelStats.value = {}
+  expandedWorldId.value = null
+  scheduleRefresh()
 })
 
 watch(includeImported, () => {
   savePrefs()
-  fetchAll()
+  scheduleRefresh()
 })
 
 watch(overviewRunningMinutes, () => {
@@ -743,6 +763,7 @@ watch(overviewRunningMinutes, () => {
 })
 
 watch(heroesOpen, (open) => {
+  scheduleRefresh()
   if (open) return
   heroesEntryPushed = false
   // 统计视图在子视图期间被隐藏，返回后图表需要按可见尺寸重排。

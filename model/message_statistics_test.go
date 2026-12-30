@@ -152,6 +152,10 @@ func TestInputStatsPlansAndOverview(t *testing.T) {
 	if err != nil || reads != 1 || got.TotalChars != 40 || got.TotalMessages != 4 || got.RunningMinutes != 31 || got.TypingSpeed != 40.0/30.5 {
 		t.Fatalf("overview=%+v reads=%d err=%v", got, reads, err)
 	}
+	bundle, err := UserInputStatsSessionsWithOverview("u", f)
+	if err != nil || reads != 2 || len(bundle.Messages) != 4 || *bundle.Overview != *got {
+		t.Fatalf("bundle=%+v reads=%d err=%v", bundle, reads, err)
+	}
 	if err := db.Exec("DROP INDEX idx_msg_user_created_id").Error; err != nil {
 		t.Fatal(err)
 	}
@@ -178,6 +182,80 @@ func TestInputStatsSharedBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestInputStatsDailyReuse(t *testing.T) {
+	initMessageWhisperRecipientTestDB(t)
+	if err := initInputStatsDays(db); err != nil {
+		t.Fatal(err)
+	}
+	loc := time.FixedZone("viewer", 8*3600)
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, loc)
+	pq := InputStatsPeriodQuery{Start: start, End: start.AddDate(0, 0, 7), DayLocation: loc}
+	for i := 0; i <= 7; i++ {
+		pq.DayBounds = append(pq.DayBounds, start.AddDate(0, 0, i))
+	}
+	for i, d := range []time.Duration{23*time.Hour + 55*time.Minute, 24*time.Hour + 5*time.Minute, 24*time.Hour + 15*time.Minute, 6 * 24 * time.Hour} {
+		if err := db.Exec(`INSERT INTO messages(id, user_id, created_at, visible_char_count, ic_mode, is_deleted, is_revoked)
+			VALUES (?, 'u', ?, 10, 'ic', 0, 0)`, i, start.Add(d).Local()).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	scans := 0
+	if err := db.Callback().Query().After("gorm:query").Register("test:period_scan", func(tx *gorm.DB) {
+		if strings.Contains(tx.Statement.SQL.String(), "FROM messages AS m") {
+			scans++
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(q InputStatsPeriodQuery, wantScans int) InputStatsPeriodTotals {
+		t.Helper()
+		scans = 0
+		got, err := InputStatsPeriodAggregate(q)
+		if err != nil || scans != wantScans || got["u"] == nil {
+			t.Fatalf("scans=%d want=%d totals=%v err=%v", scans, wantScans, got, err)
+		}
+		q.DayBounds = nil
+		want, err := InputStatsPeriodAggregate(q)
+		if err != nil || *got["u"] != *want["u"] {
+			t.Fatalf("daily=%+v direct=%+v err=%v", got["u"], want["u"], err)
+		}
+		return *got["u"]
+	}
+	if got := check(pq, 1); got.ActiveDays != 3 || got.ActiveMinutes != 20 || got.TypingSpeed != 2 {
+		t.Fatal(got)
+	}
+	check(pq, 0)
+	day := pq
+	day.End, day.DayBounds = pq.DayBounds[1], pq.DayBounds[:2]
+	check(day, 0)
+	tx := db.Begin()
+	if err := tx.Exec("UPDATE messages SET is_revoked=1 WHERE id='0'").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback().Error; err != nil {
+		t.Fatal(err)
+	}
+	check(pq, 0)
+	if err := db.Exec("UPDATE messages SET created_at=?, visible_char_count=100 WHERE id='3'", start.Add(time.Hour).Local()).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got := check(pq, 2); got.TotalChars != 130 || got.ActiveDays != 2 {
+		t.Fatal(got)
+	}
+	for _, stmt := range []string{
+		"UPDATE messages SET is_imported=1 WHERE id='2'",
+		"UPDATE messages SET is_revoked=1 WHERE id='0'",
+		"DELETE FROM messages WHERE id='1'",
+	} {
+		if err := db.Exec(stmt).Error; err != nil {
+			t.Fatal(err)
+		}
+		check(pq, 1)
+	}
+	pq.ICMode = "ic"
+	check(pq, 1)
 }
 
 func TestMessageStatisticsIncremental(t *testing.T) {
@@ -318,6 +396,54 @@ func TestMessageStatisticsCalibration(t *testing.T) {
 		if err := readSQLiteStatus(conn, &result, at); err != nil || result.TotalMessages != 5 || result.OOCChars != 12 {
 			t.Fatal(result, err)
 		}
+	}
+}
+
+func BenchmarkInputStatsMonth(b *testing.B) {
+	conn := statsTestDB(b)
+	prev := dailyStats
+	b.Cleanup(func() { dailyStats = prev })
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local)
+	pq := InputStatsPeriodQuery{Start: start, End: start.AddDate(0, 0, 30), DayLocation: time.Local}
+	for i := 0; i <= 30; i++ {
+		pq.DayBounds = append(pq.DayBounds, start.AddDate(0, 0, i))
+	}
+	if err := conn.Exec("ALTER TABLE messages ADD COLUMN is_imported INTEGER DEFAULT 0").Error; err != nil {
+		b.Fatal(err)
+	}
+	if err := conn.Exec(`WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n<449999)
+		INSERT INTO messages(id,user_id,created_at,visible_char_count,is_revoked)
+		SELECT 'm'||n, 'u'||(n%100), datetime('2026-12-01','+'||(n/15000)||' days','+'||(n%15000)||' seconds')||?, 10, 0 FROM seq`,
+		start.Format("-07:00")).Error; err != nil {
+		b.Fatal(err)
+	}
+	if err := ensureInputStatsPeriodIndex(); err != nil {
+		b.Fatal(err)
+	}
+	if err := initInputStatsDays(conn); err != nil {
+		b.Fatal(err)
+	}
+	load := func(b *testing.B) {
+		got, err := InputStatsPeriodAggregate(pq)
+		if err != nil || len(got) != 100 || got["u0"].TotalMessages != 4500 || got["u0"].ActiveDays != 30 {
+			b.Fatalf("users=%d u0=%+v err=%v", len(got), got["u0"], err)
+		}
+	}
+	load(b)
+	for _, mode := range []string{"cold", "cached", "one_day_changed"} {
+		b.Run(mode, func(b *testing.B) {
+			for range b.N {
+				switch mode {
+				case "cold":
+					clear(dailyStats.entries)
+				case "one_day_changed":
+					if err := conn.Exec("UPDATE messages SET visible_char_count=visible_char_count+1 WHERE id='m449999'").Error; err != nil {
+						b.Fatal(err)
+					}
+				}
+				load(b)
+			}
+		})
 	}
 }
 

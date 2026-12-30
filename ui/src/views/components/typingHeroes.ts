@@ -94,7 +94,7 @@ export function currentTimezone(): string {
   }
 }
 
-export async function fetchTypingHeroesBoard(query: TypingHeroesQuery, zone = typingHeroesTimezone()): Promise<TypingHeroesBoard> {
+export async function fetchTypingHeroesBoard(query: TypingHeroesQuery, zone = typingHeroesTimezone(), signal?: AbortSignal): Promise<TypingHeroesBoard> {
   const params: Record<string, string | number> = {
     period: query.period,
     anchor: typingHeroesPeriodStart(query.period, query.anchor),
@@ -104,14 +104,14 @@ export async function fetchTypingHeroesBoard(query: TypingHeroesQuery, zone = ty
   }
   const timezone = zone.timezone
   if (timezone) params.timezone = timezone
-  const res = await api.get<TypingHeroesBoard>('api/v1/user/input-stats/heroes', { params })
+  const res = await api.get<TypingHeroesBoard>('api/v1/user/input-stats/heroes', { params, signal })
   return res.data
 }
 
-export async function fetchTypingHeroesActiveDays(month: string, scope: TypingHeroesScope, zone = typingHeroesTimezone()): Promise<string[]> {
+export async function fetchTypingHeroesActiveDays(month: string, scope: TypingHeroesScope, zone = typingHeroesTimezone(), signal?: AbortSignal): Promise<string[]> {
   const params: Record<string, string | number> = { month, scope, tzOffset: zone.tzOffset }
   if (zone.timezone) params.timezone = zone.timezone
-  const res = await api.get<{ month: string; days: string[] }>('api/v1/user/input-stats/heroes/active-days', { params })
+  const res = await api.get<{ month: string; days: string[] }>('api/v1/user/input-stats/heroes/active-days', { params, signal })
   return res.data.days
 }
 

@@ -335,6 +335,9 @@ func DBInit(cfg *utils.AppConfig) {
 		if err := initSQLiteMessageStats(db); err != nil {
 			log.Printf("初始化 SQLite 消息增量统计失败，回退到索引查询: %v", err)
 		}
+		if err := initInputStatsDays(db); err != nil {
+			log.Printf("初始化 SQLite 榜单日版本失败，回退到周期查询: %v", err)
+		}
 		if sqliteCfg.OptimizeOnInit {
 			if err := optimizeSQLiteIndexes(db); err != nil {
 				log.Printf("SQLite 索引统计维护失败: %v", err)
