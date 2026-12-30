@@ -28,6 +28,7 @@ var sqliteFTSReady bool
 var sqliteVacuumMu sync.Mutex
 var lastDBWriteUnixMilli atomic.Int64
 var sqliteDBFilePath atomic.Value
+var sqliteHistoryIndexesDB *gorm.DB
 
 const (
 	sqliteAutoVacuumNone        = 0
@@ -395,6 +396,7 @@ func ensureChatHistoryIndexes() error {
 				return err
 			}
 		}
+		sqliteHistoryIndexesDB = db
 	}
 	return nil
 }

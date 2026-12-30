@@ -549,8 +549,12 @@ func typingHeroesSnapshotGet(scope typingHeroesSnapshotRange, viewerID string, n
 	}
 	if entry != nil {
 		typingHeroesCache.Unlock()
-		<-entry.ready
-		return entry.snap, entry.err
+		select {
+		case <-entry.ready:
+			return entry.snap, entry.err
+		case <-time.After(15 * time.Second):
+			return nil, ErrTypingHeroesBusy
+		}
 	}
 	entry = &typingHeroesCacheEntry{ready: make(chan struct{})}
 	typingHeroesCacheEvictLocked()
@@ -641,11 +645,8 @@ func buildTypingHeroesSnapshot(scope typingHeroesSnapshotRange) (*typingHeroesSn
 	}
 	totals, err := model.InputStatsPeriodAggregate(model.InputStatsPeriodQuery{
 		Start: scope.start, End: scope.end, DayLocation: scope.loc, ICMode: icMode,
+		ExcludeBotsAndDisabled: true,
 	})
-	if err != nil {
-		return nil, err
-	}
-	excludedUsers, err := model.InputStatsExcludedUserIDs()
 	if err != nil {
 		return nil, err
 	}
@@ -654,9 +655,6 @@ func buildTypingHeroesSnapshot(scope typingHeroesSnapshotRange) (*typingHeroesSn
 		ranked:      map[TypingHeroesMetric][]typingHeroesRankRow{},
 		position:    map[TypingHeroesMetric]map[string]int{},
 		generatedAt: time.Now(),
-	}
-	for id := range excludedUsers {
-		delete(totals, id)
 	}
 
 	seed := fmt.Sprintf("%s|%s", scope.cacheKey(), "typing-heroes")

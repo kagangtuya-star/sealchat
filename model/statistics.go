@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 
@@ -65,34 +66,56 @@ func CountMessages() (int64, error) {
 }
 
 var (
-	discussionStatsSlot = make(chan struct{}, 1)
-	statusStatsSlot     = make(chan struct{}, 1)
+	messageStatsSlot = make(chan struct{}, 1)
+	ErrStatsBusy     = errors.New("message statistics busy")
 )
 
-// 先排队再取连接；小池共用一个名额，避免统计占满所有业务连接。
 func runMessageStats(ctx context.Context, conn *gorm.DB, discussion bool, query func(*gorm.DB) error) error {
+	if discussion {
+		return runStats(ctx, conn, "discussion_stats", 5*time.Second, query)
+	}
+	return runStats(ctx, conn, "message_status", 30*time.Second, query)
+}
+
+func statsQuery[T any](conn *gorm.DB, op string, query func(*gorm.DB) (T, error)) (result T, err error) {
+	err = runStats(conn.Statement.Context, conn, op, 15*time.Second, func(c *gorm.DB) error {
+		var e error
+		result, e = query(c)
+		return e
+	})
+	return result, err
+}
+
+// SQLite 所有重型消息统计共享一个名额；排队不占连接，整个分页过程共用一个截止时间。
+func runStats(ctx context.Context, conn *gorm.DB, op string, timeout time.Duration, query func(*gorm.DB) error) error {
 	if conn.Dialector.Name() != "sqlite" {
 		return query(conn.WithContext(ctx))
-	}
-	slot, timeout, op := statusStatsSlot, 30*time.Second, "message_status"
-	if discussion {
-		op = "discussion_stats"
-		timeout = 5 * time.Second
-		if pool, err := conn.DB(); err == nil && pool.Stats().MaxOpenConnections > 2 {
-			slot = discussionStatsSlot
-		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	start := time.Now()
+	wait := time.NewTimer(2 * time.Second)
+	defer wait.Stop()
 	select {
-	case slot <- struct{}{}:
-		defer func() { <-slot }()
+	case messageStatsSlot <- struct{}{}:
+		defer func() { <-messageStatsSlot }()
+	case <-wait.C:
+		log.Printf("SQLite op=%s queue=%s busy before pool", op, time.Since(start))
+		return ErrStatsBusy
 	case <-ctx.Done():
 		log.Printf("SQLite op=%s queue=%s canceled before pool", op, time.Since(start))
 		return ctx.Err()
 	}
-	return withSQLiteTiming(ctx, conn, op, time.Since(start), query)
+	var err error
+	if _, inTx := conn.Statement.ConnPool.(gorm.TxCommitter); inTx {
+		err = query(conn.WithContext(ctx))
+	} else {
+		err = withSQLiteTiming(ctx, conn, op, time.Since(start), query)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 func messageStatusQuery(conn *gorm.DB) *gorm.DB {
@@ -187,6 +210,12 @@ func CountWorldMessages(conn *gorm.DB, worldIDs []string) ([]WorldMessageStatist
 	if len(worldIDs) == 0 {
 		return nil, nil
 	}
+	return statsQuery(conn, "admin_world_stats", func(c *gorm.DB) ([]WorldMessageStatistics, error) {
+		return countWorldMessages(c, worldIDs)
+	})
+}
+
+func countWorldMessages(conn *gorm.DB, worldIDs []string) ([]WorldMessageStatistics, error) {
 	lenExpr := visibleCharCountExpr("m.visible_char_count")
 	modeExpr := "LOWER(COALESCE(NULLIF(m.ic_mode, ''), 'ic'))"
 	lastActiveExpr := "MAX(m.created_at) AS last_message_at"
@@ -210,7 +239,7 @@ func CountWorldMessages(conn *gorm.DB, worldIDs []string) ([]WorldMessageStatist
 				"COALESCE(SUM(CASE WHEN "+modeExpr+" = 'ooc' THEN "+lenExpr+" ELSE 0 END), 0) AS ooc_chars, "+
 				lastActiveExpr,
 		).
-		Joins("JOIN messages m ON m.channel_id = c.id").
+		Joins(worldStatsMessageJoin(conn)).
 		Where("c.world_id IN ? AND c.is_private = ? AND c.status IN ? AND m.is_deleted = ?",
 			worldIDs, false, []string{ChannelStatusActive, ChannelStatusArchived}, false).
 		Group("c.world_id").

@@ -301,6 +301,9 @@ func AdminWorldStatistics(c *fiber.Ctx) error {
 		SortBy:   c.Query("sortBy"),
 		Order:    c.Query("order"),
 	}, countOnlineUsersByWorld)
+	if statsBusy(err) {
+		return respondStatsError(c, err)
+	}
 	if err != nil {
 		log.Printf("获取世界统计失败: %v", err)
 		return fiber.NewError(http.StatusInternalServerError, "获取世界统计失败")

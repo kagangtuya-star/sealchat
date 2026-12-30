@@ -116,6 +116,70 @@ func TestMessageStatisticsPoolBudget(t *testing.T) {
 	}
 }
 
+func TestInputStatsPlansAndOverview(t *testing.T) {
+	initMessageWhisperRecipientTestDB(t)
+	if err := ensureInputStatsPeriodIndex(); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local)
+	f := InputStatsFilter{StartTime: &start}
+	personal := buildInputStatsMessageQuery(db, "u", f, "m.id, m.created_at").
+		Where("(m.created_at, m.id) > (?, ?)", start, "id").Order("m.created_at, m.id")
+	period := applyInputStatsMessageRules(db.Table(inputStatsTable(db, false)).Select("m.id"), f, "m.").
+		Where("m.created_at < ?", start.AddDate(0, 1, 0)).Order("m.created_at, m.id")
+	world := worldStatsMessageQuery(db, "w", false).Select("m.id")
+	for index, query := range map[string]*gorm.DB{
+		"idx_msg_user_created_id (user_id=?":            personal,
+		"idx_messages_created_at (created_at>":          period,
+		"idx_messages_channel_created_at (channel_id=?": world,
+	} {
+		plan := statsPlan(t, db, query)
+		if !strings.Contains(plan, index) || strings.Contains(plan, "idx_msg_deleted") {
+			t.Fatal(index, plan)
+		}
+	}
+	for i, d := range []time.Duration{0, 30 * time.Minute, 61 * time.Minute, 61*time.Minute + 30*time.Second} {
+		if err := db.Exec(`INSERT INTO messages(id, user_id, created_at, visible_char_count, is_deleted, is_revoked)
+			VALUES (?, 'u', ?, 10, 0, 0)`, i, start.Add(d)).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	reads := 0
+	if err := db.Callback().Query().Before("gorm:query").Register("test:input_read", func(*gorm.DB) { reads++ }); err != nil {
+		t.Fatal(err)
+	}
+	got, err := UserInputStatsOverall("u", f)
+	if err != nil || reads != 1 || got.TotalChars != 40 || got.TotalMessages != 4 || got.RunningMinutes != 31 || got.TypingSpeed != 40.0/30.5 {
+		t.Fatalf("overview=%+v reads=%d err=%v", got, reads, err)
+	}
+	if err := db.Exec("DROP INDEX idx_msg_user_created_id").Error; err != nil {
+		t.Fatal(err)
+	}
+	if again, err := UserInputStatsOverall("u", f); err != nil || *again != *got {
+		t.Fatal(again, err)
+	}
+}
+
+func TestInputStatsSharedBudget(t *testing.T) {
+	conn := statsTestDB(t)
+	pool, _ := conn.DB()
+	pool.SetMaxOpenConns(4)
+	err := runMessageStats(t.Context(), conn, false, func(*gorm.DB) error {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+		defer cancel()
+		if _, err := CountWorldMessageStats(conn.WithContext(ctx), "w", false); err != context.DeadlineExceeded {
+			t.Fatalf("world did not queue: %v", err)
+		}
+		if pool.Stats().InUse != 1 || pool.Stats().OpenConnections != 1 {
+			t.Fatalf("queued stats acquired a connection: %+v", pool.Stats())
+		}
+		return conn.Exec("SELECT 1").Error
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMessageStatisticsIncremental(t *testing.T) {
 	conn := statsTestDB(t)
 	addStatsIndexes(t, conn)

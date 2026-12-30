@@ -83,6 +83,7 @@ const isDark = computed(() => {
 
 // === State ===
 const loading = ref(false)
+const loadError = ref('')
 const activeTab = ref<'all' | 'ic' | 'ooc'>('all')
 const timeRange = ref<'all' | '7d' | '30d' | 'custom'>('30d')
 const customStart = ref<number | null>(null)
@@ -214,18 +215,20 @@ async function fetchAll() {
   const requestId = ++fetchAllRequestSeq
   const sessionRequestId = ++sessionDataRequestSeq
   loading.value = true
+  loadError.value = ''
   const prevExpanded = expandedWorldId.value
   channelStats.value = {}
   try {
     const headers = { Authorization: user.token }
     const params = queryParams.value
 
-    const [ovRes, wRes, tlRes, ssRes] = await Promise.all([
-      api.get('api/v1/user/input-stats/overview', { headers, params }),
-      api.get('api/v1/user/input-stats/by-world', { headers, params }),
-      api.get('api/v1/user/input-stats/timeline', { headers, params }),
-      api.get('api/v1/user/input-stats/sessions', { headers, params }),
-    ])
+    const ovRes = await api.get('api/v1/user/input-stats/overview', { headers, params })
+    if (requestId !== fetchAllRequestSeq) return
+    const wRes = await api.get('api/v1/user/input-stats/by-world', { headers, params })
+    if (requestId !== fetchAllRequestSeq) return
+    const tlRes = await api.get('api/v1/user/input-stats/timeline', { headers, params })
+    if (requestId !== fetchAllRequestSeq) return
+    const ssRes = await api.get('api/v1/user/input-stats/sessions', { headers, params })
 
     if (requestId !== fetchAllRequestSeq) {
       return
@@ -267,9 +270,9 @@ async function fetchAll() {
     }
     renderChart()
     renderSessionChart()
-  } catch (err) {
+  } catch (err: any) {
     if (requestId === fetchAllRequestSeq) {
-      console.error('fetch input stats failed', err)
+      loadError.value = err?.response?.status === 429 ? '统计繁忙，请稍后重试' : '统计加载失败，请稍后重试'
     }
   } finally {
     if (requestId === fetchAllRequestSeq) {
@@ -904,7 +907,11 @@ const currentWorldName = computed(() => {
     </div>
 
     <!-- Loading -->
-    <n-spin :show="loading">
+    <n-alert v-if="loadError" type="warning">
+      {{ loadError }}
+      <n-button text @click="fetchAll">{{ t('inputStats.heroes.retry') }}</n-button>
+    </n-alert>
+    <n-spin v-show="!loadError" :show="loading">
       <!-- Overview -->
       <div class="overview-cards" v-if="overview">
         <div class="stat-card">
