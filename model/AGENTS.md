@@ -219,6 +219,13 @@ Batch equivalent writes when business semantics are unchanged. Avoid per-window/
 
 The following optimizations are intentional and should not be casually reverted.
 
+### SQLite message statistics
+
+- Check `EXPLAIN QUERY PLAN` with real bound parameters and no `sqlite_stat1`. Channel queries must seek by `channel_id`, not scan a boolean index. Match partial-index predicates exactly and handle missing indexes.
+- Maintain derived counts in the message transaction, including bulk writes and rollbacks. Reconcile from a consistent snapshot without holding a writer or overwriting concurrent changes. Never cache viewer-specific access or private replies in shared summaries.
+- Bound background work before acquiring a connection. Reuse the pinned connection, distinguish pool wait from execution, and schedule the next run after completion. Keep periodic WAL checkpoints `PASSIVE`; reserve `TRUNCATE` for backups.
+- Verify with `go test ./model -run 'TestMessageStatistics|TestSQLiteMaintenance'`; for scale checks add `-bench BenchmarkMessageStatisticsMillion -benchtime=1x`.
+
 ### Digest windows
 
 Digest recording uses seven supported windows, but database writes are batched.
