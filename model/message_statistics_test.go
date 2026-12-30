@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -21,9 +22,11 @@ func statsTestDB(t testing.TB) *gorm.DB {
 	}
 	pool.SetMaxOpenConns(1)
 	prev := db
+	prevStats := sqliteStatsDB
 	db = conn
 	t.Cleanup(func() {
 		db = prev
+		sqliteStatsDB = prevStats
 		pool.Close()
 	})
 	for _, sql := range []string{
@@ -110,5 +113,192 @@ func TestMessageStatisticsPoolBudget(t *testing.T) {
 	})
 	if err != context.Canceled {
 		t.Fatal(err)
+	}
+}
+
+func TestMessageStatisticsIncremental(t *testing.T) {
+	conn := statsTestDB(t)
+	addStatsIndexes(t, conn)
+	if err := initSQLiteMessageStats(conn); err != nil {
+		t.Fatal(err)
+	}
+	if plan := statsPlan(t, conn, sqliteDiscussionQuery(conn, []string{"c", "other"})); strings.Contains(plan, "idx_msg_deleted") ||
+		strings.Contains(plan, "SCAN m\n") || strings.Count(plan, "idx_messages_channel_created_at (channel_id=?)") != 2 {
+		t.Fatal(plan)
+	}
+	check := func() {
+		t.Helper()
+		var direct MessageStatusStats
+		if err := messageStatusQuery(conn).Scan(&direct).Error; err != nil {
+			t.Fatal(err)
+		}
+		direct.ICMessages = direct.TotalMessages - direct.OOCMessages
+		direct.ICChars = direct.TotalChars - direct.OOCChars
+		got, err := CountMessageStatusStats(t.Context())
+		if err != nil || *got != direct {
+			t.Fatalf("status: %+v, want %+v: %v", got, direct, err)
+		}
+		ids := []string{"c", "other"}
+		var want []DiscussionMessageStats
+		if err := discussionMessageQuery(conn, ids).Find(&want).Error; err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			rows, err := CountDiscussionMessages(ids)
+			if err != nil || len(rows) != len(want) {
+				t.Fatalf("rows: %+v, want %+v: %v", rows, want, err)
+			}
+			for i, row := range rows {
+				w := want[i]
+				if row.ChannelID != w.ChannelID || row.Total != w.Total || row.LastID != w.LastID || row.Nickname != w.Nickname {
+					t.Fatalf("got %+v, want %+v", row, w)
+				}
+			}
+		}
+	}
+	check()
+	check()
+	for _, sql := range []string{
+		`INSERT INTO users(id,nickname) VALUES ('u','first')`,
+		`INSERT INTO messages(id,channel_id,created_at,ic_mode,visible_char_count,user_id) VALUES
+			('z','c','2026-01-01','Ooc',17,'u'), ('x','c','2025-01-01','ic',11,'u'), ('t','other','2026-01-01','ic',1,NULL)`,
+		`UPDATE users SET nickname='renamed'`,
+		`UPDATE messages SET is_revoked=1 WHERE id='z'`,
+		`UPDATE messages SET is_revoked=NULL, is_whisper=1 WHERE id='z'`,
+		`UPDATE messages SET is_whisper=0, channel_id='other', ic_mode='IC', visible_char_count=-5 WHERE id='z'`,
+		`UPDATE messages SET is_deleted=1 WHERE channel_id='c'`,
+		`UPDATE messages SET is_deleted=0, visible_char_count=10 WHERE channel_id='c'`,
+		`UPDATE messages SET created_at='2027-01-01' WHERE id='a'`,
+		`DELETE FROM messages WHERE id IN ('a','z')`,
+	} {
+		if err := conn.Exec(sql).Error; err != nil {
+			t.Fatal(err)
+		}
+		check()
+	}
+	tx := conn.Begin()
+	if err := tx.Exec("DELETE FROM messages").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback().Error; err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if err := conn.Exec("DROP TRIGGER msg_stats_delete_v1").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Exec("DELETE FROM messages WHERE channel_id='c'").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := initSQLiteMessageStats(conn); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	check()
+}
+
+func TestMessageStatisticsDiscardStaleDiscussion(t *testing.T) {
+	conn := statsTestDB(t)
+	addStatsIndexes(t, conn)
+	if err := initSQLiteMessageStats(conn); err != nil {
+		t.Fatal(err)
+	}
+	injected := false
+	if err := conn.Callback().Raw().Before("gorm:raw").Register("test:revoke", func(tx *gorm.DB) {
+		if !injected && strings.Contains(tx.Statement.SQL.String(), "INTO discussion_message_stats") {
+			injected = true
+			if err := conn.Exec("UPDATE messages SET is_revoked=1 WHERE id='b'").Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"b", "a", "a"} {
+		rows, err := CountDiscussionMessages([]string{"c"})
+		if err != nil || !injected || len(rows) != 1 || rows[0].LastID != want || (rows[0].Revision == 0) != (i == 2) {
+			t.Fatalf("round %d: %+v, %v", i, rows, err)
+		}
+	}
+}
+
+func TestMessageStatisticsCalibration(t *testing.T) {
+	conn := statsTestDB(t)
+	addStatsIndexes(t, conn)
+	if err := initSQLiteMessageStats(conn); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟一致快照读取结束、校准短写入之前提交的消息。
+	injected := false
+	if err := conn.Callback().Raw().Before("gorm:raw").Register("test:interleave", func(tx *gorm.DB) {
+		if !injected && strings.HasPrefix(tx.Statement.SQL.String(), "UPDATE message_status_stats SET total_messages") {
+			injected = true
+			if err := conn.Exec(`INSERT INTO messages(id,ic_mode,visible_char_count) VALUES ('n','ooc',7)`).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	var result MessageStatusStats
+	if err := readSQLiteStatus(conn, &result, now); err != nil || !injected || result.TotalMessages != 4 {
+		t.Fatal(result, err)
+	}
+	for _, at := range []time.Time{now, now.Add(25 * time.Hour), now.Add(26 * time.Hour)} {
+		if at.Equal(now.Add(25 * time.Hour)) {
+			if err := conn.Exec("UPDATE message_status_stats SET total_messages=99").Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := readSQLiteStatus(conn, &result, at); err != nil || result.TotalMessages != 5 || result.OOCChars != 12 {
+			t.Fatal(result, err)
+		}
+	}
+}
+
+func BenchmarkMessageStatisticsMillion(b *testing.B) {
+	conn := statsTestDB(b)
+	if err := conn.Exec(`WITH RECURSIVE data(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM data WHERE n<1000000)
+		INSERT INTO messages(id,channel_id,created_at,ic_mode,visible_char_count)
+		SELECT CAST(n AS TEXT), 'ch-' || (n % 1000), '2026-01-01', 'ic', 10 FROM data`).Error; err != nil {
+		b.Fatal(err)
+	}
+	addStatsIndexes(b, conn)
+	if err := initSQLiteMessageStats(conn); err != nil {
+		b.Fatal(err)
+	}
+	b.Run("calibrate", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			var result MessageStatusStats
+			if err := readSQLiteStatus(conn, &result, time.Now().AddDate(0, 0, i+1)); err != nil || result.TotalMessages != 1000004 || result.TotalChars != 10000008 {
+				b.Fatal(result, err)
+			}
+		}
+	})
+	if _, err := CountMessageStatusStats(b.Context()); err != nil {
+		b.Fatal(err)
+	}
+	b.Run("incremental", func(b *testing.B) {
+		for range b.N {
+			if result, err := CountMessageStatusStats(b.Context()); err != nil || result.TotalMessages != 1000004 {
+				b.Fatal(result, err)
+			}
+		}
+	})
+	for _, name := range []string{"cold_discussions", "warm_discussions"} {
+		b.Run(name, func(b *testing.B) {
+			for range b.N {
+				if name == "cold_discussions" {
+					if err := conn.Exec("DELETE FROM discussion_message_stats").Error; err != nil {
+						b.Fatal(err)
+					}
+				}
+				rows, err := CountDiscussionMessages([]string{"ch-1", "ch-2", "ch-3"})
+				if err != nil || len(rows) != 3 || rows[0].Total != 1000 {
+					b.Fatal(rows, err)
+				}
+			}
+		})
 	}
 }

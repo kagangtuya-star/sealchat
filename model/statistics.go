@@ -112,6 +112,9 @@ func messageStatusQuery(conn *gorm.DB) *gorm.DB {
 func CountMessageStatusStats(ctx context.Context) (*MessageStatusStats, error) {
 	var result MessageStatusStats
 	err := runMessageStats(ctx, db, false, func(conn *gorm.DB) error {
+		if sqliteStatsDB == db {
+			return readSQLiteStatus(conn, &result, time.Now())
+		}
 		return messageStatusQuery(conn).Scan(&result).Error
 	})
 	if err != nil {
@@ -125,6 +128,8 @@ func CountMessageStatusStats(ctx context.Context) (*MessageStatusStats, error) {
 type DiscussionMessageStats struct {
 	ChannelID                                                string
 	Total                                                    int64
+	LastID                                                   string
+	Revision                                                 int64
 	CreatedAt                                                time.Time
 	SenderIdentityName, SenderMemberName, Nickname, Username string
 }
@@ -140,14 +145,22 @@ func discussionMessageQuery(conn *gorm.DB, ids []string) *gorm.DB {
 	counts := visible().Select("channel_id, COUNT(*) AS total").Where("channel_id IN ?", ids).Group("channel_id")
 	last := visible().Select("id").Where("channel_id = totals.channel_id").Order("created_at DESC, id DESC").Limit(1)
 	return conn.Table("(?) AS totals", counts).
-		Select("totals.channel_id, totals.total, m.created_at, m.sender_identity_name, m.sender_member_name, u.nickname, u.username").
+		Select("totals.channel_id, totals.total, m.id AS last_id, m.created_at, m.sender_identity_name, m.sender_member_name, u.nickname, u.username").
 		Joins("JOIN messages m ON m.id = (?)", last).
 		Joins("LEFT JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL")
 }
 
 func CountDiscussionMessages(ids []string) ([]DiscussionMessageStats, error) {
 	var rows []DiscussionMessageStats
+	if len(ids) == 0 {
+		return rows, nil
+	}
 	err := runMessageStats(context.Background(), db, true, func(conn *gorm.DB) error {
+		if sqliteStatsDB == db {
+			var err error
+			rows, err = readSQLiteDiscussions(conn, ids)
+			return err
+		}
 		return discussionMessageQuery(conn, ids).Find(&rows).Error
 	})
 	return rows, err

@@ -331,6 +331,9 @@ func DBInit(cfg *utils.AppConfig) {
 	logPhase("索引与历史回填")
 
 	if IsSQLite() {
+		if err := initSQLiteMessageStats(db); err != nil {
+			log.Printf("初始化 SQLite 消息增量统计失败，回退到索引查询: %v", err)
+		}
 		go func() {
 			if err := ensureSQLiteFTSManager(db); err != nil {
 				log.Printf("初始化消息全文索引失败: %v", err)
