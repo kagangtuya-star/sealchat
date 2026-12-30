@@ -3,6 +3,7 @@ import { useAIStore } from '@/stores/ai';
 import { useUserStore } from '@/stores/user';
 import { useUtilsStore } from '@/stores/utils';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, withDefaults } from 'vue';
+import { useMediaQuery } from '@vueuse/core';
 import Avatar from '@/components/avatar.vue'
 import AvatarEditor from '@/components/AvatarEditor.vue'
 import PersonalAPIKeys from './PersonalAPIKeys.vue'
@@ -74,8 +75,12 @@ const emailCodeSending = ref(false);
 const emailCodeCountdown = ref(0);
 let emailCodeTimer: ReturnType<typeof setInterval> | null = null;
 const lastEmailForCode = ref('');
-const aiSettingsVisible = ref(false);
-const personalKeysVisible = ref(false);
+type UserProfileTab = 'profile' | 'ai' | 'mcp'
+
+const activeTab = ref<UserProfileTab>('profile');
+const bodyScrollRef = ref<HTMLElement | null>(null);
+const isCompactViewport = useMediaQuery('(max-width: 640px)');
+const aiSettingsLoaded = ref(false);
 const aiSettingsSaving = ref(false);
 const aiSettingsSource = ref<AIRunSource>('platform');
 const aiProfileDrafts = ref<UserAIProviderProfile[]>([]);
@@ -152,11 +157,22 @@ onMounted(async () => {
 watch(
   () => props.openAISettingsOnMount,
   (value) => {
-    if (value && !aiSettingsVisible.value) {
+    if (value) {
       void openAISettings()
     }
   },
 )
+
+watch(activeTab, (tab) => {
+  if (tab === 'ai' && !aiSettingsLoaded.value) {
+    void loadAISettings()
+  }
+  void nextTick(() => {
+    if (bodyScrollRef.value) {
+      bodyScrollRef.value.scrollTop = 0
+    }
+  })
+})
 
 const selectFile = async function () {
   let input = inputFileRef.value
@@ -285,7 +301,10 @@ const save = async (notify = true) => {
   profileClosing.value = true
   try {
     if (!await persistProfile()) {
-      if (profileSaveError.value) message.error(profileSaveError.value)
+      if (profileSaveError.value) {
+        activeTab.value = 'profile'
+        message.error(profileSaveError.value)
+      }
       return
     }
     if (profileDisposed) return
@@ -297,7 +316,7 @@ const save = async (notify = true) => {
 }
 
 const closeProfile = async () => {
-  if (!savedProfile.value) {
+  if (!savedProfile.value || !profileDirty.value) {
     emit('close')
     return
   }
@@ -433,18 +452,25 @@ const refreshAIProfileModels = async (profile: UserAIProviderProfile) => {
   }
 }
 
-const openAISettings = async () => {
-  aiSettingsVisible.value = true
+const loadAISettings = async () => {
   aiSettingsSource.value = aiStore.currentSource
   try {
     const settings = await aiStore.loadUserAISettings()
+    if (profileDisposed) return
     aiProfileDrafts.value = settings.profiles.map(cloneAIProfile)
     aiFeatureBindingDrafts.value = { ...settings.featureBindings }
+    aiSettingsLoaded.value = true
   } catch (error: any) {
+    if (profileDisposed) return
     aiProfileDrafts.value = []
     aiFeatureBindingDrafts.value = {}
     message.error(error?.response?.data?.message || error?.message || '加载 AI 设置失败')
   }
+}
+
+const openAISettings = async () => {
+  activeTab.value = 'ai'
+  await loadAISettings()
 }
 
 const addAIProfile = () => {
@@ -464,7 +490,6 @@ const saveAISettings = async () => {
       featureBindings: aiFeatureBindingDrafts.value,
     })
     aiStore.setSource(aiSettingsSource.value)
-    aiSettingsVisible.value = false
     message.success('AI 设置已保存')
   } catch (error: any) {
     message.error(error?.response?.data?.message || error?.message || '保存 AI 设置失败')
@@ -771,239 +796,493 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="pointer-events-auto relative border px-4 py-2 rounded-md sc-form-scroll" data-sc-ui="user-profile" style="min-width: 20rem; max-height: 80vh;">
-    <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
-      <div class="text-lg">{{ $t('userProfile.title') }}</div>
-      <div class="flex shrink-0 gap-2">
-        <n-button :disabled="profileClosing" @click="closeProfile">关闭</n-button>
-        <n-button type="primary" :loading="profileClosing" :disabled="!savedProfile" @click="save()">{{ $t('userProfile.save') }}</n-button>
+  <div class="pointer-events-auto relative sc-user-profile-shell" data-sc-ui="user-profile">
+    <header class="sc-user-profile__header">
+      <div class="sc-user-profile__heading">
+        <h2 class="sc-user-profile__title">{{ $t('userProfile.title') }}</h2>
+      </div>
+      <div class="sc-user-profile__actions">
+        <n-button size="small" :disabled="profileClosing" @click="closeProfile">关闭</n-button>
+        <n-button
+          v-if="activeTab === 'profile'"
+          size="small"
+          type="primary"
+          :loading="profileClosing"
+          :disabled="!savedProfile"
+          @click="save()"
+        >
+          {{ $t('userProfile.save') }}
+        </n-button>
+        <n-button
+          v-else-if="activeTab === 'ai'"
+          size="small"
+          type="primary"
+          :loading="aiSettingsSaving"
+          @click="saveAISettings"
+        >
+          保存 AI
+        </n-button>
+      </div>
+    </header>
+
+    <nav class="sc-user-profile__tabs" role="tablist" aria-label="个人设置分组">
+      <button
+        type="button"
+        role="tab"
+        class="sc-user-profile__tab"
+        :aria-selected="activeTab === 'profile'"
+        :class="{ 'is-active': activeTab === 'profile' }"
+        @click="activeTab = 'profile'"
+      >
+        基本资料
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="sc-user-profile__tab"
+        :aria-selected="activeTab === 'ai'"
+        :class="{ 'is-active': activeTab === 'ai' }"
+        @click="activeTab = 'ai'"
+      >
+        AI 设置
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="sc-user-profile__tab"
+        :aria-selected="activeTab === 'mcp'"
+        :class="{ 'is-active': activeTab === 'mcp' }"
+        @click="activeTab = 'mcp'"
+      >
+        API / MCP
+      </button>
+    </nav>
+
+    <div ref="bodyScrollRef" class="sc-user-profile__body sc-form-scroll">
+      <!-- Tab 1: Basic Profile & Account Security -->
+      <div v-if="activeTab === 'profile'" class="sc-user-profile__panel">
+        <n-text
+          class="sc-user-profile__status"
+          :type="profileSaveError ? 'error' : undefined"
+          depth="3"
+          aria-live="polite"
+        >
+          {{ profileSaveError || (!savedProfile ? '正在加载个人信息…' : profileSaving ? '正在保存…' : profileDirty ? '等待自动保存…' : '昵称与简介已保存（自动保存）') }}
+        </n-text>
+
+        <n-form
+          ref="formRef"
+          :model="model"
+          :label-placement="isCompactViewport ? 'top' : 'left'"
+          :label-width="isCompactViewport ? 'auto' : '72px'"
+          require-mark-placement="right-hanging"
+        >
+          <n-form-item :label="$t('userProfile.nickname')" path="inputValue">
+            <n-input v-model:value="model.nickname" :disabled="!savedProfile || profileClosing" placeholder="你的名字" />
+          </n-form-item>
+          <n-form-item :label="$t('userProfile.avatar')" path="inputValue">
+            <input type="file" ref="inputFileRef" @change="onFileChange" accept="image/*" class="input-file" />
+            <div v-if="!showEditor" class="avatar-upload-wrapper">
+              <Avatar :src="user.info.avatar" @click="selectFile"></Avatar>
+              <div class="avatar-upload-hint">点击头像上传</div>
+            </div>
+            <div v-else class="avatar-editor-container">
+              <AvatarEditor
+                :file="avatarFile"
+                @save="handleEditorSave"
+                @cancel="handleEditorCancel"
+              />
+            </div>
+          </n-form-item>
+          <n-form-item :label="$t('userProfile.brief')" path="textareaValue">
+            <n-input
+              v-model:value="model.brief"
+              :disabled="!savedProfile || profileClosing"
+              :placeholder="$t('userProfile.briefPlaceholder')"
+              type="textarea"
+              :autosize="{ minRows: 3, maxRows: 5 }"
+            />
+          </n-form-item>
+        </n-form>
+
+        <section class="sc-user-profile__section">
+          <h3 class="sc-user-profile__section-title">账号与安全</h3>
+
+          <div class="sc-user-profile__setting-row">
+            <div class="sc-user-profile__setting-text">
+              <div class="sc-user-profile__setting-label">登录密码</div>
+              <div class="sc-user-profile__setting-hint">前往密码重置页面修改当前账号密码</div>
+            </div>
+            <n-button size="small" secondary @click="passwordChange">修改密码</n-button>
+          </div>
+
+          <div v-if="emailAuthEnabled" class="sc-user-profile__setting-row">
+            <div class="sc-user-profile__setting-text">
+              <div class="sc-user-profile__setting-label">绑定邮箱</div>
+              <div class="sc-user-profile__setting-hint">
+                {{ user.info.email ? `当前已绑定：${user.info.email}` : '绑定邮箱后可用于登录与找回密码' }}
+              </div>
+            </div>
+            <n-button v-if="user.info.email" size="small" secondary @click="openEmailBind">更换邮箱</n-button>
+            <n-button v-else-if="!showEmailBind" size="small" secondary @click="openEmailBind">绑定邮箱</n-button>
+          </div>
+
+          <!-- 邮箱绑定表单 -->
+          <div v-if="showEmailBind" class="sc-user-profile__email-form">
+            <n-form
+              :label-placement="isCompactViewport ? 'top' : 'left'"
+              :label-width="isCompactViewport ? 'auto' : '84px'"
+            >
+              <n-form-item label="邮箱地址">
+                <n-input v-model:value="emailBindForm.email" placeholder="请输入邮箱地址" :input-props="{ type: 'email' }" />
+              </n-form-item>
+              <n-form-item v-if="captchaMode === 'local' && !captchaVerified" label="图形验证码">
+                <div class="sc-user-profile__inline-group">
+                  <n-input v-model:value="captchaInput" placeholder="请输入验证码" />
+                  <div
+                    class="sc-captcha-box rounded bg-gray-100 dark:bg-gray-700 flex items-center justify-center cursor-pointer"
+                    title="点击刷新"
+                    @click.prevent="reloadCaptchaImage"
+                  >
+                    <img v-if="captchaImageUrl" :src="captchaImageUrl" alt="captcha" class="sc-captcha-img" />
+                    <span v-else class="text-xs text-gray-500">加载中</span>
+                  </div>
+                  <n-button text size="tiny" :loading="captchaLoading" @click.prevent="reloadCaptchaImage">刷新</n-button>
+                </div>
+                <div v-if="captchaError" class="text-xs text-red-500 dark:text-red-400 mt-1">{{ captchaError }}</div>
+              </n-form-item>
+              <n-form-item v-else-if="captchaMode === 'turnstile' && !captchaVerified" label="人机验证">
+                <div class="w-full rounded border border-gray-200 dark:border-gray-600 py-2 flex items-center justify-center min-h-[90px]">
+                  <div ref="turnstileContainer" class="w-full flex items-center justify-center"></div>
+                </div>
+                <div class="flex justify-end mt-1">
+                  <n-button text size="tiny" :loading="turnstileLoading" @click.prevent="renderTurnstileWidget">刷新</n-button>
+                </div>
+                <div v-if="turnstileError" class="text-xs text-red-500 dark:text-red-400 mt-1">{{ turnstileError }}</div>
+              </n-form-item>
+              <n-form-item v-else-if="captchaMode === 'cap' && !captchaVerified" label="验证码验证">
+                <div class="w-full">
+                  <div ref="capContainer" class="w-full"></div>
+                </div>
+                <div class="flex justify-end mt-1">
+                  <n-button text size="tiny" :loading="capLoading" @click.prevent="resetCapWidget">刷新</n-button>
+                </div>
+                <div v-if="capError" class="text-xs text-red-500 dark:text-red-400 mt-1">{{ capError }}</div>
+              </n-form-item>
+              <n-form-item label="邮箱验证码">
+                <div class="sc-user-profile__inline-group">
+                  <n-input v-model:value="emailBindForm.code" placeholder="请输入验证码" maxlength="6" />
+                  <n-button
+                    type="primary"
+                    :loading="emailCodeSending"
+                    :disabled="emailCodeSending || emailCodeCountdown > 0"
+                    @click="sendBindEmailCode"
+                  >
+                    {{ emailCodeSending ? '发送中...' : (emailCodeCountdown > 0 ? `${emailCodeCountdown}s` : '发送验证码') }}
+                  </n-button>
+                </div>
+              </n-form-item>
+              <div class="sc-user-profile__email-actions">
+                <n-button size="small" @click="cancelEmailBind">取消</n-button>
+                <n-button size="small" type="primary" :loading="emailBindSubmitting" @click="confirmBindEmail">确认绑定</n-button>
+              </div>
+            </n-form>
+          </div>
+        </section>
+      </div>
+
+      <!-- Tab 2: AI Settings -->
+      <div v-else-if="activeTab === 'ai'" class="sc-user-profile__panel">
+        <n-spin :show="aiStore.profileLoading || aiSettingsSaving">
+          <div class="user-profile-ai">
+            <n-alert type="info" class="user-profile-ai__notice">
+              选择“我的 API”后，API Key 仅保存在当前浏览器，不会上传到 SealChat 服务器。AI 请求由当前浏览器直接发送到你填写的模型接口。
+            </n-alert>
+
+            <n-form label-placement="top">
+              <n-form-item label="AI 来源">
+                <n-radio-group v-model:value="aiSettingsSource">
+                  <n-space>
+                    <n-radio-button value="platform">平台 AI</n-radio-button>
+                    <n-radio-button value="user">我的 API</n-radio-button>
+                  </n-space>
+                </n-radio-group>
+              </n-form-item>
+            </n-form>
+
+            <div class="user-profile-ai__header">
+              <div class="user-profile-ai__title">自定义 Provider</div>
+              <n-button size="small" @click="addAIProfile">新增</n-button>
+            </div>
+
+            <div class="user-profile-ai__profiles">
+              <n-empty v-if="aiProfileDrafts.length === 0" description="暂无自定义 API 配置" />
+              <div v-for="(profile, index) in aiProfileDrafts" :key="profile.id || index" class="user-profile-ai__profile">
+                <div class="user-profile-ai__profile-head">
+                  <span>Provider {{ index + 1 }}</span>
+                  <n-space align="center" size="small">
+                    <n-switch v-model:value="profile.enabled" />
+                    <n-button text type="error" @click="removeAIProfile(profile.id)">删除</n-button>
+                  </n-space>
+                </div>
+                <div class="user-profile-ai__grid">
+                  <n-form-item label="名称">
+                    <n-input v-model:value="profile.name" placeholder="例如：DeepSeek Personal" />
+                  </n-form-item>
+                  <n-form-item label="Base URL">
+                    <n-input v-model:value="profile.baseUrl" placeholder="https://api.deepseek.com/v1" />
+                  </n-form-item>
+                  <n-form-item label="API Key">
+                    <n-input
+                      v-model:value="profile.apiKey"
+                      type="password"
+                      show-password-on="click"
+                      placeholder="仅保存在当前浏览器"
+                    />
+                  </n-form-item>
+                  <n-form-item label="当前模型">
+                    <div class="user-profile-ai__model-row">
+                      <n-select
+                        :value="profile.selectedModel || undefined"
+                        :options="profileModelOptions(profile)"
+                        filterable
+                        tag
+                        placeholder="选择或输入模型名"
+                        @update:value="updateProfileSelectedModel(profile, String($event || ''))"
+                      />
+                      <n-button
+                        quaternary
+                        circle
+                        :loading="aiProfileRefreshing[profile.id]"
+                        @click="refreshAIProfileModels(profile)"
+                      >
+                        <template #icon>
+                          <n-icon :component="Refresh" />
+                        </template>
+                      </n-button>
+                    </div>
+                  </n-form-item>
+                  <n-form-item label="模型列表">
+                    <n-input
+                      :value="formatModelsInput(profile)"
+                      placeholder="多个模型用英文逗号分隔"
+                      @update:value="updateProfileModels(profile, $event)"
+                    />
+                  </n-form-item>
+                </div>
+              </div>
+            </div>
+
+            <div class="user-profile-ai__header user-profile-ai__header--spaced">
+              <div class="user-profile-ai__title">功能模型</div>
+            </div>
+
+            <div class="user-profile-ai__bindings">
+              <n-empty v-if="aiFeatureModelOptions.length === 0" description="请先启用至少一个 Provider 并填写模型列表" />
+              <template v-else>
+                <n-form-item
+                  v-for="feature in AI_FEATURE_OPTIONS"
+                  :key="feature.key"
+                  :label="feature.label"
+                >
+                  <n-select
+                    :value="bindingValue(feature.key)"
+                    :options="aiFeatureModelOptions"
+                    filterable
+                    clearable
+                    placeholder="选择该功能使用的 Provider / Model"
+                    @update:value="updateFeatureBinding(feature.key, $event as string | null)"
+                  />
+                </n-form-item>
+              </template>
+            </div>
+          </div>
+        </n-spin>
+      </div>
+
+      <!-- Tab 3: Personal API Keys & MCP -->
+      <div v-else class="sc-user-profile__panel">
+        <PersonalAPIKeys embedded @close="closeProfile" />
       </div>
     </div>
-    <n-text class="block mb-4 text-xs" :type="profileSaveError ? 'error' : undefined" depth="3" aria-live="polite">
-      {{ profileSaveError || (!savedProfile ? '正在加载个人信息…' : profileSaving ? '正在保存…' : profileDirty ? '等待自动保存…' : '昵称与简介已保存（自动保存）') }}
-    </n-text>
-    <n-form ref="formRef" :model="model" label-placement="left" label-width="64px" require-mark-placement="right-hanging">
-      <n-form-item :label="$t('userProfile.nickname')" path="inputValue">
-        <n-input v-model:value="model.nickname" :disabled="!savedProfile || profileClosing" placeholder="你的名字" />
-      </n-form-item>
-      <n-form-item :label="$t('userProfile.avatar')" path="inputValue">
-        <input type="file" ref="inputFileRef" @change="onFileChange" accept="image/*" class="input-file" />
-        <div v-if="!showEditor" class="avatar-upload-wrapper">
-          <Avatar :src="user.info.avatar" @click="selectFile"></Avatar>
-          <div class="avatar-upload-hint">点击头像上传</div>
-        </div>
-        <div v-else class="avatar-editor-container">
-          <AvatarEditor
-            :file="avatarFile"
-            @save="handleEditorSave"
-            @cancel="handleEditorCancel"
-          />
-        </div>
-      </n-form-item>
-      <n-form-item :label="$t('userProfile.brief')" path="textareaValue">
-        <n-input v-model:value="model.brief" :disabled="!savedProfile || profileClosing" :placeholder="$t('userProfile.briefPlaceholder')" type="textarea" :autosize="{
-          minRows: 3,
-          maxRows: 5
-        }" />
-      </n-form-item>
-      <n-form-item :label="'其他'" path="textareaValue">
-        <div class="flex flex-col gap-2 w-full">
-          <n-button @click="passwordChange">修改密码</n-button>
-          <n-button @click="openAISettings">AI 设置</n-button>
-          <n-button @click="personalKeysVisible = !personalKeysVisible">个人API密钥 MCP设置</n-button>
-
-          <!-- 邮箱绑定区域 -->
-          <template v-if="emailAuthEnabled">
-            <div v-if="user.info.email" class="flex items-center gap-2 text-sm">
-              <span class="text-gray-500">已绑定邮箱：</span>
-              <span>{{ user.info.email }}</span>
-              <n-button size="tiny" quaternary @click="openEmailBind">更换</n-button>
-            </div>
-            <n-button v-else-if="!showEmailBind" @click="openEmailBind">
-              绑定邮箱
-            </n-button>
-          </template>
-        </div>
-      </n-form-item>
-
-      <!-- 邮箱绑定表单 -->
-      <template v-if="showEmailBind">
-        <n-form-item label="邮箱地址">
-          <n-input v-model:value="emailBindForm.email" placeholder="请输入邮箱地址" :input-props="{ type: 'email' }" />
-        </n-form-item>
-        <n-form-item v-if="captchaMode === 'local' && !captchaVerified" label="图形验证码">
-          <div class="flex w-full items-center gap-3">
-            <n-input v-model:value="captchaInput" placeholder="请输入验证码" />
-            <div class="sc-captcha-box rounded bg-gray-100 dark:bg-gray-700 flex items-center justify-center cursor-pointer"
-              title="点击刷新" @click.prevent="reloadCaptchaImage">
-              <img v-if="captchaImageUrl" :src="captchaImageUrl" alt="captcha" class="sc-captcha-img" />
-              <span v-else class="text-xs text-gray-500">加载中</span>
-            </div>
-            <n-button text size="tiny" :loading="captchaLoading" @click.prevent="reloadCaptchaImage">刷新</n-button>
-          </div>
-          <div v-if="captchaError" class="text-xs text-red-500 dark:text-red-400 mt-1">{{ captchaError }}</div>
-        </n-form-item>
-        <n-form-item v-else-if="captchaMode === 'turnstile' && !captchaVerified" label="人机验证">
-          <div class="w-full rounded border border-gray-200 dark:border-gray-600 py-2 flex items-center justify-center min-h-[90px]">
-            <div ref="turnstileContainer" class="w-full flex items-center justify-center"></div>
-          </div>
-          <div class="flex justify-end mt-1">
-            <n-button text size="tiny" :loading="turnstileLoading" @click.prevent="renderTurnstileWidget">刷新</n-button>
-          </div>
-          <div v-if="turnstileError" class="text-xs text-red-500 dark:text-red-400 mt-1">{{ turnstileError }}</div>
-        </n-form-item>
-        <n-form-item v-else-if="captchaMode === 'cap' && !captchaVerified" label="验证码验证">
-          <div class="w-full">
-            <div ref="capContainer" class="w-full"></div>
-          </div>
-          <div class="flex justify-end mt-1">
-            <n-button text size="tiny" :loading="capLoading" @click.prevent="resetCapWidget">刷新</n-button>
-          </div>
-          <div v-if="capError" class="text-xs text-red-500 dark:text-red-400 mt-1">{{ capError }}</div>
-        </n-form-item>
-        <n-form-item label="邮箱验证码">
-          <div class="flex w-full items-center gap-2">
-            <n-input v-model:value="emailBindForm.code" placeholder="请输入验证码" maxlength="6" />
-            <n-button type="primary" :loading="emailCodeSending"
-              :disabled="emailCodeSending || emailCodeCountdown > 0" @click="sendBindEmailCode">
-              {{ emailCodeSending ? '发送中...' : (emailCodeCountdown > 0 ? `${emailCodeCountdown}s` : '发送验证码') }}
-            </n-button>
-          </div>
-        </n-form-item>
-        <n-form-item label=" ">
-          <div class="flex gap-2">
-            <n-button @click="cancelEmailBind">取消</n-button>
-            <n-button type="primary" :loading="emailBindSubmitting" @click="confirmBindEmail">确认绑定</n-button>
-          </div>
-        </n-form-item>
-      </template>
-    </n-form>
-    <PersonalAPIKeys v-if="personalKeysVisible" @close="personalKeysVisible = false" />
-
-    <n-modal
-      v-model:show="aiSettingsVisible"
-      preset="card"
-      title="AI 设置"
-      class="sc-fluid-modal sc-fluid-modal--xwide"
-      :auto-focus="false"
-    >
-      <n-spin :show="aiStore.profileLoading || aiSettingsSaving">
-        <div class="user-profile-ai">
-          <n-alert type="info" class="user-profile-ai__notice">
-            选择“我的 API”后，API Key 仅保存在当前浏览器，不会上传到 SealChat 服务器。AI 请求由当前浏览器直接发送到你填写的模型接口。
-          </n-alert>
-
-          <n-form label-placement="top">
-            <n-form-item label="AI 来源">
-              <n-radio-group v-model:value="aiSettingsSource">
-                <n-space>
-                  <n-radio-button value="platform">平台 AI</n-radio-button>
-                  <n-radio-button value="user">我的 API</n-radio-button>
-                </n-space>
-              </n-radio-group>
-            </n-form-item>
-          </n-form>
-
-          <div class="user-profile-ai__header">
-            <div class="user-profile-ai__title">自定义 Provider</div>
-            <n-button size="small" @click="addAIProfile">新增</n-button>
-          </div>
-
-          <div class="user-profile-ai__profiles">
-            <n-empty v-if="aiProfileDrafts.length === 0" description="暂无自定义 API 配置" />
-            <div v-for="(profile, index) in aiProfileDrafts" :key="profile.id || index" class="user-profile-ai__profile">
-              <div class="user-profile-ai__profile-head">
-                <span>Provider {{ index + 1 }}</span>
-                <n-space align="center" size="small">
-                  <n-switch v-model:value="profile.enabled" />
-                  <n-button text type="error" @click="removeAIProfile(profile.id)">删除</n-button>
-                </n-space>
-              </div>
-              <div class="user-profile-ai__grid">
-                <n-form-item label="名称">
-                  <n-input v-model:value="profile.name" placeholder="例如：DeepSeek Personal" />
-                </n-form-item>
-                <n-form-item label="Base URL">
-                  <n-input v-model:value="profile.baseUrl" placeholder="https://api.deepseek.com/v1" />
-                </n-form-item>
-                <n-form-item label="API Key">
-                  <n-input
-                    v-model:value="profile.apiKey"
-                    type="password"
-                    show-password-on="click"
-                    placeholder="仅保存在当前浏览器"
-                  />
-                </n-form-item>
-                <n-form-item label="当前模型">
-                  <div class="user-profile-ai__model-row">
-                    <n-select
-                      :value="profile.selectedModel || undefined"
-                      :options="profileModelOptions(profile)"
-                      filterable
-                      tag
-                      placeholder="选择或输入模型名"
-                      @update:value="updateProfileSelectedModel(profile, String($event || ''))"
-                    />
-                    <n-button
-                      quaternary
-                      circle
-                      :loading="aiProfileRefreshing[profile.id]"
-                      @click="refreshAIProfileModels(profile)"
-                    >
-                      <template #icon>
-                        <n-icon :component="Refresh" />
-                      </template>
-                    </n-button>
-                  </div>
-                </n-form-item>
-                <n-form-item label="模型列表">
-                  <n-input
-                    :value="formatModelsInput(profile)"
-                    placeholder="多个模型用英文逗号分隔"
-                    @update:value="updateProfileModels(profile, $event)"
-                  />
-                </n-form-item>
-              </div>
-            </div>
-          </div>
-
-          <div class="user-profile-ai__header user-profile-ai__header--spaced">
-            <div class="user-profile-ai__title">功能模型</div>
-          </div>
-
-          <div class="user-profile-ai__bindings">
-            <n-empty v-if="aiFeatureModelOptions.length === 0" description="请先启用至少一个 Provider 并填写模型列表" />
-            <template v-else>
-              <n-form-item
-                v-for="feature in AI_FEATURE_OPTIONS"
-                :key="feature.key"
-                :label="feature.label"
-              >
-                <n-select
-                  :value="bindingValue(feature.key)"
-                  :options="aiFeatureModelOptions"
-                  filterable
-                  clearable
-                  placeholder="选择该功能使用的 Provider / Model"
-                  @update:value="updateFeatureBinding(feature.key, $event as string | null)"
-                />
-              </n-form-item>
-            </template>
-          </div>
-        </div>
-      </n-spin>
-
-      <template #footer>
-        <n-space justify="end">
-          <n-button @click="aiSettingsVisible = false">取消</n-button>
-          <n-button type="primary" :loading="aiSettingsSaving" @click="saveAISettings">保存</n-button>
-        </n-space>
-      </template>
-    </n-modal>
   </div>
 </template>
 
-<style lang="scss">
+<style lang="scss" scoped>
+.sc-user-profile-shell {
+  width: min(760px, calc(100vw - 32px));
+  max-width: 100%;
+  min-width: 0;
+  max-height: min(86vh, 86dvh, 820px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid var(--sc-border-mute, rgba(15, 23, 42, 0.14));
+  background-color: var(--sc-bg-surface, var(--n-color, #fff));
+  color: var(--sc-text-primary);
+  box-shadow:
+    0 20px 46px rgba(15, 23, 42, 0.18),
+    0 2px 12px rgba(15, 23, 42, 0.1);
+}
+
+.sc-user-profile__header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px 10px;
+}
+
+.sc-user-profile__heading {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.sc-user-profile__title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--sc-text-primary);
+}
+
+.sc-user-profile__actions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sc-user-profile__tabs {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--sc-border-mute, rgba(15, 23, 42, 0.12));
+}
+
+.sc-user-profile__tab {
+  position: relative;
+  border: 0;
+  background: transparent;
+  padding: 8px 12px 10px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--sc-text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.16s ease;
+}
+
+.sc-user-profile__tab:hover {
+  color: var(--sc-text-primary);
+}
+
+.sc-user-profile__tab.is-active {
+  color: var(--primary-color, var(--sc-text-primary));
+  font-weight: 600;
+}
+
+.sc-user-profile__tab.is-active::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background-color: var(--primary-color, currentColor);
+}
+
+.sc-user-profile__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: 16px 18px 20px;
+}
+
+.sc-user-profile__panel {
+  min-width: 0;
+}
+
+.sc-user-profile__status {
+  display: block;
+  margin-bottom: 14px;
+  font-size: 12px;
+}
+
+.sc-user-profile__section {
+  margin-top: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--sc-border-mute, rgba(15, 23, 42, 0.1));
+}
+
+.sc-user-profile__section-title {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--sc-text-primary);
+}
+
+.sc-user-profile__setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+}
+
+.sc-user-profile__setting-row + .sc-user-profile__setting-row {
+  border-top: 1px solid var(--sc-border-mute, rgba(15, 23, 42, 0.08));
+}
+
+.sc-user-profile__setting-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sc-user-profile__setting-label {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--sc-text-primary);
+}
+
+.sc-user-profile__setting-hint {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--sc-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.sc-user-profile__email-form {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--sc-border-mute, rgba(15, 23, 42, 0.12));
+  background-color: var(--sc-bg-elevated, transparent);
+}
+
+.sc-user-profile__inline-group {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sc-user-profile__email-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .input-file {
   display: none;
 }
@@ -1023,12 +1302,14 @@ onBeforeUnmount(() => {
 
 .avatar-editor-container {
   width: 100%;
+  min-width: 0;
 }
 
 .user-profile-ai {
   display: flex;
   flex-direction: column;
   gap: 1rem;
+  min-width: 0;
 }
 
 .user-profile-ai__notice {
@@ -1058,9 +1339,10 @@ onBeforeUnmount(() => {
 }
 
 .user-profile-ai__profile {
-  border: 1px solid var(--n-border-color, rgba(0, 0, 0, 0.12));
+  border: 1px solid var(--sc-border-mute, rgba(0, 0, 0, 0.12));
   border-radius: 8px;
   padding: 0.9rem;
+  min-width: 0;
 }
 
 .user-profile-ai__profile-head {
@@ -1085,14 +1367,60 @@ onBeforeUnmount(() => {
 }
 
 .user-profile-ai__bindings {
-  border: 1px solid var(--n-border-color, rgba(0, 0, 0, 0.12));
+  border: 1px solid var(--sc-border-mute, rgba(0, 0, 0, 0.12));
   border-radius: 8px;
   padding: 0.9rem;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 640px) {
+  .sc-user-profile-shell {
+    width: 100%;
+    max-width: 100%;
+    height: 100vh;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: none;
+    box-shadow: none;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .sc-user-profile__header {
+    padding: 12px 14px 8px;
+  }
+
+  .sc-user-profile__tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    padding: 0 8px;
+  }
+
+  .sc-user-profile__tab {
+    text-align: center;
+    padding: 8px 6px 10px;
+    font-size: 13px;
+  }
+
+  .sc-user-profile__body {
+    padding: 12px 14px 18px;
+  }
+
+  .sc-user-profile__setting-row {
+    flex-wrap: wrap;
+  }
+
+  .sc-user-profile__inline-group {
+    flex-wrap: wrap;
+  }
+
   .user-profile-ai__grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .user-profile-ai__profile,
+  .user-profile-ai__bindings {
+    padding: 0.75rem;
   }
 }
 </style>

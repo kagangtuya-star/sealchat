@@ -1719,16 +1719,9 @@ const handleArchivePageSizeChange = (pageSize: number) => {
   backdrop-filter: blur(2px) saturate(108%);
 }
 
-.world-lobby-overlay--profile :deep(.sc-form-scroll) {
-  width: min(680px, calc(100vw - 36px));
-  max-width: 680px;
-  max-height: min(88vh, calc(100vh - 36px));
-  overflow: auto;
-  background-color: var(--sc-bg-surface);
-  border: 1px solid var(--sc-border-mute);
-  box-shadow:
-    0 20px 46px rgba(15, 23, 42, 0.2),
-    0 2px 12px rgba(15, 23, 42, 0.12);
+.world-lobby-overlay--profile :deep([data-sc-ui='user-profile']) {
+  width: min(760px, calc(100vw - 36px));
+  max-height: min(88vh, 88dvh, calc(100vh - 36px));
 }
 
 .world-lobby-overlay--admin :deep(.sc-admin-settings-shell) {
@@ -1772,11 +1765,17 @@ const handleArchivePageSizeChange = (pageSize: number) => {
     padding: 10px;
   }
 
-  .world-lobby-overlay--profile :deep(.sc-form-scroll) {
-    width: calc(100vw - 20px);
-    max-height: calc(100vh - 20px);
-    border-radius: 12px;
-    padding: 12px;
+  .world-lobby-overlay--profile {
+    padding: 0;
+    align-items: stretch;
+  }
+
+  .world-lobby-overlay--profile :deep([data-sc-ui='user-profile']) {
+    width: 100%;
+    max-width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
   }
 
   .world-lobby-overlay--admin :deep(.sc-admin-settings-shell) {
