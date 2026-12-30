@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"time"
 
 	"gorm.io/gorm"
@@ -62,44 +63,94 @@ func CountMessages() (int64, error) {
 	return count, err
 }
 
-// CountMessageStatusStats 返回未删除消息的总数/总字数，以及 IC/OOC 拆分。
-func CountMessageStatusStats() (*MessageStatusStats, error) {
-	type rawResult struct {
-		TotalMessages int64 `gorm:"column:total_messages"`
-		ICMessages    int64 `gorm:"column:ic_messages"`
-		OOCMessages   int64 `gorm:"column:ooc_messages"`
-		TotalChars    int64 `gorm:"column:total_chars"`
-		ICChars       int64 `gorm:"column:ic_chars"`
-		OOCChars      int64 `gorm:"column:ooc_chars"`
+var (
+	discussionStatsSlot = make(chan struct{}, 1)
+	statusStatsSlot     = make(chan struct{}, 1)
+)
+
+// 先排队再取连接；小池共用一个名额，避免统计占满所有业务连接。
+func runMessageStats(ctx context.Context, conn *gorm.DB, discussion bool, query func(*gorm.DB) error) error {
+	if conn.Dialector.Name() != "sqlite" {
+		return query(conn.WithContext(ctx))
 	}
+	slot, timeout := statusStatsSlot, 30*time.Second
+	if discussion {
+		timeout = 5 * time.Second
+		if pool, err := conn.DB(); err == nil && pool.Stats().MaxOpenConnections > 2 {
+			slot = discussionStatsSlot
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	select {
+	case slot <- struct{}{}:
+		defer func() { <-slot }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return query(conn.WithContext(ctx))
+}
 
-	lenExpr := visibleCharCountExpr("visible_char_count")
-	modeExpr := "LOWER(COALESCE(NULLIF(ic_mode, ''), 'ic'))"
+func messageStatusQuery(conn *gorm.DB) *gorm.DB {
+	q := conn.Model(&MessageModel{}).Where("is_deleted = ?", false)
+	if conn.Dialector.Name() == "sqlite" {
+		// 部分索引的谓词必须是字面量；旧库缺索引时避免按布尔索引逐行回表。
+		table := "messages NOT INDEXED"
+		if conn.Migrator().HasIndex(&MessageModel{}, "idx_msg_live_stats") {
+			table = "messages INDEXED BY idx_msg_live_stats"
+		}
+		q = conn.Table(table).Where("is_deleted = 0")
+	}
+	length := visibleCharCountExpr("visible_char_count")
+	return q.Select(`COUNT(*) AS total_messages,
+		COUNT(CASE WHEN LOWER(ic_mode) = 'ooc' THEN 1 END) AS ooc_messages,
+		COALESCE(SUM(` + length + `), 0) AS total_chars,
+		COALESCE(SUM(CASE WHEN LOWER(ic_mode) = 'ooc' THEN ` + length + ` ELSE 0 END), 0) AS ooc_chars`)
+}
 
-	var result rawResult
-	err := db.Model(&MessageModel{}).
-		Where("is_deleted = ?", false).
-		Select(
-			"COUNT(*) AS total_messages, " +
-				"SUM(CASE WHEN " + modeExpr + " = 'ooc' THEN 0 ELSE 1 END) AS ic_messages, " +
-				"SUM(CASE WHEN " + modeExpr + " = 'ooc' THEN 1 ELSE 0 END) AS ooc_messages, " +
-				"COALESCE(SUM(" + lenExpr + "), 0) AS total_chars, " +
-				"COALESCE(SUM(CASE WHEN " + modeExpr + " = 'ooc' THEN 0 ELSE " + lenExpr + " END), 0) AS ic_chars, " +
-				"COALESCE(SUM(CASE WHEN " + modeExpr + " = 'ooc' THEN " + lenExpr + " ELSE 0 END), 0) AS ooc_chars",
-		).
-		Scan(&result).Error
+// CountMessageStatusStats 返回未删除消息的总数/总字数，以及 IC/OOC 拆分。
+func CountMessageStatusStats(ctx context.Context) (*MessageStatusStats, error) {
+	var result MessageStatusStats
+	err := runMessageStats(ctx, db, false, func(conn *gorm.DB) error {
+		return messageStatusQuery(conn).Scan(&result).Error
+	})
 	if err != nil {
 		return nil, err
 	}
+	result.ICMessages = result.TotalMessages - result.OOCMessages
+	result.ICChars = result.TotalChars - result.OOCChars
+	return &result, nil
+}
 
-	return &MessageStatusStats{
-		TotalMessages: result.TotalMessages,
-		ICMessages:    result.ICMessages,
-		OOCMessages:   result.OOCMessages,
-		TotalChars:    result.TotalChars,
-		ICChars:       result.ICChars,
-		OOCChars:      result.OOCChars,
-	}, nil
+type DiscussionMessageStats struct {
+	ChannelID                                                string
+	Total                                                    int64
+	CreatedAt                                                time.Time
+	SenderIdentityName, SenderMemberName, Nickname, Username string
+}
+
+func discussionMessageQuery(conn *gorm.DB, ids []string) *gorm.DB {
+	table := "messages"
+	if conn.Dialector.Name() == "sqlite" && conn.Migrator().HasIndex(&MessageModel{}, "idx_messages_channel_created_at") {
+		table += " INDEXED BY idx_messages_channel_created_at"
+	}
+	visible := func() *gorm.DB {
+		return conn.Table(table).Where("is_deleted = ? AND (is_revoked = ? OR is_revoked IS NULL) AND is_whisper = ?", false, false, false)
+	}
+	counts := visible().Select("channel_id, COUNT(*) AS total").Where("channel_id IN ?", ids).Group("channel_id")
+	last := visible().Select("id").Where("channel_id = totals.channel_id").Order("created_at DESC, id DESC").Limit(1)
+	return conn.Table("(?) AS totals", counts).
+		Select("totals.channel_id, totals.total, m.created_at, m.sender_identity_name, m.sender_member_name, u.nickname, u.username").
+		Joins("JOIN messages m ON m.id = (?)", last).
+		Joins("LEFT JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL")
+}
+
+func CountDiscussionMessages(ids []string) ([]DiscussionMessageStats, error) {
+	var rows []DiscussionMessageStats
+	err := runMessageStats(context.Background(), db, true, func(conn *gorm.DB) error {
+		return discussionMessageQuery(conn, ids).Find(&rows).Error
+	})
+	return rows, err
 }
 
 // WorldMessageStatistics 是单个世界内未删除消息的数量、字数与最近发言统计。

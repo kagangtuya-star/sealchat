@@ -238,10 +238,6 @@ func main() {
 		Retention: 7 * 24 * time.Hour,
 		OnlineTTL: 2 * time.Minute,
 	})
-	if collector != nil {
-		collector.Start(ctx)
-	}
-
 	profiler := perfprofiler.Init(perfprofiler.ConfigFromApp(config.PerformanceProfiler))
 	if profiler != nil {
 		profiler.Start(ctx)
@@ -397,6 +393,7 @@ func main() {
 
 	service.SyncUpdateCurrentVersion(utils.BuildVersion)
 	api.SetAgentCrawlGuide(embeddedAgentCrawlGuide)
+	collector.Start(ctx)
 	if err := api.Init(config, embedDirStatic); err != nil {
 		fatalWithStartupLock("启动 HTTP 服务失败: %v", err)
 	}

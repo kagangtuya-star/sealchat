@@ -24,7 +24,8 @@ type Collector struct {
 	cfg           Config
 	connCount     atomic.Int64
 	messageWindow atomic.Int64
-	userStates    sync.Map // string -> *userPresence
+	lastWindowEnd time.Time // 仅采样循环访问
+	userStates    sync.Map  // string -> *userPresence
 	latestSample  atomic.Pointer[model.ServiceMetricSample]
 }
 
@@ -64,40 +65,45 @@ func newCollector(cfg Config) *Collector {
 	return &Collector{cfg: cfg}
 }
 
-// Start 启动后台采样循环。
-func (c *Collector) Start(ctx context.Context) {
+// Start 仅同步读取最近快照，返回的通道在后台采样退出后关闭。
+func (c *Collector) Start(ctx context.Context) <-chan struct{} {
+	done := make(chan struct{})
 	if c == nil {
-		return
+		close(done)
+		return done
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	c.warmLatestFromDB()
-	c.sampleOnce()
-	go c.loop(ctx)
+	go func() {
+		defer close(done)
+		c.loop(ctx)
+	}()
+	return done
 }
 
 func (c *Collector) loop(ctx context.Context) {
-	ticker := time.NewTicker(c.cfg.Interval)
-	defer ticker.Stop()
-	for {
+	for ctx.Err() == nil {
+		c.sampleOnce(ctx)
+		// 从采样结束开始计时，慢查询恢复后不追赶错过的周期。
 		select {
-		case <-ticker.C:
-			c.sampleOnce()
+		case <-time.After(c.cfg.Interval):
 		case <-ctx.Done():
 			return
 		}
 	}
 }
 
-func (c *Collector) sampleOnce() {
-	sample, err := c.buildSample()
+func (c *Collector) sampleOnce(ctx context.Context) {
+	sample, err := c.buildSample(ctx)
 	if err != nil {
 		log.Printf("metrics: build sample failed: %v", err)
 		return
 	}
+	err = model.InsertServiceMetricSample(sample)
 	c.latestSample.Store(sample)
-	if err := model.InsertServiceMetricSample(sample); err != nil {
+	if err != nil {
 		if strings.Contains(err.Error(), "database is locked") {
 			return
 		}
@@ -123,14 +129,11 @@ func (c *Collector) warmLatestFromDB() {
 	c.latestSample.Store(sample)
 }
 
-func (c *Collector) buildSample() (*model.ServiceMetricSample, error) {
+func (c *Collector) buildSample(ctx context.Context) (*model.ServiceMetricSample, error) {
 	now := time.Now()
 	timestamp := now.UnixMilli()
 	conn := c.connCount.Load()
 	online := c.countOnlineUsers(timestamp)
-	window := c.messageWindow.Swap(0)
-	messagesPerMinute := c.normalizeThroughput(window)
-
 	userTotal, err := model.CountActiveUsers()
 	if err != nil {
 		return nil, err
@@ -147,7 +150,7 @@ func (c *Collector) buildSample() (*model.ServiceMetricSample, error) {
 	if err != nil {
 		return nil, err
 	}
-	messageStats, err := model.CountMessageStatusStats()
+	messageStats, err := model.CountMessageStatusStats(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -162,11 +165,18 @@ func (c *Collector) buildSample() (*model.ServiceMetricSample, error) {
 		attachmentStats = &model.AttachmentStatusStats{}
 	}
 
+	// 查询失败时保留窗口，下一次成功采样按实际间隔折算吞吐。
+	end := time.Now()
+	interval := c.cfg.Interval
+	if !c.lastWindowEnd.IsZero() {
+		interval = end.Sub(c.lastWindowEnd)
+	}
+	c.lastWindowEnd = end
 	sample := &model.ServiceMetricSample{
 		TimestampMs:           timestamp,
 		ConcurrentConnections: conn,
 		OnlineUsers:           online,
-		MessagesPerMinute:     messagesPerMinute,
+		MessagesPerMinute:     normalizeThroughput(c.messageWindow.Swap(0), interval),
 		RegisteredUsers:       userTotal,
 		WorldCount:            worldCount,
 		ChannelCount:          channelCount,
@@ -187,11 +197,11 @@ func (c *Collector) buildSample() (*model.ServiceMetricSample, error) {
 	return sample, nil
 }
 
-func (c *Collector) normalizeThroughput(window int64) int64 {
+func normalizeThroughput(window int64, interval time.Duration) int64 {
 	if window <= 0 {
 		return 0
 	}
-	intervalSeconds := c.cfg.Interval.Seconds()
+	intervalSeconds := interval.Seconds()
 	if intervalSeconds == 0 {
 		return window
 	}

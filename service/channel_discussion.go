@@ -3,12 +3,14 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/samber/lo"
+	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -434,6 +436,8 @@ type channelDiscussionStats struct {
 	LastSpeakerName string
 }
 
+var discussionStatsFlight singleflight.Group
+
 // loadChannelDiscussionStats 只统计讨论区内的公开消息（非悄悄话、未删除、未撤回），
 // 保证回复数与最近活动对所有可访问者一致，不泄露讨论区内的悄悄话。
 func loadChannelDiscussionStats(ids []string) (map[string]channelDiscussionStats, error) {
@@ -441,28 +445,18 @@ func loadChannelDiscussionStats(ids []string) (map[string]channelDiscussionStats
 	if len(ids) == 0 {
 		return out, nil
 	}
-	db := model.GetDB()
-	visible := func(q *gorm.DB) *gorm.DB {
-		return q.Where("is_deleted = ? AND (is_revoked = ? OR is_revoked IS NULL) AND is_whisper = ?", false, false, false)
-	}
-	// 先按频道聚合，再为每个分组取唯一的最新公开消息，时间相同时沿用 ID 倒序。
-	counts := visible(db.Model(&model.MessageModel{}).Select("channel_id, COUNT(*) AS total").
-		Where("channel_id IN ?", ids)).Group("channel_id")
-	last := visible(db.Model(&model.MessageModel{}).Select("id").Where("channel_id = totals.channel_id")).
-		Order("created_at DESC, id DESC").Limit(1)
-	var rows []struct {
-		ChannelID                                                string
-		Total                                                    int64
-		CreatedAt                                                time.Time
-		SenderIdentityName, SenderMemberName, Nickname, Username string
-	}
-	if err := db.Table("(?) AS totals", counts).
-		Select("totals.channel_id, totals.total, m.created_at, m.sender_identity_name, m.sender_member_name, u.nickname, u.username").
-		Joins("JOIN messages m ON m.id = (?)", last).
-		Joins("LEFT JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL").Find(&rows).Error; err != nil {
+	// 只合并同时在途的公开统计，不复用权限、来源预览或未读状态。
+	ids = slices.Clone(ids)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	key, _ := json.Marshal(ids)
+	value, err, _ := discussionStatsFlight.Do(string(key), func() (any, error) {
+		return model.CountDiscussionMessages(ids)
+	})
+	if err != nil {
 		return nil, err
 	}
-	for _, row := range rows {
+	for _, row := range value.([]model.DiscussionMessageStats) {
 		out[row.ChannelID] = channelDiscussionStats{
 			ReplyCount: row.Total, LastMessageAt: row.CreatedAt.UnixMilli(),
 			LastSpeakerName: strings.TrimSpace(firstNonEmpty(row.SenderIdentityName, row.SenderMemberName, row.Nickname, row.Username)),
