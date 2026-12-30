@@ -77,8 +77,10 @@ async function run() {
   )
   const image = new Konva.Image()
   let caches = 0, clears = 0
-  image.cache = () => { caches++; return image }
-  image.clearCache = () => { clears++; return image }
+  let cached = false
+  image.isCached = () => cached
+  image.cache = () => { caches++; cached = true; return image }
+  image.clearCache = () => { clears++; cached = false; return image }
   const source = { width: 10, height: 10 }
   const box = { width: 10, height: 10 }
   let baselineInvalidations = 0
@@ -337,6 +339,16 @@ async function run() {
   assert.equal(gpuCreates.length, lightCreates, 'unsupported surfaces never create a GPU step')
   assert.deepEqual(slot.style.mediaFx.advanced, storedLight, 'unsupported renderers keep the bloom / glow data')
   clear(slot)
+  slot.style = { brightness: 1, blurPx: 10, opacity: 0.9, zoom: 1, fit: 'cover' }
+  update(slot, source, box)
+  image.clearCache()
+  update(slot, source, box)
+  assert.equal(image.isCached(), true, 'same signature repairs a lost background blur cache')
+  assert.equal(image.blurRadius(), 10)
+  assert.deepEqual(image.filters(), [Konva.Filters.Blur])
+  slot.style.blurPx = 0
+  update(slot, source, box)
+  assert.equal(image.isCached(), false, 'explicit zero blur stays uncached')
   console.log('theater stage surface filter regression checks passed')
 }
 

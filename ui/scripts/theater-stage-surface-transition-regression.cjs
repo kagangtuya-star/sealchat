@@ -30,7 +30,8 @@ class Group {
   scale(value) { this.scaling = value; return this }
   position(value) { if (value === undefined) return { ...this.xy }; this.xy = value; return this }
   cache() { this.cached = true; return this }
-  clearCache() { this.cached = false; return this }
+  isCached() { return this.cached }
+  clearCache() { this.cached = false; this.child?.clearCache(); return this }
   filters(value) { this.filterList = value; return this }
   blurRadius(value) { this.blur = value }
   contrast() {}
@@ -45,12 +46,18 @@ class Animation {
   stop() { this.running = false }
   tick(time) { if (this.running) this.callback({ time }) }
 }
-const makeSlot = (target, image = null) => ({
-  target, group: new Group(), transitionGroup: new Group(), placeholder: { width: () => 800, height: () => 450 },
-  version: 0, url: image?.url ?? '', source: image, ready: Boolean(image), pendingSource: null,
-  style: {}, animatedMedia: image?.animated === true,
-  mediaFxController: { dispose() {} }, mediaFxTemporal: { dispose() {} }, liveFx: null,
-})
+const makeSlot = (target, image = null) => {
+  const transitionGroup = new Group()
+  // Konva clears descendant caches even when the parent itself was never cached.
+  const directImage = new Group()
+  transitionGroup.child = directImage
+  return {
+    target, group: new Group(), transitionGroup, directImage, placeholder: { width: () => 800, height: () => 450 },
+    version: 0, url: image?.url ?? '', source: image, ready: Boolean(image), pendingSource: null,
+    style: {}, animatedMedia: image?.animated === true,
+    mediaFxController: { dispose() {} }, mediaFxTemporal: { dispose() {} }, liveFx: null,
+  }
+}
 const store = createTheaterStageStore()
 const flags = { reduced: false }
 const renderer = new Function('props', 'makeSlot', 'createSurfaceTransitionController', 'stageSurfaceTransitionFrame', 'surfaceVariantsFor', 'flags', 'loads', 'released', 'Konva', compile(`
@@ -92,6 +99,7 @@ assert.ok(slow.slot.group.destroyed)
 slow.ready()
 assert.equal(renderer.background, original, 'stale load cannot promote itself')
 const fast = loads.at(-1)
+fast.slot.directImage.cache()
 fast.ready()
 assert.equal(renderer.background, fast.slot)
 assert.equal(renderer.foreground.url, 'old-fg')
@@ -101,6 +109,7 @@ assert.equal(animations.at(-1).running, false)
 assert.equal(original.group.destroyed, true)
 assert.equal(renderer.background.group.opacity(), 1)
 assert.equal(renderer.background.transitionGroup.cached, false)
+assert.equal(renderer.background.directImage.isCached(), true, 'fade preserves the background blur cache')
 const unchangedUpdates = renderer.background.updates
 renderer.syncSurface('background', store.state.liveState.background, box, style)
 assert.equal(renderer.background.updates, unchangedUpdates, 'unchanged surface does not restart media or Media FX')
@@ -151,10 +160,25 @@ flags.reduced = false
 // Static advanced presets release temporary caches on finish and cancellation.
 store.operateSurfaceVariant('foreground', { type: 'transition', patch: { type: 'dissolve' } })
 choose('foreground', 'static-dissolve')
+loads.at(-1).slot.directImage.cache()
 loads.at(-1).ready()
 assert.equal(renderer.foreground.transitionGroup.cached, true)
 renderer.cancelSurfaceTransitions()
 assert.equal(renderer.foreground.transitionGroup.cached, false)
+assert.equal(renderer.foreground.directImage.isCached(), true, 'cancelled dissolve restores the retained image cache')
+const outgoing = renderer.foreground
+choose('foreground', 'fallback')
+loads.at(-1).slot.directImage.cache()
+loads.at(-1).slot.transitionGroup.cache = () => { throw new Error('snapshot failed') }
+loads.at(-1).ready()
+assert.equal(outgoing.transitionGroup.isCached(), false)
+assert.equal(outgoing.directImage.isCached(), true, 'fallback fade still needs the outgoing filters')
+animations.at(-1).tick(10000)
+assert.equal(renderer.foreground.directImage.isCached(), true, 'fallback keeps the incoming filters')
+choose('foreground', 'unfiltered')
+loads.at(-1).ready()
+animations.at(-1).tick(10000)
+assert.equal(renderer.foreground.directImage.isCached(), false, 'plain images need no cache after dissolve')
 assert.equal(renderer.foreground.group.opacity(), 1)
 assert.ok(animations.every(animation => !animation.running))
 console.log('surface renderer: latest load, failure, pair cleanup, dynamic fallback, webpages, reduced motion and scene priority passed')
@@ -170,6 +194,7 @@ async function checkUploads() {
 const surfaceVariants = target => surfaceVariantsFor(props.store.state.liveState, target)
 const resourceUploading = { value: false }, resourceError = { value: '' }
 const captureTheaterRequestScope = () => ({})
+const uuid = () => crypto.randomUUID()
 const isCurrentTheaterRequestScope = () => true
 const canUploadImageTarget = () => true
 const isTheaterEffectObject = () => false
@@ -178,22 +203,23 @@ return { bindImageTarget, uploadImage, invalidate() { surfaceImageEpoch++ }, get
 `))({ store: uploadStore, worldId: 'world', channelId: 'channel' }, surfaceVariantsFor, () => new Promise((resolve, reject) => requests.push({ resolve, reject })))
   const result = id => ({ url: `https://example.com/${id}`, resourceId: id, mimeType: 'image/png', resource: {}, prepared: {} })
   const target = () => state.bindImageTarget({ kind: 'scene', target: 'background' })
-  const failed = state.uploadImage({}, { kind: 'scene', target: 'background', add: true })
+  const file = new File([], 'background.png', { type: 'image/png' })
+  const failed = state.uploadImage(file, { kind: 'scene', target: 'background', add: true })
   requests.at(-1).reject(new Error('upload failed'))
   await assert.rejects(failed, /upload failed/)
   assert.equal(uploadStore.state.liveState.surfaceVariants, undefined, 'failed add leaves no empty record')
   uploadStore.setSceneImage('background', 'https://example.com/first')
   const firstId = surfaceVariantsFor(uploadStore.state.liveState, 'background').activeId
   const captured = target()
-  const replacement = state.uploadImage({}, captured)
+  const replacement = state.uploadImage(file, captured)
   uploadStore.operateSurfaceVariant('background', { type: 'add', id: 'second', name: '第二张', image: { resourceId: 'second', url: 'https://example.com/second' } })
   requests.at(-1).resolve(result('replacement'))
   await replacement
   assert.equal(uploadStore.state.liveState.background.resourceId, 'second', 'upload does not overwrite a newly selected slot')
   assert.equal(surfaceVariantsFor(uploadStore.state.liveState, 'background').slots.find(slot => slot.id === firstId).image.resourceId, 'replacement')
-  const older = state.uploadImage({}, target())
+  const older = state.uploadImage(file, target())
   const oldRequest = requests.at(-1)
-  const newer = state.uploadImage({}, target())
+  const newer = state.uploadImage(file, target())
   const newRequest = requests.at(-1)
   oldRequest.resolve(result('stale'))
   await assert.rejects(older, /目标已失效/)
@@ -202,17 +228,17 @@ return { bindImageTarget, uploadImage, invalidate() { surfaceImageEpoch++ }, get
   await newer
   assert.equal(uploadStore.state.liveState.background.resourceId, 'latest')
   assert.equal(state.busy, false)
-  const departed = state.uploadImage({}, target())
+  const departed = state.uploadImage(file, target())
   state.invalidate()
   requests.at(-1).resolve(result('departed'))
   await assert.rejects(departed, /目标已失效/)
   const deletedTarget = target()
-  const deleted = state.uploadImage({}, deletedTarget)
+  const deleted = state.uploadImage(file, deletedTarget)
   uploadStore.operateSurfaceVariant('background', { type: 'delete', id: deletedTarget.slotId })
   requests.at(-1).resolve(result('deleted'))
   await assert.rejects(deleted, /目标已失效/)
   const count = surfaceVariantsFor(uploadStore.state.liveState, 'background').slots.length
-  const added = state.uploadImage({}, { kind: 'scene', target: 'background', add: true })
+  const added = state.uploadImage(file, { kind: 'scene', target: 'background', add: true })
   requests.at(-1).resolve(result('added'))
   await added
   assert.equal(surfaceVariantsFor(uploadStore.state.liveState, 'background').slots.length, count + 1)

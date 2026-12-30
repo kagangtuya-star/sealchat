@@ -7111,6 +7111,7 @@ const updateDirectSurfaceImage = (
     slot.directImageSource === source
     && slot.directImageSignature === signature
     && slot.directImage.image() === source
+    && (slot.directImage.isCached() || (!temporalCacheOnly && !slot.directImage.filters()?.length))
   ) {
     slot.directImage.opacity(slot.style.opacity)
     slot.directImage.visible(true)
@@ -7485,6 +7486,14 @@ const animateSurfacePair = (previous: SurfaceSlot, next: SurfaceSlot, done: () =
   next.group.opacity(1)
   next.base?.visible(false)
   const filtered = phase.type === 'blur' || phase.type === 'dissolve'
+  const clearTransitionCache = (slot: SurfaceSlot, keepImage: boolean) => {
+    if (!slot.transitionGroup.isCached()) return
+    // Konva clears descendant caches too, including the image's own filters.
+    const restoreImage = keepImage && slot.directImage.isCached()
+    slot.transitionGroup.filters([])
+    slot.transitionGroup.clearCache()
+    if (restoreImage) slot.directImage.cache()
+  }
   if (filtered) {
     try {
       for (const slot of [previous, next]) {
@@ -7494,7 +7503,7 @@ const animateSurfacePair = (previous: SurfaceSlot, next: SurfaceSlot, done: () =
       }
     } catch {
       phase = { ...phase, type: 'fade' }
-      for (const slot of [previous, next]) { slot.transitionGroup.filters([]); slot.transitionGroup.clearCache() }
+      for (const slot of [previous, next]) clearTransitionCache(slot, true)
     }
   }
   const paint = (progress: number) => {
@@ -7517,8 +7526,7 @@ const animateSurfacePair = (previous: SurfaceSlot, next: SurfaceSlot, done: () =
     animation = null
     ;[previous, next].forEach((slot, index) => {
       slot.transitionGroup.opacity(1).scale({ x: 1, y: 1 }).position(origins[index])
-      slot.transitionGroup.filters([])
-      slot.transitionGroup.clearCache()
+      clearTransitionCache(slot, slot === next)
       slot.group.getLayer()?.batchDraw()
     })
     next.base?.visible(true)
