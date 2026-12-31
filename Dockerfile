@@ -4,7 +4,7 @@ FROM --platform=$BUILDPLATFORM node:20-bookworm-slim AS ui-builder
 ENV NODE_OPTIONS=--max-old-space-size=6144
 WORKDIR /src/ui
 COPY ui/ ./
-COPY doc/template/ /src/doc/template/
+COPY doc/ /src/doc/
 # build-only checks the SDK snapshot included in ui/.
 COPY api/embed/ /src/api/embed/
 RUN --mount=type=cache,target=/root/.cache/yarn \
