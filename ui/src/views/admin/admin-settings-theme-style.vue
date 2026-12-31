@@ -20,6 +20,7 @@ import DicePlatformStyleEditor from '@/features/dice3d/components/DicePlatformSt
 import { downloadDiceSkinTemplate, importDiceSkinPackage } from '@/features/dice3d/diceSkinTransfer'
 import { createDefaultDice3DWorldConfig } from '@/features/dice3d/defaults'
 import UICustomizationManager from '@/components/ui-customization/UICustomizationManager.vue'
+import TextEffectTemplateManager from '@/features/text-effect-template/TextEffectTemplateManager.vue'
 import ActionRibbonPlatformLayoutModal from '@/features/action-ribbon-layout/components/ActionRibbonPlatformLayoutModal.vue'
 import { normalizeActionRibbonLayoutConfig, type ActionRibbonLayoutConfig } from '@/features/action-ribbon-layout/actionRibbonLayout'
 import { normalizeUICustomizationPolicy } from '@/services/ui-customization/types'
@@ -954,6 +955,10 @@ defineExpose<AdminThemeStyleExpose>({
             </div>
             <UICustomizationManager :scope="{ type: 'platform' }" export-name="platform" />
           </div>
+        </n-collapse-item>
+
+        <n-collapse-item title="文字演出管理" name="text-effect-templates">
+          <TextEffectTemplateManager :scope="{ type: 'platform' }" export-name="platform" />
         </n-collapse-item>
 
         <n-collapse-item title="界面文本自定义" name="ui-text-replace">

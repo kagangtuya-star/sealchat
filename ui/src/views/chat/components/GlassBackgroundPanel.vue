@@ -25,6 +25,7 @@ const key = props.portal ? 'sealchat.scene-overlay.panel.v1' : 'sealchat.glass-b
 const title = props.portal ? '场景叠加' : '玻璃背景';
 const tab = ref('foreground');
 const ParticleSettings = defineAsyncComponent(() => import('@/features/scene-overlay/ParticleSettings.vue'));
+const TextEffectPanel = defineAsyncComponent(() => import('@/features/text-effect/TextEffectPanel.vue'));
 const motion = usePreferredReducedMotion();
 const { x, y } = useDraggable(panelRef, {
   handle: handleRef, initialValue: { x: 24, y: 80 }, preventDefault: true,
@@ -79,6 +80,9 @@ onBeforeUnmount(persist);
           </NTabPane>
           <NTabPane name="particles" tab="粒子特效">
             <ParticleSettings v-if="tab === 'particles'" :portal="portal" :channel-tree="channelTree" />
+          </NTabPane>
+          <NTabPane name="text" tab="特效文字">
+            <TextEffectPanel v-if="tab === 'text'" />
           </NTabPane>
         </NTabs>
         <NTabs v-if="tab === 'foreground'" :type="portal ? 'segment' : 'line'" animated>

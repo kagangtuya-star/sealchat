@@ -114,7 +114,7 @@ func sequenceSceneStep(steps []theaterStoredSequenceStep, cmd TheaterActionComma
 	// At most the last switch of the previous loop and the current loop matter.
 	for loop := max(0, ref.Loop-1); loop <= ref.Loop; loop++ {
 		for index, step := range steps {
-			if step.Action.Type != TheaterMutationSceneApply {
+			if step.Disabled || step.Action.Type != TheaterMutationSceneApply {
 				continue
 			}
 			var target theaterSceneApplyPayload

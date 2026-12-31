@@ -133,9 +133,10 @@ const selectedPlayback = computed<TheaterEffectPlayback | null>(() => {
 })
 
 const visiblePlaybacks = computed(() => {
-  const active = props.playbacks
+  // Text effects have their own layer; see features/text-effect.
+  const active = props.playbacks.filter((playback) => playback.config.kind !== 'text')
   const selected = selectedPlayback.value
-  if (!props.editing || !selected) return active
+  if (!props.editing || !selected || selected.config.kind === 'text') return active
   if (active.some((playback) => playback.effectId === selected.effectId)) return active
   return [...active, selected]
 })

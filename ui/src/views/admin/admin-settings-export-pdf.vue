@@ -48,7 +48,7 @@ const defaultConfig = (): ExportPDFConfig => ({
   browserPath: '',
   mergerPath: '',
   workerConcurrency: 1,
-  timeoutSeconds: 120,
+  timeoutSeconds: 300,
   noSandbox: false,
 })
 

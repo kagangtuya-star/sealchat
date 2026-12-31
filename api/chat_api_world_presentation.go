@@ -183,8 +183,15 @@ func apiWorldPresentationPlay(ctx *ChatContext, input *struct {
 	if input.MessageID != "" && !worldPresentationControllers.accept(input.ChannelID, ctx.Conn, input.MessageID, input.Controller, key) {
 		return nil, nil
 	}
-	if err := service.PlayScopedPresentation(input.WorldID, input.ChannelID, ctx.User.ID, key, input.Revision,
-		input.Kind, input.TargetID, input.Mode, input.Scope, input.MessageID != "", broadcastPresentation); err != nil {
+	var err error
+	if input.MessageID != "" {
+		err = service.PlayMessagePresentation(input.WorldID, input.ChannelID, ctx.User.ID, key, input.Revision,
+			input.Kind, input.TargetID, input.Mode, input.MessageID, broadcastPresentation)
+	} else {
+		err = service.PlayScopedPresentation(input.WorldID, input.ChannelID, ctx.User.ID, key, input.Revision,
+			input.Kind, input.TargetID, input.Mode, input.Scope, false, broadcastPresentation)
+	}
+	if err != nil {
 		return nil, errors.New("PRESENTATION_UNAVAILABLE")
 	}
 	return nil, nil

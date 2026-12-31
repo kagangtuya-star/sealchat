@@ -44,6 +44,7 @@ const props = defineProps<{
   /** 服务端支持多频道合并来源（capabilities.supportsMultiChannelSources）。 */
   multiChannelSupported?: boolean;
   channelSequenceSupported?: boolean;
+  contentFiltersSupported?: boolean;
   /** 可编辑草稿；频道标识（channelMarks）属于草稿外观。 */
   canEditDraft?: boolean;
 }>();
@@ -506,6 +507,7 @@ const dropHint = computed(() => drag.dragging.value?.kind === 'section');
             :identity-options="identityOptions"
             :multi-channel-supported="multiChannelSupported"
             :channel-sequence-supported="channelSequenceSupported"
+            :content-filters-supported="contentFiltersSupported"
             :channel-marks="draft.channelMarks"
             :can-edit-draft="canEditDraft ?? canManage"
             :element-count="elementCount"
@@ -842,6 +844,8 @@ const dropHint = computed(() => drag.dragging.value?.kind === 'section');
 .log-arr__frag {
   position: relative;
   display: flex;
+  /* 筛选标记放不下时换行，不挤掉频道与片段名称。 */
+  flex-wrap: wrap;
   align-items: center;
   gap: 7px;
   min-height: 34px;
@@ -864,7 +868,7 @@ const dropHint = computed(() => drag.dragging.value?.kind === 'section');
 }
 
 .log-arr__frag-main {
-  flex: 1;
+  flex: 1 1 190px;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -901,7 +905,10 @@ const dropHint = computed(() => drag.dragging.value?.kind === 'section');
 
 .log-arr__flags {
   flex: none;
+  max-width: 100%;
+  margin-left: auto;
   display: flex;
+  flex-wrap: wrap;
   gap: 3px;
 }
 

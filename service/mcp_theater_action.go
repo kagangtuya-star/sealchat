@@ -84,6 +84,9 @@ func PrepareTheaterMCPExecution(ctx context.Context, a *MCPActor, s TheaterScope
 				return n, theaterPayloadError("sequence 无效")
 			}
 			for _, step := range p.Steps {
+				if step.Disabled {
+					continue
+				}
 				ref := command
 				ref.StepID = step.ID
 				child, err := buildAction(step.Action, ref, direct, chain, depth+1)
@@ -219,6 +222,9 @@ func PrepareTheaterMCPExecution(ctx context.Context, a *MCPActor, s TheaterScope
 			for loop := 0; loop < seq.LoopCount; loop++ {
 				iteration := node()
 				for _, step := range seq.Steps {
+					if step.Disabled {
+						continue
+					}
 					if step.Action.Type != "scene.apply" && step.Action.Type != "effect.play" && step.Action.Type != "object.trigger" {
 						return nil, theaterPayloadError("场景序列动作类型不支持")
 					}
@@ -374,6 +380,7 @@ func (e *TheaterMCPExecution) Execute(ctx context.Context, a *MCPActor, s Theate
 			_ = json.Unmarshal(leaf.action.Payload, &p)
 			fx, err := theaterMCPEffect(a.User.ID, s, p.EffectID, command.ActionRequestID)
 			if err == nil && fx != nil {
+				fx.Stop = p.Stop
 				RecordTheaterReplayFX(s.WorldID, s.ChannelID, fx)
 			}
 			return &TheaterActionResult{Kind: "effect", Effect: fx}, err

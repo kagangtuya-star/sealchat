@@ -107,6 +107,7 @@ export interface DisplaySettings {
   typingPreviewPlacement: TypingPreviewPlacement
   pdfPasteOptimizationEnabled: boolean
   editingSelfActionsPlacement: EditingSelfActionsPlacement
+  centerMessageOnEdit: boolean
   autoScrollTypingPreview: boolean
   mergeNeighbors: boolean
   battleReportCardExpandedByDefault: boolean
@@ -609,6 +610,7 @@ export const createDefaultDisplaySettings = (): DisplaySettings => ({
   typingPreviewPlacement: 'standalone',
   pdfPasteOptimizationEnabled: false,
   editingSelfActionsPlacement: 'right',
+  centerMessageOnEdit: false,
   autoScrollTypingPreview: false,
   mergeNeighbors: true,
   battleReportCardExpandedByDefault: false,
@@ -898,6 +900,7 @@ const parseStoredSettingsInternal = (
       typingPreviewPlacement: coerceTypingPreviewPlacement((parsed as any)?.typingPreviewPlacement),
       pdfPasteOptimizationEnabled: (parsed as any)?.pdfPasteOptimizationEnabled === true,
       editingSelfActionsPlacement: coerceEditingSelfActionsPlacement((parsed as any)?.editingSelfActionsPlacement),
+      centerMessageOnEdit: parsed.centerMessageOnEdit === true,
       autoScrollTypingPreview: coerceBoolean((parsed as any)?.autoScrollTypingPreview ?? false),
       mergeNeighbors: coerceBoolean(parsed.mergeNeighbors),
       battleReportCardExpandedByDefault: coerceBoolean((parsed as any)?.battleReportCardExpandedByDefault ?? false),
@@ -1236,6 +1239,10 @@ const normalizeWith = (base: DisplaySettings, patch?: Partial<DisplaySettings>):
     patch && Object.prototype.hasOwnProperty.call(patch, 'editingSelfActionsPlacement')
       ? coerceEditingSelfActionsPlacement((patch as any).editingSelfActionsPlacement)
       : base.editingSelfActionsPlacement,
+  centerMessageOnEdit:
+    patch && Object.prototype.hasOwnProperty.call(patch, 'centerMessageOnEdit')
+      ? patch.centerMessageOnEdit === true
+      : base.centerMessageOnEdit,
   autoScrollTypingPreview:
     patch && Object.prototype.hasOwnProperty.call(patch, 'autoScrollTypingPreview')
       ? coerceBoolean((patch as any).autoScrollTypingPreview)

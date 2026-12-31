@@ -6,6 +6,7 @@
 import { urlBase } from '@/stores/_config';
 import { isLocalChatLink, parseChatLink } from './messageLink';
 import { normalizePerformanceEffect, normalizePerformanceEnterMode, normalizePerformanceScale } from './tiptap-performance-mark';
+import { normalizeTextEffectTemplateId } from './text-effect-template-id';
 import {
   SMART_LINK_DATA_ATTR,
   SMART_LINK_IMAGE_ROLE_ATTR,
@@ -31,6 +32,8 @@ interface TipTapNode {
 interface RenderOptions {
   /** LOG documents retain explicit colors and static formatting without chat effects. */
   staticDocument?: boolean;
+  /** Keep authored text colors that the chat theme would drop for contrast. */
+  preserveColors?: boolean;
   baseUrl?: string;
   imageClass?: string;
   linkClass?: string;
@@ -317,7 +320,7 @@ function applyCombinedTextStyle(text: string, marks: Array<{ type: string; attrs
   }
   if (textStyleMark?.attrs?.color) {
     const normalizedColor = normalizeCssColor(String(textStyleMark.attrs.color));
-    if (normalizedColor && (options.staticDocument || !shouldFilterTextColor(normalizedColor))) {
+    if (normalizedColor && (options.staticDocument || options.preserveColors || !shouldFilterTextColor(normalizedColor))) {
       styles.push(`color: ${escapeHtml(normalizedColor)} !important`);
     }
   }
@@ -419,6 +422,10 @@ function applyPerformanceMark(text: string, mark: { type: string; attrs?: Record
   if (scale) {
     dataAttrs.push(`data-performance-scale="${scale}"`);
     classNames.push(`scale-${scale}`);
+  }
+  const customEffectId = normalizeTextEffectTemplateId(attrs.customEffectId);
+  if (customEffectId) {
+    dataAttrs.push(`data-performance-custom-effect="${customEffectId}"`);
   }
 
   return `<span class="${classNames.join(' ')}"${dataAttrs.length ? ` ${dataAttrs.join(' ')}` : ''}${styleVars.length ? ` style="${styleVars.join('; ')}"` : ''}>${text}</span>`;
@@ -545,7 +552,7 @@ function renderNode(node: TipTapNode, options: RenderOptions = {}): string {
         : 'tiptap-message-action tiptap-message-action--text';
       let html = `<button type="button" class="${className}" ${MESSAGE_ACTION_DATA_ATTR}="true" data-label="${escapeHtml(attrs.label)}" data-message="${escapeHtml(attrs.message)}" data-button="${attrs.button ? 'true' : 'false'}">${escapeHtml(attrs.label)}</button>`;
       if (node.marks?.length) {
-        html = applyCombinedTextStyle(html, node.marks);
+        html = applyCombinedTextStyle(html, node.marks, { preserveColors: options.preserveColors });
         node.marks.forEach((mark) => {
           switch (mark.type) {
             case 'performance':

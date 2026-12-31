@@ -25,6 +25,11 @@ type LogMessageWindow struct {
 	SourceVersion int64
 	// Presentations holds the read-only display projection by message ID.
 	Presentations map[string]*LogMessagePresentation
+	// FilteredAnchors places the elements anchored to messages the section's
+	// content filters dropped between Messages. Empty without such filters.
+	FilteredAnchors []LogFilteredAnchor
+	// shown holds Messages as a filtered section shows them (same order); nil otherwise.
+	shown []*model.MessageModel
 }
 type logMessageCursor struct {
 	ProjectID     string    `json:"p"`
@@ -155,6 +160,15 @@ func CheckLogSourceRange(projectID, sectionID, userID string, expectedVersion in
 		return nil, err
 	}
 	result := &LogSourceRangeCheck{DraftVersion: p.DraftVersion, SourceVersion: version}
+	if logSourceFilterEnabled(s) {
+		if result.Count, result.LatestTime, err = logCountFilteredAfterRange(p, s, userID); err != nil {
+			return nil, err
+		}
+		if err := logVerifyWindow(p, s, version); err != nil {
+			return nil, err
+		}
+		return result, nil
+	}
 	query := func() *gorm.DB {
 		return logSourceVisibilityQuery(p, s, userID).Where("created_at > ?", s.Source.ToTime)
 	}
@@ -288,7 +302,58 @@ func QueryLogMessages(projectID, sectionID, userID, cursor, targetID string, lim
 			return prepare(logChannelSourceQueryDB(model.GetDB(), p, s, channel, userID, readAll[channel], false).Where("created_at <= ?", s.Source.ToTime))
 		}, batch, positions)
 	}
+	var draft LogDraft
+	if logSourceFilterEnabled(s) {
+		if err := json.Unmarshal([]byte(p.DraftJSON), &draft); err != nil {
+			return nil, err
+		}
+	}
+	contentFilter := newLogSourceFilter(s, draft.MessageContentOverrides, userID)
 	switch {
+	case contentFilter != nil && targetID != "":
+		var target model.MessageModel
+		if err := base().Where("id = ?", targetID).Take(&target).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, logError("NOT_FOUND", "消息不存在")
+			}
+			return nil, err
+		}
+		var behind func() *gorm.DB
+		if !multi {
+			behind = base
+		}
+		page, err := logFilteredTargetWindow(func(positions map[string]logCursorKey) *logMergeStream {
+			return merged(positions, logFilterScanBatch, logWindowPreloads)
+		}, behind, contentFilter, &target, 20)
+		if err != nil {
+			return nil, err
+		}
+		window.Messages, window.shown = page.Raw, page.Shown
+	case contentFilter != nil:
+		elements, err := logDraftElements(&draft)
+		if err != nil {
+			return nil, err
+		}
+		positions := key.Channels
+		if cursor != "" && !multi {
+			positions = map[string]logCursorKey{channels[0]: {Order: key.Order, CreatedAt: key.CreatedAt, ID: key.ID}}
+		}
+		page, err := logReadFilteredPage(merged(positions, limit+1, logWindowPreloads), contentFilter, limit, logSectionAnchorIDs(elements, sectionID))
+		if err != nil {
+			return nil, err
+		}
+		window.Messages, window.shown, window.FilteredAnchors = page.Raw, page.Shown, page.Anchors
+		if page.Next != nil {
+			// The cursor marks the last message read, shown or dropped.
+			last := page.last
+			next := logMessageCursor{ProjectID: projectID, SectionID: sectionID, DraftVersion: p.DraftVersion, SourceVersion: version, Filter: filter, Order: last.DisplayOrder, CreatedAt: last.CreatedAt, ID: last.ID}
+			if multi {
+				next.Channels = page.Next
+			}
+			raw, _ := json.Marshal(next)
+			encoded := base64.RawURLEncoding.EncodeToString(raw)
+			window.NextCursor = &encoded
+		}
 	case targetID != "" && multi:
 		if window.Messages, err = logMergedTargetWindow(base, merged, targetID, 20); err != nil {
 			return nil, err
@@ -353,7 +418,16 @@ func QueryLogMessages(projectID, sectionID, userID, cursor, targetID string, lim
 			window.NextCursor = &next
 		}
 	}
-	if s.Source.ShowQuoteContent {
+	if s.Source.ShowQuoteContent && contentFilter != nil {
+		quotes, err := logFilteredQuotes(base(), contentFilter, window.Messages)
+		if err != nil {
+			return nil, err
+		}
+		for i, m := range window.Messages {
+			m.Quote = quotes[m.QuoteID]
+			window.shown[i].Quote = m.Quote
+		}
+	} else if s.Source.ShowQuoteContent {
 		// Quotes are independently filtered; never expand an inaccessible source.
 		quoteIDs := []string{}
 		for _, m := range window.Messages {
@@ -375,8 +449,28 @@ func QueryLogMessages(projectID, sectionID, userID, cursor, targetID string, lim
 			m.Quote = quotes[m.QuoteID]
 		}
 	}
-	if window.Presentations, err = logDesignPresentations(userID, sectionID, window.Messages); err != nil {
+	projected := window.Messages
+	if contentFilter != nil {
+		projected = window.shown
+		// The projection hydrates whisper recipients on what it is given; the raw copies need them too.
+		if err := hydrateWhisperTargetsForExport(window.Messages); err != nil {
+			return nil, err
+		}
+	}
+	if window.Presentations, err = logDesignPresentations(userID, sectionID, projected); err != nil {
 		return nil, err
+	}
+	if contentFilter != nil {
+		for i, m := range window.Messages {
+			// Messages keep the stored content for editing; only the display differs.
+			// An overridden body is always sent: the server decides which overrides apply.
+			if shown := window.shown[i]; shown.Content != m.Content || draft.MessageContentOverrides[m.ID] != "" {
+				if window.Presentations[m.ID] == nil {
+					window.Presentations[m.ID] = &LogMessagePresentation{}
+				}
+				window.Presentations[m.ID].Content = &shown.Content
+			}
+		}
 	}
 	if err := logVerifyWindow(p, s, version); err != nil {
 		return nil, err

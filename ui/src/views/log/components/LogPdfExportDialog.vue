@@ -7,7 +7,14 @@ import type { LogDraftController } from '../composables/useLogDraft';
 
 // 后台 PDF 与浏览器打印并存：后台任务沿用现有导出任务（排队 → 生成 → 下载 / 失败重试），
 // 浏览器打印交给工作台的现有打印流程，后台渲染器缺失时不影响它。
-const props = defineProps<{ show: boolean; projectId: string; draftCtl: LogDraftController; title: string }>();
+const props = defineProps<{
+  show: boolean; projectId: string; draftCtl: LogDraftController; title: string;
+  pageFont: string; previewFonts: string[];
+}>();
+const pageSystemFont = computed(() => {
+  const presets: Record<string, string> = { serif: '衬线/宋体', 'sans-serif': '无衬线', monospace: '等宽' };
+  return presets[props.pageFont] || props.pageFont;
+});
 const emit = defineEmits<{
   (e: 'update:show', value: boolean): void;
   (e: 'browser-print'): void;
@@ -27,6 +34,7 @@ const taskState = ref<TaskState>('idle');
 const taskMessage = ref('');
 const anchorBreaks = ref(0);
 const anchorOversizes = ref(0);
+const missingFonts = ref<string[]>([]);
 const fileName = ref('');
 const downloading = ref(false);
 const errorText = ref('');
@@ -100,6 +108,7 @@ const poll = (id: string) => {
       if (state.status === 'done') {
         anchorBreaks.value = state.log_pdf_warnings?.ANCHOR_GROUP_BREAK ?? 0;
         anchorOversizes.value = state.log_pdf_warnings?.ANCHOR_GROUP_OVERSIZE ?? 0;
+        missingFonts.value = state.log_pdf_missing_fonts || [];
         taskState.value = 'done';
         return;
       }
@@ -264,6 +273,14 @@ const browserPrint = () => {
       </n-alert>
 
       <template v-if="mode === 'server' && serverAvailable">
+        <n-alert v-if="taskState === 'idle' && (pageSystemFont || previewFonts.length)" type="warning" class="log-pdf__alert">
+          <div v-if="pageSystemFont">纸张使用系统字体：{{ pageSystemFont }}。</div>
+          <div v-if="previewFonts.length">当前预览片段依赖的系统字体：{{ previewFonts.join('、') }}。</div>
+          服务器字体可能与本机不同，影响字形、换行和分页。建议使用平台字体或样式包内置字体。
+        </n-alert>
+        <n-alert v-if="taskState === 'done' && missingFonts.length" type="warning" class="log-pdf__alert" title="PDF 字体提示">
+          服务器未能按名称加载以下系统字体：{{ missingFonts.join('、') }}。PDF 可能使用了替代字体。
+        </n-alert>
         <n-alert v-if="capability && !capability.mergerAvailable" type="info" :show-icon="false" class="log-pdf__alert">
           服务器缺少 PDF 合并工具（pdfunite / qpdf）。短 LOG 仍生成单个 PDF；超长 LOG 会按顺序输出分段 PDF 的 ZIP 压缩包。
         </n-alert>

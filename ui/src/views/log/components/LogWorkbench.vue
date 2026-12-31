@@ -63,6 +63,7 @@ import {
   composeDesignSection,
   designBackgroundToken,
   designStyleFromPackage,
+  logPageTypography,
   type DesignNodeCacheEntry,
 } from '@/services/log/logRenderer';
 import type { FrameAnchor, FrameCollabMark, FrameDocument, FrameEvent, FrameLayoutResult, FramePrintRange, FrameProofNode, FrameProofView } from '@/services/log/pagination/logFrameHost';
@@ -74,13 +75,16 @@ import { useLogDraft, type LogHistoryDirection } from '../composables/useLogDraf
 import { logHistoryShortcut } from '@/services/log/pagination/logHistoryShortcut';
 import { useLogMessageWindow } from '../composables/useLogMessageWindow';
 import { useLogAssets } from '../composables/useLogAssets';
+import { logPlatformFontId, logSystemFontCandidates } from '@/services/log/logFontPlan';
+import { ensureEditorPlatformFont } from '@/services/font/platformFontRegistry';
+import { uuid } from '@/utils/uuid';
 import { useLogAssetLibrary } from '../composables/useLogAssetLibrary';
 import { useLogSelection } from '../composables/useLogSelection';
 import { presenceColor, useLogCollab } from '../composables/useLogCollab';
 import { useLogBookmarks } from '../composables/useLogBookmarks';
 import { setLogContentOverride } from '@/services/log/logMessageEdits';
 import { readResumePosition, writeResumePosition } from '../logResumePosition';
-import { createElement, downloadJson, elementAvailability, insertElement, nextOrderAt, rebindStyle, sameAnchor, setMessageTemplateOverrides } from '../logDraftOps';
+import { createElement, downloadJson, elementAvailability, insertElement, nextOrderAt, packageFontAssets, rebindStyle, sameAnchor, setMessageTemplateOverrides } from '../logDraftOps';
 import type { StyleStudioPreview, StyleStudioRequest } from '../logStyleWorkingCopy';
 import { useLogStyleLibrary } from '../composables/useLogStyleLibrary';
 import { planBatchStep } from '../logBatchOps';
@@ -397,7 +401,29 @@ const nodeCache = new Map<string, DesignNodeCacheEntry>();
 const composition = computed(() => {
   const sec = querySection.value;
   if (!sec) return null;
-  return composeDesignSection(sec.id, visualTitle.value, win.items.value, draft.value.elements, win.complete.value, nodeCache, draft.value.messageContentOverrides, isMultiChannel(sec.source));
+  return composeDesignSection(sec.id, visualTitle.value, win.items.value, draft.value.elements, win.complete.value, nodeCache, draft.value.messageContentOverrides, isMultiChannel(sec.source), win.filteredAnchors.value);
+});
+// 过滤片段的正文与被移除消息的锚点由服务端按已保存草稿计算：草稿保存后相关部分有变化时重新读取。
+const filteredAnchorGap = computed(() => {
+  const source = querySection.value?.source;
+  if (!win.complete.value || !(source?.removeDiceCommands || source?.removeImages)) return '';
+  return Array.from(composition.value?.anchorStates || []).filter(([, state]) => state === 'orphaned').map(([id]) => {
+    const anchor = draft.value.elements.find((e) => e.id === id)?.anchor;
+    return anchor?.kind === 'message' ? anchor.messageId : '';
+  }).filter(Boolean).sort().join(' ');
+});
+let savedOverrides = JSON.stringify(draft.value.messageContentOverrides || {});
+let requestedAnchorGap = '';
+watch([() => draftCtl.status.value, () => draft.value.messageContentOverrides, filteredAnchorGap], ([status, overrides, gap]) => {
+  if (status !== 'saved') return;
+  const next = JSON.stringify(overrides || {});
+  const source = querySection.value?.source;
+  const contentChanged = next !== savedOverrides && !!(source?.removeDiceCommands || source?.removeImages);
+  savedOverrides = next;
+  // 同一组锚点只补读一次；仍缺失的是真正失效的锚点。
+  const anchorsMissing = !!gap && gap !== requestedAnchorGap;
+  if (gap) requestedAnchorGap = gap;
+  if (contentChanged || anchorsMissing) win.scheduleReload(0, true);
 });
 /** 当前片段的频道显示名与颜色（channelMarks 覆盖，否则频道原名与默认色），交给渲染器输出频道标识。 */
 const frameChannels = computed(() => {
@@ -467,6 +493,11 @@ watch([composition, activePkg, () => draft.value.page, () => draft.value.themeTo
 }, { immediate: true });
 
 const layoutInfo = shallowRef<FrameLayoutResult | null>(null);
+const pdfPreviewFonts = computed(() => {
+  const layout = layoutInfo.value;
+  if (!frame.value || laidOutRevision !== frame.value.revision) return [];
+  return Array.from(new Set(layout?.systemFontStacks?.flatMap(logSystemFontCandidates))).slice(0, 8);
+});
 const layoutError = ref('');
 const layoutBusy = ref(false);
 const previewRef = ref<InstanceType<typeof LogPreviewFrame> | null>(null);
@@ -635,6 +666,35 @@ const onResizeKey = (e: KeyboardEvent) => {
 // ---- 消息编辑 ----
 const editorShow = ref(false);
 const editorTab = ref<'content' | 'identity' | 'appearance'>('content');
+const editorFamily = ref('');
+const editorTypography = computed(() => logPageTypography(draft.value.page, editorFamily.value));
+watch([editorShow, () => draft.value.page.fontFamily, activePkg], async ([open, family, pkg], _, onCleanup) => {
+  editorFamily.value = '';
+  if (!open) return;
+  let stale = false;
+  let face: FontFace | undefined;
+  onCleanup(() => {
+    stale = true;
+    if (face) document.fonts.delete(face);
+  });
+  try {
+    const id = logPlatformFontId(family);
+    if (id) {
+      const loaded = await ensureEditorPlatformFont(id);
+      if (!stale) editorFamily.value = loaded;
+    } else if (packageFontAssets(pkg).some(asset => asset.id === family)) {
+      // 仅注册选中的样式包字体，不把包里的 CSS 注入主页面。
+      const [asset] = await assets.ensure([`style:${family}`]);
+      if (stale || !asset?.data) return;
+      face = await new FontFace(`sc-log-editor-${uuid()}`, asset.data).load();
+      if (stale) return;
+      document.fonts.add(face);
+      editorFamily.value = face.family;
+    }
+  } catch {
+    // 与预览一样，字体不可用时使用页面的系统回退栈。
+  }
+});
 const editorMessageId = ref('');
 const editorItem = computed(() => (editorMessageId.value ? win.byId(editorMessageId.value) : null));
 const editorPosition = computed(() => {
@@ -1252,6 +1312,9 @@ const moveMulti = (dir: -1 | 1) => {
   const current = () => projectId.value === pid && querySection.value?.id === sec.id && JSON.stringify(currentSection.value?.source) === source;
   const input = batchTarget(items);
   const placements = plan.placements;
+  // 混合移动中，空目标组只改元素锚点，消息版本不会递增。
+  const movedIds = new Set(plan.groups.flatMap(group => group.targetMessageId ? group.messageIds : []));
+  const movedItems = items.filter(it => movedIds.has(it.message.id));
   const applyLocal = () => {
     if (!current() || merged) return;
     for (const group of plan.groups) {
@@ -1268,7 +1331,7 @@ const moveMulti = (dir: -1 | 1) => {
     }, applyLocal, true, input.channelId), () => {
       if (!current()) return;
       revealMovedInMergedSection(items.map(it => it.message.id));
-      return afterBatchMove(items, plan.groups.some(group => !!group.targetMessageId));
+      return afterBatchMove(movedItems);
     });
   }
   const send = () => placements?.length ? draftCtl.placeElements(placements, async expectedVersion => {
@@ -1280,7 +1343,7 @@ const moveMulti = (dir: -1 | 1) => {
   return runCommand('移动', send, () => {
     if (!current()) return;
     revealMovedInMergedSection(items.map(it => it.message.id));
-    return afterBatchMove(items, plan.groups.some(group => !!group.targetMessageId));
+    return afterBatchMove(movedItems);
   });
 };
 
@@ -1604,7 +1667,7 @@ const locate = (nodeId: string) => {
 /** 预览和批注都已准备好时才定位，避免切片段后把请求发送给旧文档。 */
 const finishProofReveal = () => {
   const target = pendingProofReveal.value;
-  if (!target || target.signal?.aborted || querySection.value?.id !== target.sectionId || (target.messageId && !win.byId(target.messageId))) return;
+  if (!target || target.signal?.aborted || querySection.value?.id !== target.sectionId || !revealTargetLoaded(target)) return;
   if ((target.signal || target.nodeId) && (frameComposition !== composition.value || laidOutRevision !== frameRevision)) return;
   const nodeId = target.nodeId || target.messageId;
   if (!layoutInfo.value?.map[nodeId]?.length) return;
@@ -1615,6 +1678,12 @@ const finishProofReveal = () => {
   else if (target.resumeAnchor) previewRef.value?.restoreViewport(target.resumeAnchor);
   else previewRef.value?.scrollTo(nodeId, true);
   pendingProofReveal.value = null;
+};
+const revealTargetLoaded = (target: NonNullable<typeof pendingProofReveal.value>) => {
+  if (!target.messageId) return !target.untilComplete || win.complete.value;
+  // 过滤消息不会出现在 byId 中，但其元素已经可以定位。
+  if (target.nodeId?.startsWith('el-')) return composition.value?.anchorStates.get(target.nodeId.slice(3)) === 'attached';
+  return !!win.byId(target.messageId);
 };
 /** 导航目标未加载时，沿用现有分页接口，且每次只追加一页。 */
 const continueProofReveal = () => {
@@ -1634,7 +1703,7 @@ const continueProofReveal = () => {
     return;
   }
   if (win.loadedSectionId.value !== target.sectionId || win.loading.value) return;
-  if (target.messageId ? win.byId(target.messageId) : !target.untilComplete || win.complete.value) { finishProofReveal(); return; }
+  if (revealTargetLoaded(target)) { finishProofReveal(); return; }
   if (win.nextCursor.value) { void win.loadMore(); return; }
   if (!target.resumeAnchor) toast.warning(target.messageId ? '来源片段中没有找到该消息（可能已删除或排除）' : '没有找到目标位置');
   pendingProofReveal.value = null;
@@ -2416,7 +2485,11 @@ onBeforeUnmount(() => {
               :library="assetLibrary"
               @request-insert="requestInsert"
             />
-            <LogPagePanel v-else-if="panelTab === 'page'" :draft="draft" :update="draftCtl.update" :style-package="activePkg" :can-edit="caps.editDraft" :library="assetLibrary" />
+            <LogPagePanel
+              v-else-if="panelTab === 'page'"
+              :draft="draft" :update="draftCtl.update" :style-package="activePkg" :can-edit="caps.editDraft" :library="assetLibrary"
+              :unified-platform-font-supported="!!caps.supportsUnifiedPlatformFont"
+            />
             <LogStylePanel
               v-else-if="panelTab === 'style'"
               :draft="draft"
@@ -2566,6 +2639,7 @@ onBeforeUnmount(() => {
       :channel-id="editorItem ? itemChannel(editorItem) : sourceChannelId"
       :can-edit-draft="caps.editDraft"
       :content-override="editorContentOverride"
+      :typography="editorTypography"
       @saved="onEditorSaved"
       @clear-override="clearEditorOverride"
     />
@@ -2579,6 +2653,8 @@ onBeforeUnmount(() => {
 
     <LogPdfExportDialog
       v-if="pdfShow"
+      :page-font="logPlatformFontId(draft.page.fontFamily) ? '' : draft.page.fontFamily"
+      :preview-fonts="pdfPreviewFonts"
       v-model:show="pdfShow"
       :project-id="projectId"
       :draft-ctl="draftCtl"
@@ -2602,6 +2678,7 @@ onBeforeUnmount(() => {
       :can-manage="caps.manageSources"
       :multi-channel-supported="!!caps.supportsMultiChannelSources"
       :channel-sequence-supported="!!caps.supportsChannelSequence"
+      :content-filters-supported="!!caps.supportsSourceContentFilters"
       :can-edit-draft="caps.editDraft"
       :current-section-id="sectionId || null"
       @select="(id: string) => (sectionId = id)"

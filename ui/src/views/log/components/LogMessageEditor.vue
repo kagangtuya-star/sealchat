@@ -40,6 +40,7 @@ const props = defineProps<{
   sectionId: string;
   channelId: string;
   canEditDraft: boolean;
+  typography: Record<string, string>;
   /** 兼容旧批量替换/校对留下的工程正文；手工保存后写回原消息并清除该覆盖。 */
   contentOverride?: string;
 }>();
@@ -674,6 +675,7 @@ const tabModel = computed({
             <RichTextEditor
               v-if="format === 'tiptap'"
               :model-value="text"
+              :editor-style="typography"
               :maxlength="50000"
               image-upload-mode="none"
               min-height="160px"
@@ -846,6 +848,16 @@ const tabModel = computed({
 </template>
 
 <style scoped>
+.log-editor__content :deep(.tiptap-content) {
+  font-family: var(--log-font-family);
+  font-size: var(--log-font-size);
+  line-height: var(--log-line-height);
+}
+
+.log-editor__content :deep(.tiptap-content p) {
+  min-height: 1lh;
+}
+
 .log-editor__header {
   display: flex;
   flex-wrap: wrap;

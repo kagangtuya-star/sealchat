@@ -20,6 +20,9 @@ type LogMessagePresentation struct {
 	Embed   *LogMessageEmbed   `json:"embed,omitempty"`
 	Whisper *LogMessageWhisper `json:"whisper,omitempty"`
 	Quote   *LogMessageQuote   `json:"quote,omitempty"`
+	// Content is the body a section with content filters shows instead of the raw
+	// message, which stays the only editable source.
+	Content *string `json:"content,omitempty"`
 	// A present empty token explicitly suppresses an unsafe/unavailable avatar.
 	AvatarToken *string `json:"avatarToken,omitempty"`
 }
@@ -56,7 +59,7 @@ type LogMessageQuote struct {
 }
 
 func (p *LogMessagePresentation) empty() bool {
-	return p.Embed == nil && p.Whisper == nil && p.Quote == nil && p.AvatarToken == nil
+	return p.Embed == nil && p.Whisper == nil && p.Quote == nil && p.Content == nil && p.AvatarToken == nil
 }
 
 // logMessageBody is a message's LOG body before its image references are resolved.
@@ -74,13 +77,13 @@ func logMessageBodyOf(display *messageDisplayResolver, m *model.MessageModel) lo
 	if m.IsDeleted || m.IsRevoked {
 		return body
 	}
-	if expanded, ok := display.forChannel(m.ChannelID).expandEmbed(m.Content, true, true); ok {
+	if expanded, ok := display.forChannel(m.ChannelID).expandMessageEmbed(m, true, true); ok {
 		body.EmbedKind = expanded.Kind
 		switch expanded.Kind {
 		case messageEmbedWorldClue:
 			for _, block := range expanded.WorldClues {
 				source := LogBodyAssetRef{Kind: logBodyWorldClue, WorldID: block.WorldID, ClueID: block.ClueID}
-				clue := worldClueDisplayOf(block, true)
+				clue := worldClueDisplayOf(block, !m.OmitImages)
 				clue.Media = body.markDocument(m, clue.Media, source)
 				clue.Body = body.markDocument(m, clue.Body, source)
 				for _, section := range block.Private {
@@ -99,7 +102,7 @@ func logMessageBodyOf(display *messageDisplayResolver, m *model.MessageModel) lo
 		}
 		return body
 	}
-	body.appendDocument(m, buildLogRichDocument(m.Content, true), LogBodyAssetRef{Kind: logBodyMessage})
+	body.appendDocument(m, buildLogRichDocument(m.Content, !m.OmitImages), LogBodyAssetRef{Kind: logBodyMessage})
 	return body
 }
 

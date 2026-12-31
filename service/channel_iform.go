@@ -25,15 +25,16 @@ func ChannelIFormPermanentDelete(channelID, formID string) error {
 
 type ChannelIFormView struct {
 	*model.ChannelIFormModel
-	SourceChannelID  string
-	WorldShared      bool
-	SharedRef        bool
-	SharedWorldID    string
-	Readonly         bool
-	TemplateOrigin   string
-	TemplateName     string
-	TemplateMissing  bool
-	TemplateArchived bool
+	SourceChannelID      string
+	WorldShared          bool
+	SharedRef            bool
+	SharedWorldID        string
+	Readonly             bool
+	TemplateOrigin       string
+	TemplateName         string
+	TemplateMissing      bool
+	TemplateArchived     bool
+	TemplatePresentation model.ChannelIFormPresentation
 	// App is set for Channel App instances; code and capabilities come from
 	// the world app, not from the row.
 	App *ChannelAppView
@@ -214,6 +215,7 @@ func resolveChannelIFormViews(items []*ChannelIFormView) ([]*ChannelIFormView, e
 		item.TemplateName = value.Metadata.Name
 		item.TemplateMissing = value.Metadata.TemplateMissing
 		item.TemplateArchived = value.Metadata.Archived
+		item.TemplatePresentation = value.Metadata.Presentation
 	}
 	applyChannelAppViews(items)
 	return items, nil

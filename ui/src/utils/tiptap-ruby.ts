@@ -22,10 +22,11 @@ const buildRubyStyleVariableString = (attributes: Record<string, any>) => {
     }
     variables.push(`${name}: ${normalized}`);
   };
-  pushVar('--ruby-base-font-family', attributes.rubyBaseFontFamily);
-  pushVar('--ruby-rt-font-family', attributes.rubyRtFontFamily);
+  for (const property of ['ruby-font-family', 'ruby-base-font-family', 'ruby-rt-font-family']) {
+    const family = attributes[`data-${property}`];
+    if (typeof family === 'string' && /^[\p{L}\p{N}\s_,"'-]+$/u.test(family)) pushVar(`--${property}`, family);
+  }
   pushVar('--ruby-base-font-size', attributes.rubyBaseFontSize);
-  pushVar('--ruby-font-family', attributes.rubyFontFamily);
   pushVar('--ruby-font-size', attributes.rubyFontSize);
   pushVar('--ruby-rt-font-size', attributes.rubyRtFontSize);
   pushVar('--ruby-color', attributes.rubyColor);

@@ -6,6 +6,7 @@ import { useChatStore } from '@/stores/chat';
 import { useWorldClueStore, type WorldClueDetail } from '@/stores/worldClue';
 import WorldCluePresentationOverlay from '@/components/world-clue/WorldCluePresentationOverlay.vue';
 import { getInternalSurfaceComponent } from './internalSurfaceRegistry';
+import { subscribeParentViewport, type WebViewportState } from '@/features/web-presentation/viewportHost';
 
 const route = useRoute();
 const chat = useChatStore();
@@ -111,7 +112,18 @@ const surfaceComponent = computed(() => getInternalSurfaceComponent(type.value))
 const isClueSurface = computed(() => type.value === 'clue');
 const isClueBoardSurface = computed(() => type.value === 'clue-board');
 const isDialogueOnly = computed(() => type.value === 'theater' && route.query.dialogueOnly === '1');
-const isTransparentSurface = computed(() => isDialogueOnly.value || (type.value === 'theater' && route.query.transparent === '1'));
+// 宿主窗口的呈现变化通过视口消息送达，不改 URL，因此切换背景不会重新加载资源。
+const hostViewport = ref<WebViewportState | null>(null);
+let stopHostViewport: (() => void) | null = null;
+const isHostTransparent = computed(() => type.value !== 'theater' && (route.query.transparent === '1' || !!hostViewport.value?.transparent));
+const isTransparentSurface = computed(() => isDialogueOnly.value || isHostTransparent.value || (type.value === 'theater' && route.query.transparent === '1'));
+// 只有 IForm 会把越界区交给内层网页；提示信息始终排在逻辑窗口内。
+const safeAreaStyle = computed(() => {
+  const insets = hostViewport.value?.insets;
+  if (!insets || !hostViewport.value?.bleed) return undefined;
+  const percent = (value: number) => `${value * 100}%`;
+  return { inset: `${percent(insets.top)} ${percent(insets.right)} ${percent(insets.bottom)} ${percent(insets.left)}` };
+});
 const surfaceKey = computed(() => `${type.value}:${id.value}:${worldId.value}:${channelId.value}`);
 
 watch(isTransparentSurface, transparent => {
@@ -205,11 +217,16 @@ const queueContextInitialization = () => {
 
 watch(() => route.fullPath, queueContextInitialization, { immediate: true });
 
-onMounted(startInheritedThemeSync);
+onMounted(() => {
+  startInheritedThemeSync();
+  stopHostViewport = subscribeParentViewport((state) => { hostViewport.value = state; });
+});
 
 onBeforeUnmount(() => {
   taskEpoch += 1;
   document.documentElement.classList.remove('sc-transparent-internal-surface');
+  stopHostViewport?.();
+  stopHostViewport = null;
   parentThemeObserver?.disconnect();
   parentThemeObserver = null;
   if (parentThemeFrame !== null) window.cancelAnimationFrame(parentThemeFrame);
@@ -225,16 +242,13 @@ onErrorCaptured((error) => {
 <template>
   <main
     class="internal-surface"
-    :class="{ 'internal-surface--clue': isClueSurface, 'internal-surface--transparent': isTransparentSurface }"
+    :class="{ 'internal-surface--clue': isClueSurface, 'internal-surface--transparent': isTransparentSurface, 'internal-surface--host-transparent': isHostTransparent }"
     :data-rich-message-world-id="worldId"
     :data-rich-message-channel-id="channelId"
   >
-    <n-result
-      v-if="errorTitle"
-      status="error"
-      :title="errorTitle"
-      :description="errorDescription"
-    />
+    <div v-if="errorTitle" class="internal-surface__error" :style="safeAreaStyle">
+      <n-result status="error" :title="errorTitle" :description="errorDescription" />
+    </div>
     <template v-else>
       <component
         v-if="contextReady && surfaceComponent"
@@ -243,6 +257,7 @@ onErrorCaptured((error) => {
         :resource-id="id"
         :world-id="worldId"
         :channel-id="channelId"
+        v-bind="type === 'iform' ? { hostViewport } : {}"
         @ready="resourceReady = true"
         @unavailable="setError('资源不可用', $event)"
         @error="setError('资源加载失败', $event)"
@@ -270,6 +285,17 @@ onErrorCaptured((error) => {
 
 .internal-surface--clue, .internal-surface--transparent {
   background: transparent;
+}
+
+.internal-surface__error {
+  position: absolute;
+  inset: 0;
+}
+
+/* 透明窗口仍要能看清加载失败与权限提示。 */
+.internal-surface--host-transparent .internal-surface__error {
+  border-radius: 8px;
+  background: var(--sc-bg-surface, #fff);
 }
 
 .internal-surface :deep(.n-result) {

@@ -1,5 +1,6 @@
 import { api, urlBase } from '@/stores/_config';
 import type { ChannelIFormApp } from '@/types/iform';
+import type { ChannelIFormPresentation } from '@/features/web-presentation/webPresentation';
 
 export interface ChannelAppConfigField {
   type: 'string' | 'number' | 'boolean';
@@ -204,6 +205,7 @@ export interface ChannelAppInstance {
   name: string;
   defaultWidth: number;
   defaultHeight: number;
+  presentation?: ChannelIFormPresentation;
   createdAt: number;
 }
 
@@ -283,7 +285,7 @@ export const channelAppApi = {
     const resp = await api.get<{ items: ChannelAppInstance[] }>(`${base(worldId)}/${worldAppId}/instances`);
     return resp.data.items || [];
   },
-  async createInstance(worldId: string, worldAppId: string, request: { scope: 'world' | 'channel'; channelId?: string; name?: string; defaultWidth?: number; defaultHeight?: number; defaultFloating?: boolean }) {
+  async createInstance(worldId: string, worldAppId: string, request: { scope: 'world' | 'channel'; channelId?: string; name?: string; defaultWidth?: number; defaultHeight?: number; defaultFloating?: boolean; presentation?: ChannelIFormPresentation }) {
     const resp = await api.post<{ item: ChannelAppInstance }>(`${base(worldId)}/${worldAppId}/instances`, request);
     return resp.data.item;
   },

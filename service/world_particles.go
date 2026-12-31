@@ -155,7 +155,7 @@ func releaseParticleAssets(tx *gorm.DB, p model.WorldGlassPresetModel) error {
 func cleanupParticleAssets(now time.Time) (int64, error) {
 	db := model.GetDB()
 	var batch []model.ParticleAsset
-	const expired = "world_id <> '' AND references_count = 0 AND expires_at <= ?"
+	const expired = "world_id <> '' AND references_count = 0 AND expires_at <= ? AND id NOT IN (SELECT resource_id FROM theater_replay_resource_refs WHERE kind = 'particle')"
 	if err := db.Where(expired, now).Order("expires_at").Limit(100).Find(&batch).Error; err != nil {
 		return 0, err
 	}

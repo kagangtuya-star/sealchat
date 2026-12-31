@@ -76,6 +76,10 @@ type MessageModel struct {
 	SenderIdentityIsTemporary     bool                          `json:"sender_identity_is_temporary" gorm:"default:false"`
 	SenderRoleID                  string                        `json:"sender_role_id" gorm:"size:100"`
 	MergedMessages                int                           `json:"-" gorm:"-"`
+	// OmitImages 表示该副本来自移除图片的 LOG 来源片段：展开便签/线索时同样不输出图片。
+	OmitImages bool `json:"-" gorm:"-"`
+	// SuppressEmbed 禁止把移除图片后剩下的普通链接重新解释为独立分享。
+	SuppressEmbed bool `json:"-" gorm:"-"`
 	// SenderChatSkinResolved 表示调用方已按发送时身份解析过装扮（可能为空），BeforeCreate 不再回退查询。
 	SenderChatSkinResolved bool `json:"-" gorm:"-"`
 

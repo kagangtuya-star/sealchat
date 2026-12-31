@@ -187,7 +187,20 @@ export interface ReplayBeat {
   networkMusic?: ReplayMusic | null
 }
 
+const presentationLayers = ['background', 'foreground', 'particles', 'board'] as const
+type PresentationLayer = typeof presentationLayers[number]
+export type ReplayLayers = Partial<Record<PresentationLayer, Record<string, unknown>>>
+export interface ReplayPresentationCue {
+  scope: 'channel' | 'world'
+  target: string
+  effect?: unknown
+  executionId?: string
+}
 export interface ReplayPageResponse {
+  presentation?: {
+    layers?: Partial<Record<PresentationLayer, string>>
+    resources?: Record<string, Record<string, unknown>>
+  }
   take: ReplayTakeSummary
   version: string
   cursor: string
@@ -242,6 +255,8 @@ export class ReplayStaleError extends Error {
 }
 
 export interface ReplayEngineState {
+  presentation: ReplayLayers
+  transitionMs: number
   takeId: string
   take: ReplayTakeSummary | null
   version: string
@@ -488,10 +503,10 @@ export function unflattenEntitiesToSnapshot(entities: ReplayEntityMap): ReplayTh
   return snapshot
 }
 
-export function hydrateReplaySnapshotResourceUrls(
-  snapshot: ReplayTheaterSnapshot,
+export function hydrateReplayResourceUrls(
+  input: unknown,
   resolveResourceUrl: (resourceId: string) => string,
-): ReplayTheaterSnapshot {
+): unknown {
   const walk = (node: unknown): unknown => {
     if (Array.isArray(node)) {
       return node.map(walk)
@@ -512,6 +527,14 @@ export function hydrateReplaySnapshotResourceUrls(
     return next
   }
 
+  return walk(input)
+}
+
+export function hydrateReplaySnapshotResourceUrls(
+  snapshot: ReplayTheaterSnapshot,
+  resolveResourceUrl: (resourceId: string) => string,
+): ReplayTheaterSnapshot {
+  const walk = (node: unknown) => hydrateReplayResourceUrls(node, resolveResourceUrl)
   return {
     ...snapshot,
     liveState: walk(snapshot.liveState) as Record<string, unknown>,
@@ -642,6 +665,9 @@ function isStaleError(err: unknown): boolean {
 }
 
 export class ReplayEngine {
+  private presentation: ReplayLayers = {}
+  private transitionMs = 0
+  private readonly present?: (cue: ReplayPresentationCue | null) => void
   private readonly dataSource: ReplayDataSource
   private readonly scheduler: ReplayScheduler
   private readonly pageLimit: number
@@ -691,12 +717,14 @@ export class ReplayEngine {
   private disposed = false
 
   constructor(options: {
+    present?: (cue: ReplayPresentationCue | null) => void
     dataSource: ReplayDataSource
     scheduler?: ReplayScheduler
     pageLimit?: number
     waitForMessageCompletion?: boolean
   }) {
     this.dataSource = options.dataSource
+    this.present = options.present
     this.scheduler = options.scheduler ?? defaultScheduler
     this.pageLimit = options.pageLimit ?? 100
     this.waitForMessageCompletion = options.waitForMessageCompletion === true
@@ -742,6 +770,8 @@ export class ReplayEngine {
       currentMessage: this.currentMessage,
       currentAudio: this.currentAudio,
       currentMusic: this.currentMusic,
+      presentation: this.presentation,
+      transitionMs: this.transitionMs,
       playbackPaused: this.playbackPaused,
       currentEntities: this.currentEntities,
       currentSnapshot: this.currentSnapshot,
@@ -789,6 +819,7 @@ export class ReplayEngine {
       if (this.disposed || gen !== this.loadGeneration) return
       this.storePage(page)
       this.loading = false
+      this.restorePresentation(page, -1)
 
       if (this.totalBeats === 0) {
         this.currentEntities = cloneEntityMap(page.pageStartState)
@@ -898,6 +929,7 @@ export class ReplayEngine {
       }
     }
     if (!targetBeat) return
+    this.restorePresentation(page, resolvedIdx)
 
     this.currentBeatIndex = resolvedIdx
     this.currentBeat = targetBeat
@@ -993,6 +1025,8 @@ export class ReplayEngine {
     }
     this.fastForward = enabled
     if (enabled) {
+      this.present?.(null)
+      this.transitionMs = 0
       this.playbackPaused = false
       this.resumeCluster?.()
       this.autoplay = true
@@ -1028,6 +1062,9 @@ export class ReplayEngine {
   }
 
   private resetInternalState(takeId: string): void {
+    this.present?.(null)
+    this.presentation = {}
+    this.transitionMs = 0
     this.pages.clear()
     this.beatToPageStart.clear()
     this.messageToBeatIndex.clear()
@@ -1166,6 +1203,7 @@ export class ReplayEngine {
 
           // Re-fold state from pageStartState through the relocated anchor beat so stage & index match the new version.
           this.currentEntities = this.foldStateThroughBeatOnPage(page, loc.beatIndex)
+          this.restorePresentation(page, loc.beatIndex)
           this.currentSnapshot = unflattenEntitiesToSnapshot(this.currentEntities)
           this.currentBeatIndex = loc.beatIndex
           const anchorBeat = page.beats.find((b) => b.index === loc.beatIndex) ?? null
@@ -1197,6 +1235,7 @@ export class ReplayEngine {
       if (this.disposed || gen !== this.loadGeneration) return { ok: false, targetIndex: 0 }
       this.storePage(page)
       if (this.totalBeats === 0) {
+        this.restorePresentation(page, -1)
         this.currentEntities = cloneEntityMap(page.pageStartState)
         this.currentSnapshot = unflattenEntitiesToSnapshot(this.currentEntities)
         this.currentBeatIndex = -1
@@ -1214,6 +1253,7 @@ export class ReplayEngine {
       const targetPageStart = this.beatToPageStart.get(safeTarget)
       const targetPage = targetPageStart !== undefined ? this.pages.get(targetPageStart) : undefined
       if (targetPage) {
+        this.restorePresentation(targetPage, safeTarget - 1)
         let base = cloneEntityMap(targetPage.pageStartState)
         for (const beat of targetPage.beats) {
           if (beat.index >= safeTarget) break
@@ -1399,12 +1439,52 @@ export class ReplayEngine {
     this.emit()
   }
 
+  private patchPresentation(page: ReplayPageResponse, layers: unknown): void {
+    if (!isRecord(layers)) return
+    const next = { ...this.presentation }
+    for (const name of presentationLayers) {
+      if (!(name in layers)) continue
+      const ref = layers[name]
+      const resource = typeof ref === 'string' && ref ? page.presentation?.resources?.[ref] : undefined
+      if (isRecord(resource)) next[name] = resource
+      else delete next[name]
+    }
+    this.presentation = next
+  }
+
+  private restorePresentation(page: ReplayPageResponse, through: number): void {
+    this.present?.(null)
+    this.presentation = {}
+    this.transitionMs = 0
+    this.patchPresentation(page, page.presentation?.layers)
+    for (const beat of page.beats) {
+      if (beat.index > through) break
+      for (const ev of (beat.kind === 'message' ? beat.prelude : beat.events) ?? []) {
+        if (ev.kind === 'presentation' && ev.payload.op === 'patch') this.patchPresentation(page, ev.payload.layers)
+      }
+    }
+  }
+
   private applySingleEvent(ev: ReplayBeatEvent, emitFx: boolean, skipInlineAudio = false): void {
     if (ev.kind === 'keyframe' || ev.kind === 'stage_diff') {
       this.currentEntities = applyReplayEventToEntities(this.currentEntities, ev)
       this.currentSnapshot = unflattenEntitiesToSnapshot(this.currentEntities)
       this.stageDirty = true
       this.animateTransition = true
+    } else if (ev.kind === 'presentation') {
+      const page = this.pages.get(this.beatToPageStart.get(this.currentBeatIndex) ?? -1)
+      if (!page) return
+      const { op, layers, transitionMs, scope, target, ref, executionId } = ev.payload
+      if (op === 'patch') {
+        this.patchPresentation(page, layers)
+        this.transitionMs = emitFx && !this.fastForward && typeof transitionMs === 'number' ? transitionMs / this.speed : 0
+      } else if (scope === 'world' || scope === 'channel') {
+        if (op === 'stop') this.present?.({ scope, target: typeof target === 'string' ? target : '' })
+        if (op === 'play' && emitFx && !this.fastForward && typeof ref === 'string' && typeof executionId === 'string' && typeof target === 'string') {
+          const effect = page.presentation?.resources?.[ref]
+          if (effect) this.present?.({ scope, target, effect, executionId })
+        }
+      }
     } else if (ev.kind === 'network_music') {
       this.currentMusic = normalizeReplayMusic(ev.payload?.current)
       const at = ev.payload?.at

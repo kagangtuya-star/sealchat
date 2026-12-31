@@ -8,12 +8,14 @@
       'has-srcdoc-embed': isSrcDocEmbed,
       'has-url': !hasEmbed && !!form?.url,
       'has-app': !!form?.app,
+      'is-transparent': hasFrame && (look.background === 'transparent' || inheritedViewport?.transparent),
+      'is-bleeding': hasFrame && (inheritedViewport ? inheritedViewport.bleed > 0 : look.bleedPercent > 0),
     }"
   >
-    <template v-if="form?.app">
+    <WebPresentationViewport :presentation="look" :disabled="!hasFrame" :inherited="inheritedViewport">
       <!-- Managed Channel App: opaque origin, never allow-same-origin. -->
       <iframe
-        v-if="appEntryUrl"
+        v-if="form?.app && appEntryUrl"
         :key="form.app.generation || form.app.instanceId"
         class="iform-frame__iframe"
         :src="appEntryUrl"
@@ -22,33 +24,33 @@
         referrerpolicy="no-referrer"
         loading="lazy"
       ></iframe>
-      <div v-else class="iform-frame__empty">
+      <div v-else-if="form?.app" class="iform-frame__empty">
         <n-empty :description="appUnavailableText" size="small" />
       </div>
-      <ChannelAppInstancePicker ref="instancePicker" :source-name="form.app.name" />
-    </template>
-    <div v-else-if="isSingleIframeEmbed" class="iform-frame__html" v-html="sanitizedIframeEmbed"></div>
-    <iframe
-      v-else-if="hasEmbed"
-      class="iform-frame__iframe iform-frame__iframe--embed"
-      :srcdoc="embedSrcDoc"
-      allow="autoplay; fullscreen; microphone; camera; clipboard-read; clipboard-write"
-      sandbox="allow-scripts allow-forms allow-pointer-lock allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
-      referrerpolicy="no-referrer"
-      loading="lazy"
-    ></iframe>
-    <iframe
-      v-else-if="form?.url"
-      class="iform-frame__iframe"
-      :src="form.url"
-      allow="autoplay; fullscreen; microphone; camera; clipboard-read; clipboard-write"
-      sandbox="allow-same-origin allow-scripts allow-forms allow-pointer-lock allow-popups allow-popups-to-escape-sandbox"
-      referrerpolicy="no-referrer"
-      loading="lazy"
-    ></iframe>
-    <div v-else class="iform-frame__empty">
-      <n-empty description="未配置 URL 或嵌入代码" size="small" />
-    </div>
+      <div v-else-if="isSingleIframeEmbed" class="iform-frame__html" v-html="sanitizedIframeEmbed"></div>
+      <iframe
+        v-else-if="hasEmbed"
+        class="iform-frame__iframe iform-frame__iframe--embed"
+        :srcdoc="embedSrcDoc"
+        allow="autoplay; fullscreen; microphone; camera; clipboard-read; clipboard-write"
+        sandbox="allow-scripts allow-forms allow-pointer-lock allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
+        referrerpolicy="no-referrer"
+        loading="lazy"
+      ></iframe>
+      <iframe
+        v-else-if="form?.url"
+        class="iform-frame__iframe"
+        :src="form.url"
+        allow="autoplay; fullscreen; microphone; camera; clipboard-read; clipboard-write"
+        sandbox="allow-same-origin allow-scripts allow-forms allow-pointer-lock allow-popups allow-popups-to-escape-sandbox"
+        referrerpolicy="no-referrer"
+        loading="lazy"
+      ></iframe>
+      <div v-else class="iform-frame__empty">
+        <n-empty description="未配置 URL 或嵌入代码" size="small" />
+      </div>
+    </WebPresentationViewport>
+    <ChannelAppInstancePicker v-if="form?.app" ref="instancePicker" :source-name="form.app.name" />
   </div>
 </template>
 
@@ -66,8 +68,11 @@ import { createChannelEmbedTheaterDialogue } from '@/bridge/channelEmbedTheaterD
 import { resolveAttachmentUrl } from '@/composables/useAttachmentResolver';
 import { createChannelEmbedHost, type ChannelEmbedTheaterCharacterSource, type ChannelEmbedTheaterEventSink, type ChannelEmbedTheaterContext } from '@/bridge/channelEmbedHost';
 import { channelEmbedPolicySignature } from '@/bridge/channelExtensionContext';
+import WebPresentationViewport from '@/features/web-presentation/WebPresentationViewport.vue';
+import { DEFAULT_WEB_PRESENTATION, type ResolvedWebPresentation } from '@/features/web-presentation/webPresentation';
+import { srcdocViewportBootstrap, type WebViewportState } from '@/features/web-presentation/viewportHost';
 
-const props = defineProps<{ form?: ChannelIForm | null; enableChannelEmbed?: boolean; channelId?: string | null; theaterCharacterSource?: ChannelEmbedTheaterCharacterSource; theaterEventSink?: ChannelEmbedTheaterEventSink; theaterContext?: ChannelEmbedTheaterContext }>();
+const props = defineProps<{ form?: ChannelIForm | null; enableChannelEmbed?: boolean; channelId?: string | null; theaterCharacterSource?: ChannelEmbedTheaterCharacterSource; theaterEventSink?: ChannelEmbedTheaterEventSink; theaterContext?: ChannelEmbedTheaterContext; presentation?: ResolvedWebPresentation; inheritedViewport?: WebViewportState | null }>();
 const frameRoot = ref<HTMLElement | null>(null);
 const chat = useChatStore();
 const user = useUserStore();
@@ -97,6 +102,9 @@ const appUnavailableText = computed(() => {
   return '应用暂不可用';
 });
 const hasEmbed = computed(() => embedCode.value.length > 0);
+const look = computed(() => props.presentation ?? DEFAULT_WEB_PRESENTATION);
+// 空状态与不可用提示不套用透明、穿透和越界，始终清晰可读。
+const hasFrame = computed(() => (props.form?.app ? !!appEntryUrl.value : hasEmbed.value || !!props.form?.url));
 
 const getEmbedConfig = () => {
   if (typeof window === 'undefined' || !props.enableChannelEmbed || !props.form?.bridgePolicy?.enabled) return '';
@@ -148,6 +156,14 @@ const injectEmbedBootstrap = (raw: string) => {
   return `${bootstrap}${raw}`;
 };
 
+const injectViewportBootstrap = (raw: string) => {
+  const bootstrap = srcdocViewportBootstrap(raw);
+  if (!bootstrap) return raw;
+  if (/<head\b/i.test(raw)) return raw.replace(/(<head\b[^>]*>)/i, (match) => match + bootstrap);
+  // 不放在 doctype 之前，避免页面落入怪异模式。
+  return raw.replace(/^\s*(?:<!doctype[^>]*>\s*)?(?:<html\b[^>]*>)?/i, (match) => match + bootstrap);
+};
+
 const isSingleIframeEmbed = computed(() => {
   if (!hasEmbed.value) {
     return false;
@@ -176,7 +192,7 @@ const embedSrcDoc = computed(() => {
   if (isSingleIframeEmbed.value) {
     return '';
   }
-  const raw = injectEmbedBootstrap(embedCode.value);
+  const raw = injectEmbedBootstrap(injectViewportBootstrap(embedCode.value));
   const hasHtmlShell = /<(?:!doctype|html|head|body)\b/i.test(raw);
   if (hasHtmlShell) {
     return raw;
@@ -313,5 +329,22 @@ onBeforeUnmount(() => { embedSetupEpoch++; embedHost?.stop(); embedHost = null; 
   width: auto;
   height: auto;
   overflow: visible;
+}
+
+.iform-frame.is-transparent {
+  border-color: transparent;
+  background: transparent;
+}
+
+.iform-frame.is-bleeding {
+  overflow: visible;
+  border-radius: 0;
+}
+
+/* 越界需要确定的渲染尺寸，粘贴的 iframe 改为填满渲染区。 */
+.iform-frame.is-bleeding .iform-frame__html,
+.iform-frame.is-bleeding .iform-frame__html :deep(iframe) {
+  width: 100% !important;
+  height: 100% !important;
 }
 </style>

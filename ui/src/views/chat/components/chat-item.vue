@@ -4,7 +4,7 @@ import MessageSpeechButton from '@/features/tts/MessageSpeechButton.vue'
 import { speechPlayer } from '@/features/tts/player'
 import dayjs from 'dayjs';
 import Element from '@satorijs/element'
-import { onMounted, onUpdated, ref, h, Fragment, computed, watch, onBeforeUnmount, nextTick, defineAsyncComponent } from 'vue';
+import { onMounted, onUpdated, ref, h, Fragment, computed, watch, onBeforeUnmount, nextTick, defineAsyncComponent, withDirectives } from 'vue';
 import type { PropType } from 'vue';
 import { urlBase } from '@/stores/_config';
 import DOMPurify from 'dompurify';
@@ -49,10 +49,12 @@ import { parseSingleBattleReportEmbedLinkText } from '@/utils/battleReportEmbedL
 import { copyTextWithFallback } from '@/utils/clipboard'
 import { chatEvent } from '@/stores/chat'
 import { navigateToMessageTarget } from '@/utils/messageJump'
+import { useChannelDiscussionStore } from '@/features/channel-discussion/store'
 import { normalizeAvatarDecorations } from '@/utils/avatarDecorations'
 import ChatSkinLayers from '@/features/chat-skin/ChatSkinLayers.vue'
 import { buildChatSkinRenderWithAssets } from '@/features/chat-skin/chatSkinRuntime'
 import { resolvePreviewChatSkin } from '@/features/chat-skin/chatSkinSchema'
+import { vTextEffects } from '@/features/text-effect-template'
 import {
   SMART_LINK_DATA_ATTR,
   SMART_LINK_IMAGE_ROLE_ATTR,
@@ -583,10 +585,10 @@ const parseContent = (payload: any, overrideContent?: string) => {
                 isInteractiveType && liveNote && embedComponent
                   ? h(embedComponent, { note: liveNote as StickyNote, isEditing: false })
                   : sanitizedRichContentHtml
-                    ? h('div', {
+                    ? withDirectives(h('div', {
                       class: 'message-sticky-note-embed__rich-content',
                       innerHTML: sanitizedRichContentHtml,
-                    })
+                    }), [[vTextEffects, sanitizedRichContentHtml]])
                     : h('span', { class: 'message-sticky-note-embed__content' }, fullText || '（空便签）'),
               ],
             ),
@@ -3188,13 +3190,23 @@ const processStateTextWidgets = () => {
   });
 };
 
-const handleMessageLinkClick = async (info: { worldId: string; channelId: string; messageId?: string; isCurrentWorld: boolean }) => {
+const handleMessageLinkClick = async (info: { worldId: string; channelId: string; messageId?: string; discussionId?: string; isCurrentWorld: boolean }) => {
+  const discussionStore = info.discussionId ? useChannelDiscussionStore() : null;
+  // 讨论区只在主界面打开：分屏窗格交给主界面处理，不切换窗格自身的频道。
+  if (discussionStore && info.discussionId && discussionStore.hostMode !== 'self') {
+    if (!discussionStore.openDiscussion(info.discussionId)) message.info('请在主界面中打开讨论区');
+    return;
+  }
   try {
     await navigateToMessageTarget(chat, {
       worldId: info.worldId,
       channelId: info.channelId,
       messageId: info.messageId,
     });
+    if (discussionStore && info.discussionId) {
+      await nextTick();
+      discussionStore.openDiscussion(info.discussionId);
+    }
   } catch (error: any) {
     message.error(error?.message || '跳转失败');
   }

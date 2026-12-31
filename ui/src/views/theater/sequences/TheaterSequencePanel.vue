@@ -13,6 +13,7 @@ import {
 
 const props = defineProps<{
   scopeId: string
+  worldId?: string
   sequences: TheaterSequence[]
   commitSequences: (next: TheaterSequence[]) => void
   scene?: {
@@ -155,6 +156,7 @@ defineExpose({ openSequence })
     </div>
 
     <TheaterSequenceEditor
+      :world-id="worldId"
       v-model:show="editorOpen"
       :sequence="editingSequence"
       :scenes="scene?.scenes ?? []"

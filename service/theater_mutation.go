@@ -882,7 +882,51 @@ func applyTheaterObjectCreate(tx *gorm.DB, room *model.TheaterRoomModel, actorID
 	return normalizeTheaterObjectTreeCoordinateSpaces(tx, room.ID, payload.Object.ID)
 }
 
+func checkStageTextResources(tx *gorm.DB, room *model.TheaterRoomModel, raw json.RawMessage) error {
+	if theaterEffectContentKind(raw) != "text" {
+		return nil
+	}
+	var obj struct {
+		Effect struct{ Text json.RawMessage }
+	}
+	if json.Unmarshal(raw, &obj) != nil {
+		return theaterPayloadError("effect.text 无效")
+	}
+	images, valid := parseTextEffectImages(obj.Effect.Text, true)
+	if !valid {
+		return theaterPayloadError("effect.text 无效")
+	}
+	ids := map[string]struct{}{}
+	for _, image := range images {
+		base := "/api/v1/worlds/" + room.WorldID
+		if room.ChannelID != "" {
+			base += "/channels/" + room.ChannelID
+		}
+		if image.URL != base+"/theater/resources/"+image.ResourceID+"/content" {
+			return theaterPayloadError("文字图片不属于当前房间")
+		}
+		ids[image.ResourceID] = struct{}{}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var count int64
+	if err := tx.Model(&model.TheaterResourceModel{}).Where("room_id = ? AND id IN ? AND mime_type LIKE ?", room.ID, keysOfStringSet(ids), "image/%").
+		Where("status = ? OR (status = ? AND cleanup_reason = ?)", "ready", "deleting", theaterResourceCleanupOrphan).Count(&count).Error; err != nil {
+		return err
+	}
+	if count != int64(len(ids)) {
+		return theaterPayloadError("文字图片不存在或尚未就绪")
+	}
+	return nil
+}
+
 func createTheaterObject(tx *gorm.DB, room *model.TheaterRoomModel, actorID string, sceneID *string, input *theaterObjectInput) error {
+	if input.Kind == "effect" {
+		if err := checkStageTextResources(tx, room, input.Content); err != nil {
+			return err
+		}
+	}
 	var total int64
 	if err := tx.Model(&model.TheaterObjectModel{}).Where("room_id = ?", room.ID).Count(&total).Error; err != nil {
 		return err
@@ -1105,6 +1149,9 @@ func applyTheaterObjectUpdateWithDelegatedObjectEdit(tx *gorm.DB, room *model.Th
 			}
 			if object.Kind == "effect" {
 				if err := validateTheaterEffectContent(raw); err != nil {
+					return err
+				}
+				if err := checkStageTextResources(tx, room, raw); err != nil {
 					return err
 				}
 			}

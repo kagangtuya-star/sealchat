@@ -1,5 +1,7 @@
 package service
 
+import "slices"
+
 // Chunk planning for background LOG PDF export. Large LOGs are split before they
 // reach Chromium so no single browser instance lays out the whole document.
 // Boundaries prefer chapters, then sections, and only then a cut inside an
@@ -9,12 +11,13 @@ const (
 	// logPDFChunkTarget is the preferred render-node budget of one chunk (messages
 	// plus LOG elements). It is far below the HTML export slice size: every node
 	// becomes paginated DOM with images and fonts in one Chromium page.
-	logPDFChunkTarget = 800
+	logPDFChunkTarget = 300
 	// logPDFChunkMax allows a whole chapter or section to stay in one chunk up to this size.
-	logPDFChunkMax = 1200
+	logPDFChunkMax = 500
 	// logPDFMaxNodes bounds one PDF job; larger LOGs should be exported in parts.
-	logPDFMaxNodes  = 60000
-	logPDFMaxChunks = 200
+	logPDFMaxNodes      = 60000
+	logPDFMaxChunks     = 400
+	logPDFMaxSplitDepth = 4
 )
 
 // Cut scores for "cut before message i".
@@ -59,8 +62,55 @@ type logPDFPart struct {
 }
 
 type logPDFChunkPlan struct {
-	Parts []logPDFPart
-	Nodes int
+	Parts      []logPDFPart
+	Nodes      int
+	splitDepth int
+}
+
+// Split only the timed-out chunk. Keep whole sections together where possible;
+// within a section, the first/last slice flags control section-level elements.
+func splitLogPDFChunk(chunks []logPDFChunkPlan, index int) ([]logPDFChunkPlan, bool) {
+	plan := chunks[index]
+	if len(chunks) >= logPDFMaxChunks || plan.splitDepth >= logPDFMaxSplitDepth || len(plan.Parts) == 0 {
+		return chunks, false
+	}
+	left, right := logPDFChunkPlan{splitDepth: plan.splitDepth + 1}, logPDFChunkPlan{splitDepth: plan.splitDepth + 1}
+	if len(plan.Parts) > 1 {
+		cut := len(plan.Parts) / 2
+		left.Parts, right.Parts = plan.Parts[:cut:cut], plan.Parts[cut:]
+		for _, part := range left.Parts {
+			left.Nodes += part.Nodes
+		}
+		right.Nodes = plan.Nodes - left.Nodes
+	} else {
+		a := plan.Parts[0]
+		if a.End-a.Start < 2 {
+			return chunks, false
+		}
+		b := a
+		a.End = a.Start + (a.End-a.Start)/2
+		b.Start = a.End
+		a.Nodes = plan.Nodes / 2
+		b.Nodes = plan.Nodes - a.Nodes
+		left.Parts, left.Nodes = []logPDFPart{a}, a.Nodes
+		right.Parts, right.Nodes = []logPDFPart{b}, b.Nodes
+	}
+	chunks = slices.Replace(chunks, index, index+1, left, right)
+	if len(plan.Parts) == 1 {
+		section := plan.Parts[0].SectionID
+		count := plan.Parts[0].SliceCount + 1
+		slice := 0
+		for _, chunk := range chunks {
+			for j := range chunk.Parts {
+				p := &chunk.Parts[j]
+				if p.SectionID == section {
+					p.Slice, p.SliceCount = slice, count
+					slice++
+				}
+			}
+		}
+	}
+	return chunks, true
 }
 
 // planLogPDFChunks groups sections into ordered chunks.
@@ -156,12 +206,14 @@ func sliceLogPDFSection(s logPDFSectionCost, target int) []logPDFPart {
 		if acc+remaining <= target {
 			break
 		}
-		// Window [lo, hi]: hi keeps the slice within target, lo is ~70% of the ideal.
+		// A speaker change just before the limit must not leave a tiny extra
+		// chunk (e.g. 294 + 294 + 12 instead of 300 + 300).
+		minFill := max(ideal*7/10, acc+remaining+s.Fixed-s.Fixed/2-(pieces-len(cuts)-1)*target)
 		sum := acc
 		lo, hi := -1, -1
 		for i := start; i < n; i++ {
 			sum += weight(i)
-			if lo < 0 && sum >= ideal*7/10 {
+			if lo < 0 && sum >= minFill {
 				lo = i + 1
 			}
 			if sum > target {

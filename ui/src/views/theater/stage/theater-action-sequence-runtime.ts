@@ -5,7 +5,7 @@ const wait = (delayMs: number) => new Promise<void>((resolve) => setTimeout(reso
 export const STAGE_ACTION_CANCELLED = Symbol('stage-action-cancelled')
 type StageActionSequenceResult = void | typeof STAGE_ACTION_CANCELLED
 
-export const runStageActionSequence = async <T extends { timing: StageSequenceTiming }>(
+export const runStageActionSequence = async <T extends { timing: StageSequenceTiming, disabled?: boolean }>(
   steps: readonly T[],
   execute: (step: T) => Promise<StageActionSequenceResult>,
   signal?: AbortSignal,
@@ -20,6 +20,7 @@ export const runStageActionSequence = async <T extends { timing: StageSequenceTi
   }
 
   for (const step of steps) {
+    if (step.disabled) continue
     if (signal?.aborted) return STAGE_ACTION_CANCELLED
     if (step.timing.mode === 'sync' && batch.length) {
       batch.push(execute(step))

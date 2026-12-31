@@ -75,6 +75,7 @@ type mcpChannelAppManageInput struct {
 	OrderIndex            *int                            `json:"orderIndex,omitempty"`
 	MediaOptions          *model.ChannelIFormMediaOptions `json:"mediaOptions,omitempty"`
 	BridgePolicy          *model.ChannelIFormBridgePolicy `json:"bridgePolicy,omitempty"`
+	Presentation          *model.ChannelIFormPresentation `json:"presentation,omitempty" jsonschema:"网页呈现（实例、widget 或 URL/HTML 模板）：background=default|transparent、chrome=default|minimal|frameless、bleedPercent=0..100、interaction=interactive|display、panel=固定面板的单独覆盖；整体替换，{} 恢复默认"`
 	TemplateOverrides     map[string]any                  `json:"templateOverrides,omitempty"`
 	FormIDs               []string                        `json:"formIds,omitempty"`
 	Mode                  string                          `json:"mode,omitempty" jsonschema:"reverse | outbound"`
@@ -127,8 +128,8 @@ var mcpChannelAppReadBranches = []mcpOperationBranch{
 }
 
 const (
-	mcpChannelAppDisplayFields  = "name defaultWidth defaultHeight defaultFloating"
-	mcpChannelAppTemplateFields = "name description url embedCode sourceUploadId defaultWidth defaultHeight defaultCollapsed defaultFloating allowPopout mediaOptions bridgePolicy enabled"
+	mcpChannelAppDisplayFields  = "name defaultWidth defaultHeight defaultFloating presentation"
+	mcpChannelAppTemplateFields = mcpChannelAppDisplayFields + " description url embedCode sourceUploadId defaultCollapsed allowPopout mediaOptions bridgePolicy enabled"
 )
 
 var mcpChannelAppManageBranches = []mcpOperationBranch{
@@ -139,9 +140,9 @@ var mcpChannelAppManageBranches = []mcpOperationBranch{
 	{"world_uninstall", "", "worldId worldAppId"},
 	{"world_token_reset", "", "worldId worldAppId"},
 	{"instance_create", "channelId " + mcpChannelAppDisplayFields, "worldId worldAppId scope"},
-	{"instance_update", "name defaultWidth defaultHeight defaultCollapsed defaultFloating allowPopout orderIndex mediaOptions", "worldId instanceId"},
+	{"instance_update", mcpChannelAppDisplayFields + " defaultCollapsed allowPopout orderIndex mediaOptions", "worldId instanceId"},
 	{"instance_delete", "", "worldId worldAppId instanceId"},
-	{"widget_save", "resourceId name url embedCode sourceUploadId defaultWidth defaultHeight defaultCollapsed defaultFloating allowPopout orderIndex mediaOptions bridgePolicy templateRef templateOverrides", "worldId channelId"},
+	{"widget_save", mcpChannelAppDisplayFields + " resourceId url embedCode sourceUploadId defaultCollapsed allowPopout orderIndex mediaOptions bridgePolicy templateRef templateOverrides", "worldId channelId"},
 	{"widget_delete", "", "worldId channelId resourceId"},
 	{"widget_world_share", "", "worldId channelId formIds enabled"},
 	{"platform_template_create", "packageUploadId updateExistingByAppId " + mcpChannelAppTemplateFields, ""},
@@ -471,7 +472,7 @@ func mcpChannelAppTemplateGet(a *service.MCPActor, ref string) (any, error) {
 			"ref": "builtin:" + key, "origin": "builtin", "name": manifest.Name, "description": manifest.Description,
 			"entry": manifest.Entry, "defaultWidth": manifest.DefaultWidth, "defaultHeight": manifest.DefaultHeight,
 			"defaultCollapsed": manifest.DefaultCollapsed, "defaultFloating": manifest.DefaultFloating, "allowPopout": manifest.AllowPopout,
-			"mediaOptions": manifest.MediaOptions, "bridgePolicy": manifest.BridgePolicy, "installable": true, "readOnly": true,
+			"mediaOptions": manifest.MediaOptions, "bridgePolicy": manifest.BridgePolicy, "presentation": manifest.Presentation.Normalized(), "installable": true, "readOnly": true,
 		}), nil
 	}
 	if !pm.CanWithSystemRole(a.User.ID, pm.PermModAdmin) {
@@ -486,7 +487,7 @@ func mcpChannelAppTemplateGet(a *service.MCPActor, ref string) (any, error) {
 			"ref": "platform:" + template.ID, "origin": "platform", "id": template.ID, "name": template.Name, "description": template.Description,
 			"defaultWidth": template.DefaultWidth, "defaultHeight": template.DefaultHeight, "defaultCollapsed": template.DefaultCollapsed,
 			"defaultFloating": template.DefaultFloating, "allowPopout": template.AllowPopout, "mediaOptions": template.MediaOptions,
-			"bridgePolicy": template.BridgePolicy, "appPackage": template.PackageHash != "", "installable": template.PackageHash == "",
+			"bridgePolicy": template.BridgePolicy, "presentation": template.Presentation, "appPackage": template.PackageHash != "", "installable": template.PackageHash == "",
 		}
 		if template.PackageHash != "" {
 			if pkg, _ := model.EmbedPackageGetByHash(template.PackageHash); pkg != nil {
@@ -663,7 +664,7 @@ func mcpChannelAppManage(ctx context.Context, a *service.MCPActor, in mcpChannel
 			Name: in.Name, URL: in.URL, EmbedCode: in.EmbedCode, SourceUploadID: in.SourceUploadID,
 			DefaultWidth: in.DefaultWidth, DefaultHeight: in.DefaultHeight, DefaultCollapsed: in.DefaultCollapsed,
 			DefaultFloating: in.DefaultFloating, AllowPopout: in.AllowPopout, OrderIndex: in.OrderIndex,
-			MediaOptions: in.MediaOptions, BridgePolicy: in.BridgePolicy, TemplateRef: in.TemplateRef, TemplateOverrides: in.TemplateOverrides,
+			MediaOptions: in.MediaOptions, BridgePolicy: in.BridgePolicy, Presentation: in.Presentation, TemplateRef: in.TemplateRef, TemplateOverrides: in.TemplateOverrides,
 		}, "channel_app:read")
 	case "widget_delete":
 		result, err = mcpChannelAppWidgetDelete(a, in)
@@ -794,7 +795,7 @@ func mcpChannelAppWorldConfigure(a *service.MCPActor, in mcpChannelAppManageInpu
 
 func mcpChannelAppDisplayPresent(in mcpChannelAppManageInput) bool {
 	return in.Name != nil || in.DefaultWidth != nil || in.DefaultHeight != nil || in.DefaultCollapsed != nil ||
-		in.DefaultFloating != nil || in.AllowPopout != nil || in.OrderIndex != nil || in.MediaOptions != nil
+		in.DefaultFloating != nil || in.AllowPopout != nil || in.OrderIndex != nil || in.MediaOptions != nil || in.Presentation != nil
 }
 
 // mcpChannelAppDisplayUpdate rebuilds the REST body of an instance display
@@ -814,6 +815,7 @@ func mcpChannelAppDisplayUpdate(a *service.MCPActor, instanceID string, in mcpCh
 	set("allowPopout", in.AllowPopout != nil, in.AllowPopout)
 	set("orderIndex", in.OrderIndex != nil, in.OrderIndex)
 	set("mediaOptions", in.MediaOptions != nil, in.MediaOptions)
+	set("presentation", in.Presentation != nil, in.Presentation)
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return nil, false, err
@@ -826,7 +828,7 @@ func mcpChannelAppDisplayUpdate(a *service.MCPActor, instanceID string, in mcpCh
 }
 
 func mcpChannelAppInstanceRequest(in mcpChannelAppManageInput, scope string) service.ChannelAppInstanceRequest {
-	request := service.ChannelAppInstanceRequest{Scope: scope, ChannelID: strings.TrimSpace(in.ChannelID), DefaultFloating: in.DefaultFloating}
+	request := service.ChannelAppInstanceRequest{Scope: scope, ChannelID: strings.TrimSpace(in.ChannelID), DefaultFloating: in.DefaultFloating, Presentation: in.Presentation}
 	if in.Name != nil {
 		request.Name = *in.Name
 	}
@@ -901,6 +903,15 @@ func mcpChannelAppWorldInstall(ctx context.Context, a *service.MCPActor, in mcpC
 		return nil, mcpFailure("invalid_argument", "instanceStrategy 仅允许 ensure/create/none")
 	}
 
+	// Reject invalid instance settings before consuming an upload or changing the world app.
+	if in.Presentation != nil {
+		if strategy == "none" {
+			return nil, mcpFailure("invalid_argument", "presentation 需要安装或更新实例")
+		}
+		if err := in.Presentation.Validate(); err != nil {
+			return nil, mcpFailure("invalid_argument", err.Error())
+		}
+	}
 	// Stage source.
 	var app *service.WorldChannelAppDTO
 	sourceAction := "existing"
@@ -1141,6 +1152,7 @@ type mcpChannelAppInstanceDisplayDTO struct {
 	AllowPopout      bool                           `json:"allowPopout"`
 	OrderIndex       int                            `json:"orderIndex"`
 	MediaOptions     model.ChannelIFormMediaOptions `json:"mediaOptions"`
+	Presentation     model.ChannelIFormPresentation `json:"presentation"`
 }
 
 func mcpChannelAppInstanceUpdate(a *service.MCPActor, in mcpChannelAppManageInput) (any, error) {
@@ -1163,7 +1175,7 @@ func mcpChannelAppInstanceUpdate(a *service.MCPActor, in mcpChannelAppManageInpu
 		result["item"] = mcpChannelAppInstanceDisplayDTO{
 			ID: form.ID, WorldAppID: form.WorldAppID, WorldID: form.WorldID, Scope: form.AppScope, OwnerChannelID: form.ChannelID,
 			Name: form.Name, DefaultWidth: form.DefaultWidth, DefaultHeight: form.DefaultHeight, DefaultCollapsed: form.DefaultCollapsed,
-			DefaultFloating: form.DefaultFloating, AllowPopout: form.AllowPopout, OrderIndex: form.OrderIndex, MediaOptions: form.MediaOptions,
+			DefaultFloating: form.DefaultFloating, AllowPopout: form.AllowPopout, OrderIndex: form.OrderIndex, MediaOptions: form.MediaOptions, Presentation: form.Presentation,
 		}
 	}
 	return result, nil
@@ -1231,6 +1243,7 @@ func mcpChannelAppTemplateOverlay(in mcpChannelAppManageInput, embedCode *string
 	set("defaultFloating", in.DefaultFloating != nil, in.DefaultFloating)
 	set("allowPopout", in.AllowPopout != nil, in.AllowPopout)
 	set("mediaOptions", in.MediaOptions != nil, in.MediaOptions)
+	set("presentation", in.Presentation != nil, in.Presentation)
 	set("bridgePolicy", in.BridgePolicy != nil, in.BridgePolicy)
 	set("enabled", in.Enabled != nil, in.Enabled)
 	raw, _ := json.Marshal(body)

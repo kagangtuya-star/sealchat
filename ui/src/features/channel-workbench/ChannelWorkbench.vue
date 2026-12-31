@@ -53,6 +53,7 @@ import {
   sortWorkbenchPanelsByDesktopOrder,
   validateWorkbenchLayout,
   workbenchPanelOnDevice,
+  workbenchPanelPresentable,
 } from './layout'
 import { resolveWorkbenchSource, WORKBENCH_SURFACE_LABELS, workbenchPanelTitle, type WorkbenchResolvedSource } from './sources'
 import type { WorkbenchImportResult } from './transfer'
@@ -432,7 +433,8 @@ const addPanel = (key: string) => {
     : { type: sourceKey as WorkbenchSource['type'] }
   if (source.surface === 'clue-board') source.resourceId = 'main'
   const id = nextWorkbenchPanelId(draft.value.panels.map(panel => panel.id))
-  const next = addWorkbenchPanel(draft.value, { id, source, chrome: 'minimal', ...(target === 'both' ? {} : { devices: target }) })
+  const chrome = workbenchPanelPresentable({ source }) ? 'frameless' : 'minimal'
+  const next = addWorkbenchPanel(draft.value, { id, source, chrome, ...(target === 'both' ? {} : { devices: target }) })
   if (!next) {
     message.warning('网格已满或面板数量已达上限')
     return
@@ -563,17 +565,22 @@ const poppedState = (panel: WorkbenchPanel): 'transient' | 'pinned' | null => {
   return summary.transient ? 'transient' : 'pinned'
 }
 
+// 网页弹出时沿用面板的呈现设置，之后的浮窗调整只属于个人。
+const panelPresentation = (panel: WorkbenchPanel) => (
+  workbenchPanelPresentable(panel) ? { ...panel.presentation, chrome: panel.chrome || 'default' as const } : {}
+)
+
 const popoutPanel = (panel: WorkbenchPanel, transient: boolean) => {
   const host = floatingHostRef.value
   const resolved = resolvedSources.value[panel.id]
   const title = workbenchPanelTitle(panel)
   let opened = false
   if (host && resolved?.kind === 'surface') {
-    opened = host.openResource({ key: resolved.floatingKey, url: resolved.url, title, presentation: { transient } })
+    opened = host.openResource({ key: resolved.floatingKey, url: resolved.url, title, presentation: { ...panelPresentation(panel), transient } })
   } else if (host && resolved?.kind === 'chat') {
     opened = host.openCustomWindow({ source: 'chat', title, targetChannelId: resolved.targetChannelId, key: resolved.floatingKey, transient })
   } else if (host && resolved?.kind === 'web' && resolved.display === 'embed') {
-    opened = host.openCustomWindow({ source: 'web', title, url: resolved.url, key: resolved.floatingKey, transient })
+    opened = host.openCustomWindow({ source: 'web', title, url: resolved.url, key: resolved.floatingKey, transient, presentation: panelPresentation(panel) })
   }
   if (!opened) {
     message.warning('该面板不支持弹出为浮窗')
@@ -847,8 +854,16 @@ const enterTheater = async () => {
   }
 }
 
+const showFramelessActions = ref(false)
+const hasFramelessPanels = computed(() => panels.value.some(panel =>
+  panel.chrome === 'frameless' && workbenchPanelPresentable(panel) && panelDisplayed(panel),
+))
+watch([designScope, mode, hasFramelessPanels], () => { showFramelessActions.value = false })
 const moreOptions = computed<DropdownOption[]>(() => {
   const options: DropdownOption[] = [{ key: 'theater', label: '进入小剧场' }]
+  if (hasFramelessPanels.value) {
+    options.push({ key: 'frameless-actions', label: showFramelessActions.value ? '隐藏无框面板操作栏' : '显示无框面板操作栏' })
+  }
   if (canManage.value) {
     if (props.isMobile) options.unshift({ key: 'preview', label: mode.value === 'preview' ? '退出玩家视角' : '玩家视角' })
     options.push({ key: 'transfer', label: '模板与导入导出' })
@@ -874,6 +889,7 @@ const handleMore = (key: string) => {
       if (canManage.value) mode.value = mode.value === 'preview' ? 'view' : 'preview'
       break
     case 'theater': void enterTheater(); break
+    case 'frameless-actions': showFramelessActions.value = !showFramelessActions.value; break
     case 'transfer': transferVisible.value = true; break
     case 'clear-spotlight': clearSpotlight(); break
     case 'reset-presentation': resetPresentation(); break
@@ -1293,6 +1309,7 @@ onBeforeUnmount(() => {
                 :style="panelStyle(panel)"
                 :data-sc-mobile-size="panel.mobileSize || 'medium'"
                 :panel="panel"
+                :show-frameless-actions="showFramelessActions"
                 :minimal-actions-placement="minimalActionsPlacement"
                 :title="workbenchPanelTitle(panel)"
                 :resolved="resolvedSources[panel.id]"
@@ -1394,6 +1411,7 @@ onBeforeUnmount(() => {
   @keyframes wb-enter { from { opacity: .55; } to { opacity: 1; } }
 }
 .wb-scroll { position: relative; flex: 1; min-height: 0; padding: var(--sc-workbench-padding, 4px); overflow: auto; scrollbar-width: none; -ms-overflow-style: none; }
+.wb-grid:has(.wb-panel.is-bleeding) { overflow: clip; overflow-clip-margin: 8px; }
 .wb-scroll::-webkit-scrollbar { width: 0; height: 0; display: none; }
 .wb-scroll.is-flush { padding: 0; }
 .sc-workbench-root[data-sc-minimal-actions-placement='outside'] .wb-scroll { padding: max(var(--sc-workbench-padding, 8px), 8px); }
@@ -1438,9 +1456,9 @@ onBeforeUnmount(() => {
 .sc-workbench-root[data-sc-workbench-flush='true'] :deep(.wb-panel) { border-radius: 0; }
 .sc-workbench-root[data-sc-workbench-flush='true'] :deep(.wb-panel:not(.is-minimal)) { box-shadow: none; }
 .sc-workbench-root[data-sc-panel-style='flat'] :deep(.wb-panel:not(.is-minimal)) { border-color: transparent; border-radius: var(--sc-workbench-panel-radius, 4px); box-shadow: none; }
-.sc-workbench-root[data-sc-panel-style='outlined'] :deep(.wb-panel:not(.is-minimal)) { border-color: var(--sc-border-strong, rgba(127, 127, 127, .45)); box-shadow: none; }
+.sc-workbench-root[data-sc-panel-style='outlined'] :deep(.wb-panel:not(.is-minimal, .is-transparent)) { border-color: var(--sc-border-strong, rgba(127, 127, 127, .45)); box-shadow: none; }
 .sc-workbench-root[data-sc-panel-style='outlined'] :deep(.wb-panel:not(.is-minimal) .wb-panel__header) { background: transparent; }
-.sc-workbench-root[data-sc-panel-style='glass'] :deep(.wb-panel:not(.is-minimal)) { border-color: color-mix(in srgb, var(--sc-border-mute, #888) 60%, transparent); background: color-mix(in srgb, var(--sc-bg-surface, #fff) 72%, transparent); backdrop-filter: blur(12px) saturate(1.2); -webkit-backdrop-filter: blur(12px) saturate(1.2); }
+.sc-workbench-root[data-sc-panel-style='glass'] :deep(.wb-panel:not(.is-minimal, .is-transparent)) { border-color: color-mix(in srgb, var(--sc-border-mute, #888) 60%, transparent); background: color-mix(in srgb, var(--sc-bg-surface, #fff) 72%, transparent); backdrop-filter: blur(12px) saturate(1.2); -webkit-backdrop-filter: blur(12px) saturate(1.2); }
 .sc-workbench-root[data-sc-panel-style='glass'] :deep(.wb-panel:not(.is-minimal) .wb-panel__header) { background: transparent; }
 
 @media (hover: none) {

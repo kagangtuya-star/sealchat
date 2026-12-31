@@ -3,6 +3,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import type { LogDraft, LogPageSettings, LogStylePackage } from '@/types/log';
 import { listPlatformFonts } from '@/services/font/platformFontApi';
+import { logPlatformFontId } from '@/services/log/logFontPlan';
 import type { PlatformFontAsset } from '@/services/font/platformFontTypes';
 import { cloneJson, packageFontAssets } from '../logDraftOps';
 import { pageBackgroundRef, setPageBackgroundRef, type LogImageRef } from '../logAssetRefs';
@@ -15,6 +16,7 @@ const props = defineProps<{
   update: UpdateLogDraft;
   stylePackage: LogStylePackage | null;
   canEdit: boolean;
+  unifiedPlatformFontSupported: boolean;
   library: LogAssetLibrary;
 }>();
 
@@ -51,7 +53,9 @@ const commit = (field?: string) => {
 };
 
 const set = <K extends keyof LogPageSettings>(key: K, value: LogPageSettings[K]) => {
-  local.value = { ...local.value, [key]: value };
+  const next = { ...local.value, [key]: value };
+  if (!next.unifyPlatformFont || !logPlatformFontId(next.fontFamily)) delete next.unifyPlatformFont;
+  local.value = next;
   commit(key === 'backgroundColor' ? key : undefined);
 };
 /** 背景图：样式资源写 backgroundAssetId，工程素材写 backgroundProjectAssetId，二者互斥。 */
@@ -149,6 +153,20 @@ onMounted(() => { void refreshPlatformFonts(); });
     </n-form-item>
     <n-form-item label="字体">
       <n-select :value="local.fontFamily" :options="fontOptions" :loading="loadingPlatformFonts" filterable @update:value="(v: string) => set('fontFamily', v)" />
+    </n-form-item>
+    <n-form-item v-if="unifiedPlatformFontSupported" label=" ">
+      <n-tooltip>
+        <template #trigger>
+          <span>
+            <n-checkbox
+              :checked="!!local.unifyPlatformFont"
+              :disabled="!canEdit || !logPlatformFontId(local.fontFamily)"
+              @update:checked="(v: boolean) => set('unifyPlatformFont', v)"
+            >统一使用平台字体</n-checkbox>
+          </span>
+        </template>
+        {{ logPlatformFontId(local.fontFamily) ? '角色名默认跟随页面字体。勾选后也替换标题、页眉页脚等处的系统字体，保留正文局部字体、注音和样式包自带字体。' : '请先在上方选择平台字体。' }}
+      </n-tooltip>
     </n-form-item>
     <n-form-item label="字号">
       <n-input-number :value="local.fontSizePt" :min="6" :max="72" :step="0.5" @update:value="(v: number | null) => setNum('fontSizePt', v)"><template #suffix>pt</template></n-input-number>

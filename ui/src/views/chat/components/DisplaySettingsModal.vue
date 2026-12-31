@@ -990,6 +990,19 @@ const themeManagerMetaLabel = computed(() => `平台主题 ${display.platformThe
       <section v-if="activeSettingsCategory === 'input'" class="display-settings__section">
         <header>
           <div>
+            <p class="section-title">编辑时自动居中消息</p>
+            <p class="section-desc">开始编辑时，将正在编辑的消息平滑滚动到聊天区中央</p>
+          </div>
+        </header>
+        <n-switch v-model:value="draft.centerMessageOnEdit">
+          <template #checked>已开启</template>
+          <template #unchecked>已关闭</template>
+        </n-switch>
+      </section>
+
+      <section v-if="activeSettingsCategory === 'input'" class="display-settings__section">
+        <header>
+          <div>
             <p class="section-title">编辑消息按钮位置</p>
             <p class="section-desc">控制编辑自己消息时“保存 / 取消”按钮显示在预览下方左侧或右侧</p>
           </div>

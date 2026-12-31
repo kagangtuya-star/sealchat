@@ -1,0 +1,12 @@
+{
+  "format": "sealchat-text-effect",
+  "version": 1,
+  "templates": [
+    {
+      "kind": "inline",
+      "name": "矩阵终端绿",
+      "css": ".text {\n  color: #0b8e55;\n  text-shadow:\n    0 0 0.06em rgba(170, 255, 205, 0.5),\n    0 0 0.28em rgba(0, 255, 102, 0.38);\n}\n.char {\n  opacity: 0.9;\n  animation:\n    mx-wave 2.8s linear infinite,\n    mx-float 4.2s ease-in-out infinite;\n  animation-delay:\n    calc(var(--i) * 96ms),\n    calc(var(--i) * -210ms);\n}\n@keyframes mx-wave {\n  0%, 100% { opacity: 0.9; }\n  6% { opacity: 1; }\n  13% { opacity: 0.9; }\n}\n@keyframes mx-float {\n  0%, 100% { transform: translateY(0); }\n  50% { transform: translateY(-0.05em); }\n}\n@media (prefers-reduced-motion: reduce) {\n  .char {\n    animation: none !important;\n    opacity: 1;\n    transform: none;\n  }\n}\n",
+      "js": ""
+    }
+  ]
+}

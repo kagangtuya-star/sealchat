@@ -29,7 +29,9 @@ import {
   cloneWorkbenchLayout,
   reorderWorkbenchPanel,
   workbenchPanelOccupiesGrid,
+  workbenchPanelPresentable,
 } from './layout'
+import WebPresentationFields from '@/features/web-presentation/WebPresentationFields.vue'
 import ChannelAppAddDialog from '@/features/channel-app/ChannelAppAddDialog.vue'
 import { useIFormStore } from '@/stores/iform'
 import { loadWorkbenchResources, type WorkbenchCharacterSource, type WorkbenchResourceOption } from './resources'
@@ -364,11 +366,21 @@ const changeAccent = (value: string | null) => {
         </template>
 
         <NFormItem label="外观">
-          <NRadioGroup :value="panel.chrome || ''" @update:value="(value: string) => patchPanel({ chrome: value === 'minimal' ? 'minimal' : '' })">
+          <NRadioGroup :value="panel.chrome === 'frameless' && !workbenchPanelPresentable(panel) ? 'minimal' : panel.chrome || ''" @update:value="(value: string) => patchPanel({ chrome: value === 'minimal' || value === 'frameless' ? value : '' })">
             <NRadioButton value="">标准</NRadioButton>
             <NRadioButton value="minimal">极简</NRadioButton>
+            <NRadioButton v-if="workbenchPanelPresentable(panel)" value="frameless">无框</NRadioButton>
           </NRadioGroup>
         </NFormItem>
+        <WebPresentationFields
+          v-if="workbenchPanelPresentable(panel)"
+          class="wb-inspector__presentation"
+          :model-value="panel.presentation"
+          :fields="['background', 'bleedPercent', 'interaction']"
+          :preset="false"
+          :bleed-hint="panel.chrome ? '越界画面最多延伸到布局区域边缘。' : '标准外观会在面板边缘裁剪越界画面。'"
+          @update:model-value="value => patchPanel({ presentation: value })"
+        />
         <NFormItem label="默认对玩家隐藏">
           <NSwitch :value="panel.hiddenByDefault === true" @update:value="(value: boolean) => patchPanel({ hiddenByDefault: value })" />
         </NFormItem>
@@ -534,6 +546,7 @@ const changeAccent = (value: string | null) => {
 .wb-inspector__gap-presets { display: flex; gap: 4px; }
 .wb-inspector__rect { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .wb-inspector__alert { font-size: 12px; }
+.wb-inspector__presentation { margin-bottom: 14px; }
 .wb-inspector__hint { margin: 0; color: var(--sc-text-secondary, #888); font-size: 12px; line-height: 1.5; }
 .wb-inspector__error { margin: -4px 0 0; color: var(--sc-color-error, #d03050); font-size: 12px; }
 .wb-inspector__actions { flex-wrap: wrap; }

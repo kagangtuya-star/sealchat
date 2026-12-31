@@ -134,6 +134,7 @@ func apiMessageForwardBatch(ctx *ChatContext, data *messageForwardBatchRequest) 
 	}
 
 	preparedTargets := make([]*messageForwardPreparedTarget, 0, len(data.Targets))
+	discussionGuards := make([]*service.ChannelDiscussionSendGuard, 0, len(data.Targets))
 	seenTargets := make(map[string]struct{}, len(data.Targets))
 	for _, rawTarget := range data.Targets {
 		target := messageForwardBatchTarget{
@@ -175,9 +176,11 @@ func apiMessageForwardBatch(ctx *ChatContext, data *messageForwardBatchRequest) 
 		if !pm.CanWithChannelRole(ctx.User.ID, channel.ID, pm.PermFuncChannelTextSend, pm.PermFuncChannelTextSendAll) {
 			return nil, fmt.Errorf("无权限在目标频道发言：%s", channel.Name)
 		}
-		if err := service.ChannelDiscussionCheckSend(ctx.User.ID, channel.ID, ctx.User.IsBot); err != nil {
+		guard, err := service.NewChannelDiscussionSendGuard(ctx.User.ID, channel.ID, ctx.User.IsBot)
+		if err != nil {
 			return nil, err
 		}
+		discussionGuards = append(discussionGuards, guard)
 		member, memberErr := model.MemberGetByUserIDAndChannelID(ctx.User.ID, channel.ID, ctx.User.Nickname)
 		if memberErr != nil {
 			return nil, memberErr
@@ -218,6 +221,9 @@ func apiMessageForwardBatch(ctx *ChatContext, data *messageForwardBatchRequest) 
 	for attempt := 0; attempt < 3; attempt++ {
 		created = created[:0]
 		err = db.Transaction(func(tx *gorm.DB) error {
+			if err := service.ClaimChannelDiscussionSends(tx, discussionGuards); err != nil {
+				return err
+			}
 			for _, target := range preparedTargets {
 				var maxOrder float64
 				if err := tx.Model(&model.MessageModel{}).

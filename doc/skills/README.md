@@ -13,6 +13,7 @@
 | Skill 名称 | 目录入口 | 适用场景 | 主要产出 | 配套脚本 | 对应正式文档 |
 | --- | --- | --- | --- | --- | --- |
 | `sealchat-mcp` | [sealchat-mcp/SKILL.md](sealchat-mcp/SKILL.md) | 连接 MCP、检索跑团记录、管理资料和现场演出 | 连接诊断、剧情回顾、战报与获授权的站内操作 | 无 | [MCP 接入](../mcp.md)、[小剧场 MCP](../theater-mcp.md) |
+| `sealchat-text-effect` | [sealchat-text-effect/SKILL.md](sealchat-text-effect/SKILL.md) | 为正文选段或演出大字制作文字特效 | 可导入的 `sealchat-text-effect` JSON | 无 | [文字特效模板开发指南](../text-effect-guide.md) |
 | `log-layout-style-designer` | [log-layout-style-designer/SKILL.md](log-layout-style-designer/SKILL.md) | 为 TRPG 战役、规则体系或模组设计原创 LOG 排版样式主题包 | StylePackage JSON、标准可导入 `.zip`、交互式 HTML 预览 Demo | `scripts/pack_style_zip.py`（配合 `doc/log-style-validate.py`） | [LOG 排版样式开发指南](../log-layout-style-authoring.md) |
 | `sealchat-theater-room` | [skills sealchat-theater-room/SKILL.md](skills%20sealchat-theater-room/SKILL.md) | 为 TRPG 模组设计小剧场幕布/跑团房间、iForm 网页组件、GM 同步特效与对话框皮肤 | 单文件 HTML iForm 组件、对话框透明 PNG（默认 `1920×336`）、预览台与使用文档 | `scripts/sync_runtime.py`、`scripts/check_embed.py`、`scripts/export_png.py` | [Channel Embed API 开发指南](../channel-embed-api-developer-guide.md)、[小剧场对话框与角色演出资源设计方案](../theater-dialog-module-design.md) |
 | `sealchat-ui-theme-design` | [skills sealchat-ui-theme-design/SKILL.md](skills%20sealchat-ui-theme-design/SKILL.md) | 为世界观或跑团场景设计原创界面自定义包（世界皮肤 / 平台换肤，CSS + 可选 JS） | `sealchat.ui-package` JSON、`theme-<slug>.css`、（可选）`theme-<slug>.js` 与设计说明 | `scripts/pack_theme.mjs`、`scripts/check_theme.mjs`、`scripts/contract.mjs` | [UI 自定义包开发指南](../ui-customization-package/ui-customization-package-development-guide.md)、[Channel Embed API 开发指南](../channel-embed-api-developer-guide.md) |
@@ -75,12 +76,17 @@
 
 首次使用可说“帮我连接 SealChat，只读检查当前账号和可见世界”。连接后可试“回顾主线频道最近一场，列出还没解决的线索，先别保存”。
 
+### 5. `sealchat-text-effect` — 文字特效模板
+
+从 [SKILL.md](sealchat-text-effect/SKILL.md) 进入，按作用范围选择 `inline` 或 `stage`，检查脚本清理和无动画时的可读性。完整示例见[开发指南](../text-effect-guide.md)第 7、8 节。
+
 ## 如何使用
 
 1. **安装到你的 AI Coding Agent**：
    将需要的技能目录复制到对应工具的 skills 发现目录（例如项目级 `.agents/skills/`、`.claude/skills/`，或对应工具的用户全局 skills 目录）。
    - 建议按各 `SKILL.md` 顶部 frontmatter 的 `name` 命名目标文件夹：
      - `sealchat-mcp`
+     - `sealchat-text-effect`
      - `log-layout-style-designer`
      - `sealchat-theater-room`（仓库内当前目录名为 `skills sealchat-theater-room`）
      - `sealchat-ui-theme-design`（仓库内当前目录名为 `skills sealchat-ui-theme-design`）

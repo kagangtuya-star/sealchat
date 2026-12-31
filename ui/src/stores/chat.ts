@@ -2349,7 +2349,7 @@ export const useChatStore = defineStore({
       visibility?: string;
       avatar?: string;
       enforceMembership?: boolean;
-      messageSortBasis?: 'typing_start' | 'send_time';
+      messageSortBasis?: 'inherit' | 'typing_start' | 'send_time';
       allowAdminEditMessages?: boolean;
       allowMemberAccessLogLayout?: boolean;
       exportRespectMessageVisibility?: boolean;
@@ -6702,6 +6702,7 @@ export const useChatStore = defineStore({
         message?: string;
         finished_at?: number;
         log_pdf_warnings?: Partial<Record<'ANCHOR_GROUP_BREAK' | 'ANCHOR_GROUP_OVERSIZE', number>>;
+        log_pdf_missing_fonts?: string[];
       };
     },
 

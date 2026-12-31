@@ -106,3 +106,4 @@ api/channel_extension_test.go
 /tools/sealchat-cli/
 /tools/situation-clock
 /.tmp-npm-cache
+/.workbuddy

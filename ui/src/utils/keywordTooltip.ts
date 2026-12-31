@@ -874,6 +874,11 @@ export function createKeywordTooltip(
           applyHighlightsToText(text, options?.compiledKeywords || [], underlineOnly)
         body.innerHTML = tiptapJsonToHtml(data.description, { textRenderer })
         body.classList.add('keyword-tooltip__body--rich')
+        if (body.querySelector('[data-performance-custom-effect]')) {
+          void import('@/features/text-effect-template').then(({ styleTooltipTextEffects }) => {
+            if (body.isConnected) styleTooltipTextEffects(body)
+          })
+        }
       } else {
         // 纯文本模式：按段落渲染
         // 检测是否包含换行，如果有则按段落渲染

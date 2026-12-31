@@ -129,8 +129,23 @@ func needsChannelJoin(f InputStatsFilter) bool {
 	return len(f.IncludeWorldIDs) > 0 || len(f.ExcludeWorldIDs) > 0
 }
 
-func buildInputStatsMessageQuery(userID string, f InputStatsFilter, selectClause string) *gorm.DB {
-	q := db.Table("messages AS m").Select(selectClause)
+// 在每次扫描开始前选择一次索引，兼容升级时尚未建好索引的旧库。
+func inputStatsTable(conn *gorm.DB, personal bool) string {
+	const table = "messages AS m"
+	if conn.Dialector.Name() != "sqlite" {
+		return table
+	}
+	if personal && conn.Migrator().HasIndex(&MessageModel{}, "idx_msg_user_created_id") {
+		return table + " INDEXED BY idx_msg_user_created_id"
+	}
+	if conn.Migrator().HasIndex(&MessageModel{}, "idx_messages_created_at") {
+		return table + " INDEXED BY idx_messages_created_at"
+	}
+	return table + " NOT INDEXED"
+}
+
+func buildInputStatsMessageQuery(conn *gorm.DB, userID string, f InputStatsFilter, selectClause string) *gorm.DB {
+	q := conn.Table(inputStatsTable(conn, true)).Select(selectClause)
 	q = applyBaseFilter(q, userID, f, "m")
 
 	if needsChannelJoin(f) {
@@ -154,7 +169,7 @@ func visibleCharCountExpr(colAlias string) string {
 	return "CASE WHEN COALESCE(" + colAlias + ", 0) < 0 THEN 0 ELSE COALESCE(" + colAlias + ", 0) END"
 }
 
-func scanInputStatsMessages(userID string, f InputStatsFilter, handle func([]inputStatsMessageRow) error) error {
+func scanInputStatsMessages(conn *gorm.DB, userID string, f InputStatsFilter, handle func([]inputStatsMessageRow) error) error {
 	lenExpr := visibleCharCountExpr("m.visible_char_count")
 	selectClause := strings.Join([]string{
 		"m.id",
@@ -166,14 +181,12 @@ func scanInputStatsMessages(userID string, f InputStatsFilter, handle func([]inp
 	var lastCreatedAt *time.Time
 	lastID := ""
 
+	base := buildInputStatsMessageQuery(conn, userID, f, selectClause).
+		Order("m.created_at ASC, m.id ASC").Limit(inputStatsBatchSize).Session(&gorm.Session{})
 	for {
-		q := buildInputStatsMessageQuery(userID, f, selectClause).
-			Order("m.created_at ASC").
-			Order("m.id ASC").
-			Limit(inputStatsBatchSize)
-
+		q := base
 		if lastCreatedAt != nil {
-			q = q.Where("(m.created_at > ?) OR (m.created_at = ? AND m.id > ?)", *lastCreatedAt, *lastCreatedAt, lastID)
+			q = q.Where("(m.created_at, m.id) > (?, ?)", *lastCreatedAt, lastID)
 		}
 
 		var batch []inputStatsMessageRow
@@ -201,48 +214,30 @@ func scanInputStatsMessages(userID string, f InputStatsFilter, handle func([]inp
 
 // UserInputStatsOverall 查询用户输入统计概览
 func UserInputStatsOverall(userID string, f InputStatsFilter) (*InputStatsOverview, error) {
-	type rawResult struct {
-		TotalChars    int64 `gorm:"column:total_chars"`
-		TotalMessages int64 `gorm:"column:total_messages"`
-	}
-
-	var result rawResult
-	lenExpr := visibleCharCountExpr("m.visible_char_count")
-
-	q := db.Table("messages AS m").
-		Select("COALESCE(SUM(" + lenExpr + "), 0) AS total_chars, COUNT(*) AS total_messages")
-
-	q = applyBaseFilter(q, userID, f, "m")
-
-	if needsChannelJoin(f) || len(f.IncludeChannelIDs) > 0 || len(f.ExcludeChannelIDs) > 0 {
-		if needsChannelJoin(f) {
-			q = q.Joins("LEFT JOIN channels c ON c.id = m.channel_id")
+	return statsQuery(db, "input_overview", func(conn *gorm.DB) (*InputStatsOverview, error) {
+		var acc typingSpeedAccumulator
+		err := scanInputStatsMessages(conn, userID, f, func(batch []inputStatsMessageRow) error {
+			for _, msg := range batch {
+				acc.add(msg.CreatedAt, msg.CharCount)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
 		}
-		q = applyChannelWorldFilter(q, f, "m", "c")
-	}
+		return acc.overview(), nil
+	})
+}
 
-	if err := q.Scan(&result).Error; err != nil {
-		return nil, err
-	}
-
+func (a *typingSpeedAccumulator) overview() *InputStatsOverview {
 	overview := &InputStatsOverview{
-		TotalChars:    result.TotalChars,
-		TotalMessages: result.TotalMessages,
+		TotalChars: a.totalChars, TotalMessages: int64(a.msgCount),
+		TypingSpeed: a.speed(), RunningMinutes: int64(a.active.Minutes() + 0.5),
 	}
-	if result.TotalMessages > 0 {
-		overview.AvgCharsPerMsg = float64(result.TotalChars) / float64(result.TotalMessages)
+	if a.msgCount > 0 {
+		overview.AvgCharsPerMsg = float64(a.totalChars) / float64(a.msgCount)
 	}
-
-	speed, err := calcTypingSpeed(userID, f)
-	if err == nil {
-		overview.TypingSpeed = speed
-	}
-	runningMinutes, err := calcRunningMinutes(userID, f, 30*time.Minute)
-	if err == nil {
-		overview.RunningMinutes = runningMinutes
-	}
-
-	return overview, nil
+	return overview
 }
 
 // typingSpeedActiveGap 相邻两条消息间隔不超过该阈值时，间隔计入活跃输入时间。
@@ -252,7 +247,7 @@ const typingSpeedActiveGap = 30 * time.Minute
 // 调用方必须按 created_at、id 升序逐条喂入同一统计主体的消息。
 type typingSpeedAccumulator struct {
 	totalChars    int64
-	activeMinutes float64
+	active        time.Duration
 	msgCount      int
 	prevCreatedAt time.Time
 }
@@ -261,7 +256,7 @@ func (a *typingSpeedAccumulator) add(createdAt time.Time, chars int64) {
 	if a.msgCount > 0 {
 		gap := createdAt.Sub(a.prevCreatedAt)
 		if gap <= typingSpeedActiveGap && gap > 0 {
-			a.activeMinutes += gap.Minutes()
+			a.active += gap
 		}
 	}
 	a.msgCount++
@@ -273,71 +268,20 @@ func (a *typingSpeedAccumulator) speed() float64 {
 	if a.msgCount < 2 {
 		return 0
 	}
-	if a.activeMinutes < 1 {
+	if a.active < time.Minute {
 		return float64(a.totalChars)
 	}
-	return float64(a.totalChars) / a.activeMinutes
-}
-
-// calcTypingSpeed 计算打字速度（字数/活跃分钟数）
-func calcTypingSpeed(userID string, f InputStatsFilter) (float64, error) {
-	var acc typingSpeedAccumulator
-	err := scanInputStatsMessages(userID, f, func(batch []inputStatsMessageRow) error {
-		for _, msg := range batch {
-			acc.add(msg.CreatedAt, msg.CharCount)
-		}
-		return nil
-	})
-	if err != nil {
-		return 0, err
-	}
-	return acc.speed(), nil
-}
-
-func calcRunningMinutes(userID string, f InputStatsFilter, gapThreshold time.Duration) (int64, error) {
-	var totalMinutes float64
-	var sessionStart *time.Time
-	var prevMsg *inputStatsMessageRow
-
-	err := scanInputStatsMessages(userID, f, func(batch []inputStatsMessageRow) error {
-		for _, msg := range batch {
-			msgTime := msg.CreatedAt
-			if sessionStart == nil {
-				start := msgTime
-				sessionStart = &start
-				msgCopy := msg
-				prevMsg = &msgCopy
-				continue
-			}
-
-			gap := msgTime.Sub(prevMsg.CreatedAt)
-			if gap > gapThreshold {
-				totalMinutes += prevMsg.CreatedAt.Sub(*sessionStart).Minutes()
-				start := msgTime
-				sessionStart = &start
-			}
-
-			msgCopy := msg
-			prevMsg = &msgCopy
-		}
-		return nil
-	})
-	if err != nil {
-		return 0, err
-	}
-
-	if sessionStart != nil && prevMsg != nil {
-		totalMinutes += prevMsg.CreatedAt.Sub(*sessionStart).Minutes()
-	}
-
-	if totalMinutes <= 0 {
-		return 0, nil
-	}
-	return int64(totalMinutes + 0.5), nil
+	return float64(a.totalChars) / a.active.Minutes()
 }
 
 // UserInputStatsByWorld 按世界分组统计
 func UserInputStatsByWorld(userID string, f InputStatsFilter) ([]InputStatsWorldItem, error) {
+	return statsQuery(db, "input_worlds", func(c *gorm.DB) ([]InputStatsWorldItem, error) {
+		return inputStatsByWorld(c, userID, f)
+	})
+}
+
+func inputStatsByWorld(conn *gorm.DB, userID string, f InputStatsFilter) ([]InputStatsWorldItem, error) {
 	type rawRow struct {
 		WorldID       string `gorm:"column:world_id"`
 		WorldName     string `gorm:"column:world_name"`
@@ -347,7 +291,7 @@ func UserInputStatsByWorld(userID string, f InputStatsFilter) ([]InputStatsWorld
 
 	lenExpr := visibleCharCountExpr("m.visible_char_count")
 
-	q := db.Table("messages AS m").
+	q := conn.Table(inputStatsTable(conn, true)).
 		Select("c.world_id AS world_id, w.name AS world_name, COALESCE(SUM(" + lenExpr + "), 0) AS total_chars, COUNT(*) AS total_messages").
 		Joins("LEFT JOIN channels c ON c.id = m.channel_id").
 		Joins("LEFT JOIN worlds w ON w.id = c.world_id").
@@ -380,6 +324,12 @@ func UserInputStatsByWorld(userID string, f InputStatsFilter) ([]InputStatsWorld
 
 // UserInputStatsByChannel 按频道分组统计（指定世界）
 func UserInputStatsByChannel(userID, worldID string, f InputStatsFilter) ([]InputStatsChannelItem, error) {
+	return statsQuery(db, "input_channels", func(c *gorm.DB) ([]InputStatsChannelItem, error) {
+		return inputStatsByChannel(c, userID, worldID, f)
+	})
+}
+
+func inputStatsByChannel(conn *gorm.DB, userID, worldID string, f InputStatsFilter) ([]InputStatsChannelItem, error) {
 	type rawRow struct {
 		ChannelID     string `gorm:"column:channel_id"`
 		ChannelName   string `gorm:"column:channel_name"`
@@ -389,7 +339,7 @@ func UserInputStatsByChannel(userID, worldID string, f InputStatsFilter) ([]Inpu
 
 	lenExpr := visibleCharCountExpr("m.visible_char_count")
 
-	q := db.Table("messages AS m").
+	q := conn.Table(inputStatsTable(conn, true)).
 		Select("m.channel_id AS channel_id, c.name AS channel_name, COALESCE(SUM("+lenExpr+"), 0) AS total_chars, COUNT(*) AS total_messages").
 		Joins("LEFT JOIN channels c ON c.id = m.channel_id").
 		Where("c.world_id = ?", worldID).
@@ -422,6 +372,12 @@ func UserInputStatsByChannel(userID, worldID string, f InputStatsFilter) ([]Inpu
 
 // UserInputStatsTimeline 按时间粒度统计（用于曲线图）
 func UserInputStatsTimeline(userID string, f InputStatsFilter, granularity string) ([]InputStatsTimelinePoint, error) {
+	return statsQuery(db, "input_timeline", func(c *gorm.DB) ([]InputStatsTimelinePoint, error) {
+		return inputStatsTimeline(c, userID, f, granularity)
+	})
+}
+
+func inputStatsTimeline(conn *gorm.DB, userID string, f InputStatsFilter, granularity string) ([]InputStatsTimelinePoint, error) {
 	lenExpr := visibleCharCountExpr("m.visible_char_count")
 
 	var dateExpr string
@@ -448,19 +404,9 @@ func UserInputStatsTimeline(userID string, f InputStatsFilter, granularity strin
 		}
 	}
 
-	q := db.Table("messages AS m").
-		Select(dateExpr + " AS date, COALESCE(SUM(" + lenExpr + "), 0) AS total_chars, COUNT(*) AS total_messages").
+	q := buildInputStatsMessageQuery(conn, userID, f, dateExpr+" AS date, COALESCE(SUM("+lenExpr+"), 0) AS total_chars, COUNT(*) AS total_messages").
 		Group("date").
 		Order("date ASC")
-
-	q = applyBaseFilter(q, userID, f, "m")
-
-	if needsChannelJoin(f) || len(f.IncludeChannelIDs) > 0 || len(f.ExcludeChannelIDs) > 0 {
-		if needsChannelJoin(f) {
-			q = q.Joins("LEFT JOIN channels c ON c.id = m.channel_id")
-		}
-		q = applyChannelWorldFilter(q, f, "m", "c")
-	}
 
 	var points []InputStatsTimelinePoint
 	if err := q.Find(&points).Error; err != nil {
@@ -472,9 +418,28 @@ func UserInputStatsTimeline(userID string, f InputStatsFilter, granularity strin
 
 // UserInputStatsSessionMessages 获取用于团次分析的消息时间和字数列表
 func UserInputStatsSessionMessages(userID string, f InputStatsFilter) ([]InputStatsSessionMessage, error) {
+	result, err := UserInputStatsSessionsWithOverview(userID, f)
+	return result.Messages, err
+}
+
+type InputStatsSessionsResult struct {
+	Messages []InputStatsSessionMessage `json:"messages"`
+	Overview *InputStatsOverview        `json:"overview"`
+}
+
+// UserInputStatsSessionsWithOverview 让概览与团次分析使用同一批消息。
+func UserInputStatsSessionsWithOverview(userID string, f InputStatsFilter) (InputStatsSessionsResult, error) {
+	return statsQuery(db, "input_sessions", func(c *gorm.DB) (InputStatsSessionsResult, error) {
+		return inputStatsSessionMessages(c, userID, f)
+	})
+}
+
+func inputStatsSessionMessages(conn *gorm.DB, userID string, f InputStatsFilter) (InputStatsSessionsResult, error) {
+	var acc typingSpeedAccumulator
 	msgs := make([]InputStatsSessionMessage, 0, inputStatsBatchSize)
-	err := scanInputStatsMessages(userID, f, func(batch []inputStatsMessageRow) error {
+	err := scanInputStatsMessages(conn, userID, f, func(batch []inputStatsMessageRow) error {
 		for _, msg := range batch {
+			acc.add(msg.CreatedAt, msg.CharCount)
 			msgs = append(msgs, InputStatsSessionMessage{
 				ID:        msg.ID,
 				CreatedAt: msg.CreatedAt,
@@ -485,8 +450,8 @@ func UserInputStatsSessionMessages(userID string, f InputStatsFilter) ([]InputSt
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return InputStatsSessionsResult{}, err
 	}
 
-	return msgs, nil
+	return InputStatsSessionsResult{Messages: msgs, Overview: acc.overview()}, nil
 }

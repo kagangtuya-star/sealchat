@@ -136,7 +136,7 @@ export:
     browserPath: /opt/sealchat/tools/chrome-headless-shell/chrome-headless-shell-linux64/chrome-headless-shell
     mergerPath: /usr/bin/qpdf
     workerConcurrency: 1
-    timeoutSeconds: 120
+    timeoutSeconds: 300
     noSandbox: false
 ```
 
@@ -145,6 +145,10 @@ Windows 可将 `browserPath` 设为 `E:/SealChat/bin/chrome-headless-shell/chrom
 建议使用绝对路径；相对路径以服务进程的工作目录为基准。工具路径留空时会从程序目录及工作目录下的 `tools/`、`PATH` 等位置自动发现；放在 `bin/` 下的工具应显式填写路径。Docker 配置必须填写容器内路径，服务用户须能执行工具并读写导出目录。`noSandbox` 默认保持 `false`，仅在容器环境确实无法启用浏览器沙箱时设为 `true`。
 
 配置完成后点击“重新探测”，确认浏览器和合并工具均为“可用”，再导出一个短 LOG 验证。若出现“等待 DevTools 调试端口”超时或“合并输入路径无效”，先确认已更新到包含相对路径修复的版本，检查工具路径、工作目录和权限，并使用绝对路径重新探测。`timeoutSeconds` 控制单段导出超时，不控制依赖探测超时。
+
+单段超时默认 300 秒，已保存的自定义值（包括 120 秒）不会被覆盖。后台以 300 个排版节点为分段目标，尽量保留不超过 500 个节点的完整章节或片段。渲染超时后会尝试拆小该段再打印，最多拆分 4 层，不能拆开单条消息。目录回填时若发生拆分，会重新计算全文页码。任务仍受总时长和分段数上限约束。
+
+服务器日志按段记录资源准备、字体等待、排版和 Chromium 打印耗时。若打印反复超时，可在管理后台提高“单段超时（秒）”，将并发数设为 1，并检查服务器资源。要得到单个 PDF，请先确认合并工具可用。
 
 ## 字体资源
 

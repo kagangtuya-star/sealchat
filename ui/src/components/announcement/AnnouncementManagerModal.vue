@@ -7,6 +7,7 @@ import { NIcon, useDialog, useMessage } from 'naive-ui'
 import type { AnnouncementItem, AnnouncementScopeType } from '@/models/announcement'
 import { useAnnouncementStore } from '@/stores/announcement'
 import { isTipTapJson, tiptapJsonToHtml, tiptapJsonToPlainText } from '@/utils/tiptap-render'
+import { vTextEffects } from '@/features/text-effect-template'
 import AnnouncementEditorModal from './AnnouncementEditorModal.vue'
 import AnnouncementPopupModal from './AnnouncementPopupModal.vue'
 
@@ -274,6 +275,7 @@ const shouldCollapseBody = (item: AnnouncementItem) => {
                 { 'announcement-card__body--collapsed': shouldCollapseBody(item) },
               ]"
               v-html="renderBodyHtml(item)"
+              v-text-effects="renderBodyHtml(item)"
             />
             <div class="announcement-card__actions">
               <n-space justify="space-between" align="center">

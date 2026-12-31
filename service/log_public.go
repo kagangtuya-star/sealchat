@@ -166,7 +166,7 @@ func logVisiblePublicNodes(s *logPublicScope, rows []model.LogReleaseNodeModel) 
 	quotes := map[string]quoteNode{}
 	if len(quoteIDs) > 0 {
 		var nodes []model.LogReleaseNodeModel
-		if err := model.GetDB().Select("id, message_id, node_json").Where("release_id = ? AND message_id IN ?", s.Release.ID, quoteIDs).Order("ordinal").Find(&nodes).Error; err != nil {
+		if err := model.GetDB().Select("id, section_id, message_id, node_json").Where("release_id = ? AND message_id IN ?", s.Release.ID, quoteIDs).Order("ordinal").Find(&nodes).Error; err != nil {
 			return nil, err
 		}
 		for _, n := range nodes {
@@ -180,7 +180,9 @@ func logVisiblePublicNodes(s *logPublicScope, rows []model.LogReleaseNodeModel) 
 				return nil, err
 			}
 			// The excerpt comes from the quoted node itself, so it is exactly as public as that node.
-			quotes[n.MessageID] = quoteNode{id: n.ID, quote: logQuoteOf(quoted.Speaker.Name, quoted.PlainText)}
+			q := quoteNode{id: n.ID, quote: logQuoteOf(quoted.Speaker.Name, quoted.PlainText)}
+			quotes[n.MessageID] = q
+			quotes[n.SectionID+"\x00"+n.MessageID] = q
 		}
 	}
 	out := []map[string]any{}
@@ -196,7 +198,13 @@ func logVisiblePublicNodes(s *logPublicScope, rows []model.LogReleaseNodeModel) 
 		if n.MessageID != "" {
 			data["quoteNodeId"] = nil
 			data["quote"] = nil
-			if q, ok := quotes[n.QuoteMessageID]; ok {
+			// Sections may filter the same message differently: prefer the node of the
+			// quoting section, so its excerpt matches what that section shows.
+			q, ok := quotes[n.SectionID+"\x00"+n.QuoteMessageID]
+			if !ok {
+				q, ok = quotes[n.QuoteMessageID]
+			}
+			if ok {
 				data["quoteNodeId"] = q.id
 				if q.quote != nil {
 					data["quote"] = q.quote

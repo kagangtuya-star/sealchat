@@ -23,6 +23,7 @@ export interface WorldCluePresentation {
   exitAnimation: 'none' | 'fade' | 'fade-up' | 'scale' | 'fade-scale' | 'slide-left' | 'slide-right'
   animationDurationMs: number
   titleColor: string
+  titleLabel?: string
   backgroundColorEnabled: boolean
   backgroundColor: string
   backgroundColorOpacity: number

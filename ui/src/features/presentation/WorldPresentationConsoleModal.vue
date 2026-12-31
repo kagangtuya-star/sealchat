@@ -39,7 +39,7 @@ const handleEscape = (event: KeyboardEvent) => {
   <!--
     The effect / sequence editors open nested modals that teleport outside this modal;
     the sequence editor runs without a focus trap, so this console relaxes its own trap.
-    Its Select/ColorPicker followers still mount inside the root div.
+    Only the composition pickers explicitly teleport out of the console.
   -->
   <n-modal
     :show="show"
@@ -63,6 +63,10 @@ const handleEscape = (event: KeyboardEvent) => {
 </template>
 
 <style scoped>
+/* StageApp puts ordinary followers below modal masks. Only lift our viewport menus. */
+:global(body:has(.theater-stage-app) .v-binder-follower-container:has(.wp-composition-picker)) {
+  z-index: 10020 !important;
+}
 .wp-console-shell {
   width: min(1240px, calc(100vw - 48px));
   height: min(820px, calc(100dvh - 48px));

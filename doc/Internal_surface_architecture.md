@@ -106,6 +106,8 @@ parseInternalSurfaceLink(...)
 
 不要手工拼接 Internal Surface URL 或自行定义另一套资源 Key。
 
+`generateInternalSurfaceLink({ ..., transparent: true })` 会追加可选参数 `transparent=1`，用于在首次绘制前去掉页面底色；它不参与资源 Key，省略时链接与旧版一致。越界、安全区和交互状态由外层宿主通过视口协议传给内部页面，再转交给内层网页，见 [网页呈现](web-presentation.md)。
+
 ---
 
 ## 3. Runtime Host

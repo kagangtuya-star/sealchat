@@ -129,7 +129,7 @@ const (
 	defaultExportHTMLMaxConcurrency      = 2
 	defaultExportPDFWorkerConcurrency    = 1
 	maxExportPDFWorkerConcurrency        = 4
-	defaultExportPDFTimeoutSeconds       = 120
+	defaultExportPDFTimeoutSeconds       = 300
 	minExportPDFTimeoutSeconds           = 15
 	maxExportPDFTimeoutSeconds           = 1800
 	defaultLogUploadEndpoint             = "https://dice.weizaima.com/dice/api/log"

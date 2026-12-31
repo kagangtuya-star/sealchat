@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"log"
 	"strings"
 	"time"
 
@@ -20,10 +21,20 @@ func channelDiscussionErrorResponse(c *fiber.Ctx, err error) error {
 	switch {
 	case errors.Is(err, service.ErrChannelDiscussionNotFound):
 		status, code, message = fiber.StatusNotFound, "not_found", err.Error()
+		// 普通 404 也可能是父频道失效。只有已删除的内部频道可作为清理草稿的依据。
+		if id := strings.TrimSpace(c.Params("id")); id != "" {
+			if ch, lookupErr := model.ChannelGet(id); lookupErr == nil && isDeletedDiscussionChannel(ch) {
+				return c.Status(status).JSON(fiber.Map{"error": message, "code": code, "deletedId": ch.ID})
+			}
+		}
 	case errors.Is(err, service.ErrChannelDiscussionForbidden):
 		status, code, message = fiber.StatusForbidden, "forbidden", err.Error()
 	case errors.Is(err, service.ErrChannelDiscussionManageDenied):
 		status, code, message = fiber.StatusForbidden, "manage_denied", err.Error()
+	case errors.Is(err, service.ErrChannelDiscussionDeleteDenied):
+		status, code, message = fiber.StatusForbidden, "delete_denied", err.Error()
+	case errors.Is(err, service.ErrChannelDiscussionConflict):
+		status, code, message = fiber.StatusConflict, "conflict", err.Error()
 	case errors.Is(err, service.ErrChannelDiscussionInvalidSource),
 		errors.Is(err, service.ErrChannelDiscussionNested):
 		status, code, message = fiber.StatusUnprocessableEntity, "invalid_source", err.Error()
@@ -106,29 +117,34 @@ func ChannelDiscussionList(c *fiber.Ctx) error {
 	channelID := strings.TrimSpace(c.Query("channelId"))
 	var (
 		items []*service.ChannelDiscussionView
+		list  *service.ChannelDiscussionListResult
 		err   error
 	)
 	switch {
 	case c.Query("followed") == "1":
-		items, err = service.ChannelDiscussionListFollowed(user.ID, c.Query("worldId"))
+		list, err = service.ChannelDiscussionListFollowed(user.ID, c.Query("worldId"))
 	case channelID == "":
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "缺少频道ID"})
 	case strings.TrimSpace(c.Query("messageIds")) != "":
 		ids := lo.Map(strings.Split(c.Query("messageIds"), ","), func(id string, _ int) string { return strings.TrimSpace(id) })
 		items, err = service.ChannelDiscussionSummariesForMessages(user.ID, channelID, ids)
 	default:
-		items, err = service.ChannelDiscussionListByChannel(user.ID, channelID, c.Query("archived") == "1")
+		list, err = service.ChannelDiscussionListByChannel(user.ID, channelID, c.Query("archived") == "1")
 	}
 	if err != nil {
 		return channelDiscussionErrorResponse(c, err)
 	}
+	truncated := false
+	if list != nil {
+		items, truncated = list.Items, list.Truncated
+	}
 	if items == nil {
 		items = []*service.ChannelDiscussionView{}
 	}
-	return c.JSON(fiber.Map{"items": items})
+	return c.JSON(fiber.Map{"items": items, "truncated": truncated})
 }
 
-// ChannelDiscussionUpdate PATCH /channel-discussions/:id {title?, archived?, locked?}
+// ChannelDiscussionUpdate PATCH /channel-discussions/:id {title?, archived?, locked?, autoArchiveMinutes?}
 func ChannelDiscussionUpdate(c *fiber.Ctx) error {
 	user, resp := channelDiscussionCurUser(c)
 	if user == nil {
@@ -144,6 +160,20 @@ func ChannelDiscussionUpdate(c *fiber.Ctx) error {
 	}
 	broadcastChannelDiscussionUpdated(view.ID, "state")
 	return c.JSON(fiber.Map{"item": view})
+}
+
+// ChannelDiscussionDelete DELETE /channel-discussions/:id
+func ChannelDiscussionDelete(c *fiber.Ctx) error {
+	user, resp := channelDiscussionCurUser(c)
+	if user == nil {
+		return resp
+	}
+	deleted, err := service.ChannelDiscussionDelete(user.ID, strings.TrimSpace(c.Params("id")))
+	if err != nil {
+		return channelDiscussionErrorResponse(c, err)
+	}
+	broadcastChannelDiscussionDeleted(deleted)
+	return c.SendStatus(fiber.StatusNoContent)
 }
 
 // ChannelDiscussionFollow PUT /channel-discussions/:id/follow {following}
@@ -199,6 +229,46 @@ func ChannelDiscussionConfigUpdate(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"item": view})
 }
 
+// broadcastChannelDiscussionDeleted 在删除提交后通知所有可能缓存了该讨论区的在线用户，不限其当前所在频道。
+// 沿用 channel-discussion-updated 事件：旧客户端会重新拉取详情并得到 404。载荷只含 ID，不含标题或内容。
+func broadcastChannelDiscussionDeleted(deleted *service.ChannelDiscussionDeleted) {
+	if userId2ConnInfoGlobal == nil || deleted == nil {
+		return
+	}
+	payload := map[string]any{
+		"op":              0,
+		"type":            "channel-discussion-updated",
+		"discussionId":    deleted.ID,
+		"parentChannelId": deleted.ParentChannelID,
+		"sourceMessageId": deleted.SourceMessageID,
+		"worldId":         deleted.WorldID,
+		"reason":          "deleted",
+		"timestamp":       time.Now().UnixMilli(),
+	}
+	recipients, err := deleted.RecipientIDs(userId2ConnInfoGlobal.Exists)
+	if err != nil {
+		log.Printf("讨论区已删除，查询通知收件人失败: %v", err)
+		return
+	}
+	for _, userID := range recipients {
+		connMap, ok := userId2ConnInfoGlobal.Load(userID)
+		if !ok || connMap == nil {
+			continue
+		}
+		connMap.Range(func(conn *WsSyncConn, info *ConnInfo) bool {
+			if info != nil && !info.IsGuest && !info.IsObserver {
+				writeConnJSONAndPrune(connMap, conn, payload)
+			}
+			return true
+		})
+	}
+}
+
+// BroadcastChannelDiscussionState 供后台任务在提交状态变化后同步在线客户端。
+func BroadcastChannelDiscussionState(discussionID string) {
+	broadcastChannelDiscussionUpdated(discussionID, "state")
+}
+
 // broadcastChannelDiscussionUpdated 通知父频道与讨论区中的在线连接（以及关注者）讨论区摘要已变化。
 // 摘要只包含对所有可访问者一致的公开统计；收件人逐个按讨论区访问规则过滤。
 func broadcastChannelDiscussionUpdated(discussionID, reason string) {
@@ -228,6 +298,7 @@ func broadcastChannelDiscussionUpdated(discussionID, reason string) {
 			"lastMessageAt":   summary.LastMessageAt,
 			"lastSpeakerName": summary.LastSpeakerName,
 			"isArchived":      summary.IsArchived,
+			"archiveReason":   summary.ArchiveReason,
 			"isLocked":        summary.IsLocked,
 			"audienceMode":    summary.AudienceMode,
 		}
@@ -238,17 +309,33 @@ func broadcastChannelDiscussionUpdated(discussionID, reason string) {
 	for _, id := range followerIDs {
 		followers[id] = true
 	}
+	// 来源收紧受众时，仅向已知看过该讨论区的用户发送无内容的失权信号。
+	// 同一用户的主面板和讨论区 iframe 可能使用不同的连接。
+	if reason == "source" {
+		var readers []string
+		model.GetDB().Model(&model.ChannelLatestReadModel{}).Where("channel_id = ?", discussion.ID).Pluck("user_id", &readers)
+		for _, id := range readers {
+			followers[id] = true
+		}
+	}
 	allowed := service.ChannelDiscussionAudienceFilter(discussion.ID)
 	userId2ConnInfoGlobal.Range(func(userID string, connMap *utils.SyncMap[*WsSyncConn, *ConnInfo]) bool {
 		if connMap == nil {
 			return true
+		}
+		known := followers[userID]
+		if reason == "source" && !known {
+			connMap.Range(func(_ *WsSyncConn, info *ConnInfo) bool {
+				known = info != nil && !info.IsGuest && !info.IsObserver && info.ChannelId == discussion.ID
+				return !known
+			})
 		}
 		checked, ok := false, false
 		connMap.Range(func(conn *WsSyncConn, info *ConnInfo) bool {
 			if info == nil || info.IsGuest || info.IsObserver {
 				return true
 			}
-			if !followers[userID] && info.ChannelId != discussion.ParentChannelID && info.ChannelId != discussion.ID {
+			if !known && info.ChannelId != discussion.ParentChannelID && info.ChannelId != discussion.ID {
 				return true
 			}
 			if !checked {
@@ -256,6 +343,11 @@ func broadcastChannelDiscussionUpdated(discussionID, reason string) {
 			}
 			if ok {
 				writeConnJSONAndPrune(connMap, conn, payload)
+			} else if reason == "source" && known {
+				writeConnJSONAndPrune(connMap, conn, fiber.Map{
+					"op": 0, "type": "channel-discussion-updated", "discussionId": discussion.ID,
+					"reason": "access_lost", "timestamp": payload["timestamp"],
+				})
 			}
 			return true
 		})

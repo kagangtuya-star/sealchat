@@ -156,7 +156,8 @@ func AttachmentSetConfirm(ids []string, data map[string]any) (tx *gorm.DB) {
 // AttachmentsSetDelete 删除附件(注意，删除文件需要另外处理，id与hash为多对一关系)
 func AttachmentsSetDelete(attachmentIdList []string) int64 {
 	if len(attachmentIdList) > 0 {
-		ret := OrdinaryAttachments(db.Unscoped()).Delete(&AttachmentModel{}, "id IN (?)", attachmentIdList)
+		held := db.Model(&TheaterReplayResourceRefModel{}).Select("resource_id").Where("kind = ?", "glass")
+		ret := OrdinaryAttachments(db.Unscoped()).Where("id NOT IN (?)", held).Delete(&AttachmentModel{}, "id IN (?)", attachmentIdList)
 		return ret.RowsAffected
 	}
 	return 0

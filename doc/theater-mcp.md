@@ -58,6 +58,8 @@
 
 后续 update/batch_update 可改坐标、尺寸、parentId、z/orderKey 和 interactive。内部链接必须使用配置可信 domain/webUrl，匹配 world/inputChannel；频道 Theater 还要匹配 channelId，并验证 Actor 能读该频道且已有 effective iForm 存在。沿用 StageIframeFrame 的内部解析、IFormEmbedFrame、theaterCharacterSource 及频道权限，不复制 embedCode。
 
+普通 iframe 的 `content.iframe` 还可带 `background: "transparent"` 和 `bleedPercent`（0..100，每侧越界比例）；省略表示默认底色、不越界。交互仍由对象的 interactive 决定。x/y/width/height 始终是逻辑范围，越界画面由舞台视口裁剪。`surfaceEmbeds` 不接受这两个字段。见 [网页呈现](web-presentation.md)。
+
 当前场景前景/背景用 `surface_embed_set`，字段 `sceneId, target: background|foreground, url, scale(默认1), interactive(默认false)`；clear 用 sceneId/target。持久化仍为 `surfaceEmbeds.background/foreground` 的 StageSurfaceEmbed，不改变视觉层序。scale 合法范围 .25..5；关闭 interactive 时舞台接管操作，开启时内部接收输入，原开关语义不变。
 
 图片变体保存在可选的 `surfaceVariants.background/foreground`，每组为 `{ slots: [{ id, name, image: StageImageRef|null }], activeId: string|null, transition: { type, durationMs } }`。`activeId: null` 隐藏图片；`background/foreground` 继续保存活动媒体。旧场景只在编辑时写入该结构。MCP 的 surface 图片替换/清除同步更新活动槽位，保留其他槽位；隐藏状态下赋图会创建并选择新槽位。网页、样式及 Media FX 仍为表面共用配置。切换效果支持 none/fade/slide/dissolve/zoom/blur，默认 fade/350ms，时长范围 20–5000ms。只同步目标状态，各客户端本地执行动画；首次加载、恢复及重连不播放局部动画。ZIP 与资源引用递归保留所有槽位图片。

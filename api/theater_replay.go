@@ -29,6 +29,17 @@ func BindWorldTheaterReplayRoutes(router fiber.Router) {
 	router.Delete(base, TheaterReplayArchiveDelete)
 	router.Get(base+"/takes/:takeId/beats", TheaterReplayTakeBeatsGet)
 	router.Get(base+"/takes/:takeId/locate", TheaterReplayTakeLocateGet)
+	router.Get(base+"/takes/:takeId/assets/board/:id", func(c *fiber.Ctx) error {
+		user := getCurUser(c)
+		if user == nil {
+			return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthorized"})
+		}
+		att, err := service.ResolveReplayBoardImage(user.ID, c.Params("worldId"), c.Params("takeId"), c.Params("id"))
+		if err != nil {
+			return theaterReplayErrorResponse(c, err)
+		}
+		return servePublicReplayAttachment(c, att)
+	})
 }
 
 func BindPublicTheaterReplayRoutes(router fiber.Router) {
@@ -252,6 +263,12 @@ func TheaterReplayPublicAssetGet(c *fiber.Ctx) error {
 	assetID := strings.TrimSpace(c.Params("id"))
 
 	switch kind {
+	case "glass", "board", "particle":
+		att, err := service.ResolvePublicReplayPresentationAsset(slug, kind, assetID)
+		if err != nil {
+			return theaterReplayErrorResponse(c, err)
+		}
+		return servePublicReplayAttachment(c, att)
 	case "theater_resource":
 		content, err := service.ResolvePublicTheaterReplayTheaterResource(c.Context(), slug, assetID, strings.TrimSpace(c.Query("variant")))
 		if err != nil {

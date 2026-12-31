@@ -16,6 +16,7 @@ const leaving = ref(false)
 const durationMS = computed(() => Math.max(0, Math.min(1000, props.clue.presentation?.animationDurationMs || 0)))
 const duration = computed(() => `${durationMS.value}ms`)
 const isSurface = computed(() => props.mode === 'surface')
+const titleLabel = computed(() => props.clue.presentation?.titleLabel?.trim() ?? '线索')
 const mediaPlacement = computed(() => props.clue.presentation?.mediaPlacement || 'left')
 const customBackgroundUrl = computed(() => props.clue.presentation?.backgroundMediaEnabled
   ? (props.clue.presentation.backgroundMediaAttachmentId
@@ -167,7 +168,10 @@ onBeforeUnmount(() => {
     <div v-if="clue.presentation?.backgroundColorEnabled" class="clue-overlay__background-color" :style="colorBackgroundStyle" aria-hidden="true" />
     <NButton v-if="!isSurface" class="clue-overlay__close" circle quaternary size="large" aria-label="关闭" @click="requestClose"><template #icon><NIcon><CloseIcon /></NIcon></template></NButton>
     <div class="clue-overlay__surface" :class="[`clue-overlay__surface--${mediaPlacement}`, `clue-overlay__surface--${clue.kind}`]">
-      <header><span class="clue-overlay__kind">线索</span><h2 :style="{ color: clue.presentation?.titleColor || '#ffffff' }">{{ clue.title }}</h2></header>
+      <header>
+        <span v-if="titleLabel" class="clue-overlay__kind">{{ titleLabel }}</span>
+        <h2 :style="{ color: clue.presentation?.titleColor || '#ffffff' }">{{ clue.title }}</h2>
+      </header>
       <div v-if="clue.kind === 'image' && backdropUrl" class="clue-overlay__media" :class="{ 'is-cover': clue.presentation?.objectFit === 'cover' }">
         <video v-if="mainMediaIsVideo" :src="backdropUrl" :style="{ objectFit: clue.presentation?.objectFit || 'contain' }" controls autoplay muted loop playsinline />
         <img v-else :src="backdropUrl" :alt="clue.title" :style="{ objectFit: clue.presentation?.objectFit || 'contain' }" @error="useMainVideo" />
@@ -215,7 +219,7 @@ onBeforeUnmount(() => {
 .clue-overlay__surface--text :deep(.world-clue-content__body) { grid-row: 2; }
 .clue-overlay__surface header { min-width: 0; margin-bottom: 16px; }
 .clue-overlay__surface h2 { margin: 5px 0 0; color: #fff; font-family: Georgia, 'Times New Roman', serif; font-size: clamp(26px, 3vw, 46px); font-weight: 500; letter-spacing: 0; line-height: 1.2; overflow-wrap: anywhere; text-shadow: 0 2px 18px #000b; }
-.clue-overlay__kind { color: rgb(255 255 255 / 72%); font-size: 11px; font-weight: 600; text-shadow: 0 1px 10px #000c; }
+.clue-overlay__kind { overflow-wrap: anywhere; color: rgb(255 255 255 / 72%); font-size: 11px; font-weight: 600; text-shadow: 0 1px 10px #000c; }
 .clue-overlay__media, .clue-overlay__surface :deep(.world-clue-content__media) { position: relative; display: grid; width: 100%; min-width: 0; max-width: 620px; min-height: 0; place-self: center; overflow: hidden; border-radius: 8px; background: transparent; box-shadow: 0 16px 44px #0006; }
 .clue-overlay__media img, .clue-overlay__media video { display: block; width: 100%; height: auto; max-height: min(74dvh, 720px); object-position: center; }
 .clue-overlay__media.is-cover { height: min(64dvh, 620px); }

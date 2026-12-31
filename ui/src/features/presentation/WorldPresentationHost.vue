@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { useDialog, useMessage } from 'naive-ui'
+import { NModal, useDialog, useMessage } from 'naive-ui'
+import { textEffectEditorRequest } from '@/features/text-effect/text-effect-editor'
 import { useDocumentVisibility } from '@vueuse/core'
 import { nanoid } from 'nanoid'
 import { chatEvent, useChatStore } from '@/stores/chat'
@@ -20,6 +21,8 @@ import { canPlayWorldSequence, createWorldPresentationAuthority, type WorldPrese
 import { useWorldPresentationPlayback } from './useWorldPresentationPlayback'
 import WorldPresentationOverlay from './WorldPresentationOverlay.vue'
 import WorldPresentationConsoleModal from './WorldPresentationConsoleModal.vue'
+import { bodyTextLayer, isTextPlayback, textEffectTool, visibleTextEffects } from '@/features/text-effect/text-effect-layer'
+import { TEXT_EFFECT_COMMAND, TEXT_EFFECT_PLAYBACKS, TEXT_EFFECT_RESULT, textEffectControl, type TextEffectControl } from '@/features/text-effect/text-effect-control'
 
 // Split's shared host survives channel changes inside the same world.
 const props = defineProps<{ worldId: string, channelId: string, canManage: boolean, shared?: boolean, embed?: boolean, observer?: boolean }>()
@@ -29,7 +32,7 @@ const dialog = useDialog()
 const scope = { worldId: props.worldId, get channelId() { return props.channelId } }
 const viewer = props.observer ? { channelId: scope.channelId, slug: chat.observerSlug } : undefined
 const viewerMedia = viewer ? new Map<string, string>() : undefined
-const { shared: inheritedWorld, owns, sharedEffects, hideParticles, hideForeground } = usePresentationLayout(scope.worldId)
+const { shared: inheritedWorld, owns, sharedEffects, hideParticles, hideForeground, forwardsText } = usePresentationLayout(scope.worldId)
 const { scenes, reload: refreshScene, errors, update, confirmWrite } = usePresentationScenes(scope.worldId, () => props.channelId, viewer, !!props.shared)
 const target = ref<PresentationScope>('world')
 const lifetime = new AbortController()
@@ -42,7 +45,9 @@ const players = {
 const worldEffects = computed(() => players.world.playbacks.value.map(p => p.effectId))
 if (viewerMedia) {
   watch([players.world.playbacks, players.channel.playbacks], ([world, channel]) => {
-    const used = new Set([...world, ...channel].map(p => (p.config.media || p.object.image)?.url))
+    const used = new Set([...world, ...channel].flatMap(p => p.config.kind === 'text'
+      ? [p.config.text?.backdrop.image?.url, ...(p.config.text?.images ?? []).map(image => image.url)]
+      : [(p.config.media || p.object.image)?.url]))
     for (const [key, url] of viewerMedia) {
       if (used.has(key)) continue
       URL.revokeObjectURL(url)
@@ -53,10 +58,16 @@ if (viewerMedia) {
 const visibility = useDocumentVisibility()
 const ParticleHost = defineAsyncComponent(() => import('@/features/scene-overlay/ParticleHost.vue'))
 const ForegroundMedia = defineAsyncComponent(() => import('@/features/scene-overlay/ForegroundMedia.vue'))
+const TextEffectLayer = defineAsyncComponent(() => import('@/features/text-effect/TextEffectLayer.vue'))
 const PresentationBoard = defineAsyncComponent(() => import('./PresentationBoard.vue'))
 const board = computed(() => owns('board') ? liveScene.value?.layers.board?.preset : undefined)
 const boardSource = computed(() => `${scenes.channel.value?.layers.board ? 'presentation' : 'presentation-world'}:${scope.channelId}`)
 const showConsole = ref(false)
+const TextEffectPanel = defineAsyncComponent(() => import('@/features/text-effect/TextEffectPanel.vue'))
+const showText = ref(false)
+const openText = () => {
+  if (!props.observer && !props.shared && !props.embed && !showConsole.value) showText.value = true
+}
 watch(() => props.canManage, allowed => {
   if (!allowed) showConsole.value = false
 })
@@ -77,6 +88,20 @@ const stopAuthority = () => {
   authority = undefined
   authorityScope = ''
 }
+
+// Embeds and viewers have no screen overlay host, so their text is drawn in the page itself.
+const drawsText = props.embed || props.observer
+if (drawsText) {
+  bodyTextLayer.value += 1
+  onBeforeUnmount(() => { bodyTextLayer.value -= 1 })
+}
+const forwardText = (playbacks: unknown[]) => window.parent.postMessage(
+  { type: TEXT_EFFECT_PLAYBACKS, worldId: scope.worldId, channelId: scope.channelId, playbacks }, location.origin)
+watch([forwardsText, players.channel.playbacks], ([forward, list], [wasForwarding]) => {
+  if (forward || wasForwarding) forwardText(forward ? list.filter(isTextPlayback) : [])
+}, { immediate: true })
+const clearForwardedText = () => { if (forwardsText.value) forwardText([]) }
+if (props.embed) window.addEventListener('pagehide', clearForwardedText)
 
 const refresh = () => {
   if (viewer) return
@@ -116,7 +141,14 @@ watch(readyToControl, (enabled) => {
   registerControl(enabled)
 })
 watch(() => chat.connectState, (state) => {
-  if (state !== 'connected') stopAuthority()
+  if (state !== 'connected') {
+    stopAuthority()
+    pendingAutomaticMessages.length = 0
+    for (const key of ['world', 'channel'] as const) {
+      pending[key].forEach(request => request.abort())
+      players[key].stop()
+    }
+  }
 })
 
 const onChannelEnter = async (event?: { argv?: { channelId?: string } }) => {
@@ -270,6 +302,40 @@ const sendManual = async (kind: WorldPresentationTarget, id: string, mode?: stri
   }
 }
 
+// The scene overlay panel plays saved world text through this host, with its own explicit scope.
+const commandText = async (destination: PresentationScope, id: string, revision: string, mode?: 'stop') => {
+  if (!props.canManage || lifetime.signal.aborted || !revision) return false
+  const channelId = scope.channelId
+  if (failed.value || revision !== settings.value?.revision) {
+    notifiedRevision = revision
+    await refresh()
+  }
+  if (channelId !== scope.channelId || failed.value || settings.value?.revision !== revision) return false
+  if (!config.value.effects.some(effect => effect.id === id && theaterEffectConfigFromObject(effect).kind === 'text')) return false
+  return sendManual('effect', id, mode, destination)
+}
+let control: TextEffectControl | null = null
+if (!viewer && !props.shared && !props.embed) {
+  watch([() => props.canManage, () => chat.currentWorld?.name, () => chat.curChannel?.name], ([allowed, worldName, channelName]) => {
+    if (textEffectControl.value === control) textEffectControl.value = control = null
+    if (!allowed) return
+    textEffectControl.value = control = {
+      worldId: scope.worldId, channelId: scope.channelId, worldName: worldName || scope.worldId, channelName: channelName || scope.channelId,
+      play: (destination, id, revision) => commandText(destination, id, revision),
+      stop: (destination, id, revision) => commandText(destination, id, revision, 'stop'),
+    }
+  }, { immediate: true })
+}
+const onTextCommand = async (event: MessageEvent) => {
+  const data = event.data
+  if (event.origin !== location.origin || event.source !== window.parent || data?.type !== TEXT_EFFECT_COMMAND
+    || data.worldId !== scope.worldId || data.channelId !== scope.channelId) return
+  const ok = (data.scope === 'world' || data.scope === 'channel') && typeof data.effectId === 'string'
+    && await commandText(data.scope, data.effectId, String(data.revision || ''), data.mode === 'stop' ? 'stop' : undefined)
+  window.parent.postMessage({ type: TEXT_EFFECT_RESULT, requestId: data.requestId, ok }, location.origin)
+}
+if (props.embed && window !== window.parent) window.addEventListener('message', onTextCommand)
+
 const manualPlay = (kind: WorldPresentationTarget, id: string, mode?: string) => {
   const action = kind === 'control' && ({ clear: '清空演出', reset: '恢复默认', stop: '停止播放', restore: '停止并还原' } as Record<string, string>)[id]
   if (!action || (target.value === 'channel' && id !== 'clear')) return sendManual(kind, id, mode)
@@ -333,11 +399,11 @@ const onConsoleSaved = (revision: string) => {
 }
 
 const open = () => {
-  if (!props.canManage) return
+  if (!props.canManage || showText.value || textEffectEditorRequest.value) return
   showConsole.value = true
   if (!settings.value || failed.value) void refresh()
 }
-defineExpose({ open, isOpen: showConsole, onPlayback, refreshScene, worldEffects })
+defineExpose({ open, openText, isOpen: showConsole, isTextOpen: showText, onPlayback, refreshScene, worldEffects })
 if (!viewer && !props.shared) chatEvent.on('message-created', onMessage)
 if (!viewer) chatEvent.on('world-presentation-updated', onConfigChanged)
 chatEvent.on('world-presentation-play', onPlayback)
@@ -345,6 +411,10 @@ chatEvent.on('channel-switch-to', onChannelEnter)
 void refresh()
 
 onBeforeUnmount(() => {
+  clearForwardedText()
+  window.removeEventListener('pagehide', clearForwardedText)
+  window.removeEventListener('message', onTextCommand)
+  if (control && textEffectControl.value === control) textEffectControl.value = null
   if (readyToControl.value) registerControl(false)
   lifetime.abort()
   for (const requests of Object.values(pending)) requests.forEach(request => request.abort())
@@ -359,10 +429,19 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <!-- Keep the focus trap mounted: toggling it remounts the panel and cancels its editor request. -->
+  <NModal v-model:show="showText" preset="card" title="特效文字"
+    :close-on-esc="!textEffectEditorRequest" style="width:min(640px, 96vw); max-width:96vw; max-height:92dvh; overflow:auto">
+    <TextEffectPanel v-if="showText" />
+  </NModal>
   <Teleport to="body">
     <div v-if="(embed || observer) && visibility === 'visible'" style="position: fixed; inset: 0; z-index: 880; pointer-events: none" inert>
       <ParticleHost v-if="owns('particles') && !hideParticles && visibleParticles.length" :viewer="viewer" :key="liveScene?.layers.particles?.execution" />
       <ForegroundMedia v-if="owns('foreground') && !hideForeground && !temporarilyHidden && effective.enabled && effective.attachmentId" :settings="effective" :viewer="observer" />
+    </div>
+    <!-- Above the foreground and below the board, like the screen overlay in a chat window. -->
+    <div v-if="drawsText && (visibleTextEffects.length || textEffectTool)" :style="{ position: 'fixed', inset: 0, zIndex: showConsole || textEffectTool ? 4000 : 885, pointerEvents: 'none' }">
+      <TextEffectLayer />
     </div>
     <div v-if="board?.document" style="position: fixed; inset: 0; z-index: 890; pointer-events: none; clip-path: var(--presentation-board-clip, none)" inert>
       <PresentationBoard :key="`${boardSource}:${board.id}:${board.revision}:${liveScene?.layers.board?.execution}`" :world-id="worldId" :board="boardSource" :viewer="viewer"
@@ -370,8 +449,8 @@ onBeforeUnmount(() => {
     </div>
   </Teleport>
   <!-- Above the open console so the admin sees what they play live. -->
-  <WorldPresentationOverlay v-if="!inheritedWorld" :world-id="worldId" :playbacks="players.world.playbacks.value" :viewer-media="viewerMedia" :elevated="showConsole" />
-  <WorldPresentationOverlay :world-id="worldId" :playbacks="players.channel.playbacks.value" :viewer-media="viewerMedia" :elevated="showConsole" />
+  <WorldPresentationOverlay v-if="!inheritedWorld" :world-id="worldId" :playbacks="players.world.playbacks.value" text-scope="world" :viewer-media="viewerMedia" :elevated="showConsole" />
+  <WorldPresentationOverlay :world-id="worldId" :playbacks="players.channel.playbacks.value" text-scope="channel" :text-forwarded="forwardsText" :viewer-media="viewerMedia" :elevated="showConsole" />
   <WorldPresentationConsoleModal
     v-if="canManage"
     v-model:show="showConsole"

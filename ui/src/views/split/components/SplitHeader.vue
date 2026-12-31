@@ -390,8 +390,7 @@ const handleSelect = async (key: string | number) => {
 
   <div
     v-if="userProfileShow"
-    style="background-color: var(--n-color); margin-left: -1.5rem;"
-    class="absolute flex justify-center items-center w-full h-full sc-overlay-layer"
+    class="sc-profile-overlay sc-overlay-layer"
   >
     <UserProfile @close="userProfileShow = false" />
   </div>
@@ -649,5 +648,25 @@ const handleSelect = async (key: string | number) => {
 .sc-overlay-layer {
   pointer-events: auto;
   z-index: 1500;
+}
+
+.sc-profile-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 16px;
+  background-color: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(2px) saturate(108%);
+}
+
+@media (max-width: 640px) {
+  .sc-profile-overlay {
+    padding: 0;
+    align-items: stretch;
+    background-color: var(--sc-bg-surface, var(--n-color, #fff));
+    backdrop-filter: none;
+  }
 }
 </style>

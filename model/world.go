@@ -197,8 +197,8 @@ func (m *WorldModel) BeforeCreate(tx *gorm.DB) error {
 	if strings.TrimSpace(m.Status) == "" {
 		m.Status = "active"
 	}
-	if strings.TrimSpace(string(m.MessageSortBasis)) == "" {
-		m.MessageSortBasis = DefaultWorldMessageSortBasis()
+	if strings.TrimSpace(string(m.MessageSortBasis)) == "" || m.MessageSortBasis == WorldMessageSortBasisInherit {
+		m.MessageSortBasis = WorldMessageSortBasisInherit
 	} else {
 		m.MessageSortBasis = utils.NormalizeMessageSortBasis(m.MessageSortBasis)
 	}
@@ -214,7 +214,9 @@ func (m *WorldModel) BeforeCreate(tx *gorm.DB) error {
 	return nil
 }
 
-// DefaultWorldMessageSortBasis 保留旧平台配置作为新世界和旧数据的兼容默认值。
+const WorldMessageSortBasisInherit utils.MessageSortBasis = "inherit"
+
+// DefaultWorldMessageSortBasis 返回跟随平台的世界和私聊当前使用的排序方式。
 func DefaultWorldMessageSortBasis() utils.MessageSortBasis {
 	if cfg := utils.GetConfig(); cfg != nil {
 		return utils.NormalizeMessageSortBasis(cfg.MessageSortBasis)
@@ -340,13 +342,6 @@ func BackfillWorldData() error {
 	if !db.Migrator().HasTable(&WorldModel{}) {
 		return errors.New("worlds table missing before world data backfill")
 	}
-	// 只在首次升级时继承平台设置，后续启动不得覆盖世界已保存的值。
-	if err := db.Model(&WorldModel{}).
-		Where("message_sort_basis = '' OR message_sort_basis IS NULL").
-		Update("message_sort_basis", DefaultWorldMessageSortBasis()).Error; err != nil {
-		return err
-	}
-
 	world, err := GetOrCreateDefaultWorld()
 	if err != nil {
 		return err

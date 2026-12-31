@@ -315,6 +315,7 @@ export const instantiateTemplate = (lib: TemplateLibrary, id: string, data: Temp
   frag.querySelectorAll('[data-log-text]').forEach((el) => {
     const field = el.getAttribute('data-log-text') || '';
     el.removeAttribute('data-log-text');
+    if (field === 'speaker.name') el.classList.add('log-speaker');
     if (field === 'pageNumber') {
       el.textContent = '';
       el.setAttribute('data-log-fill', 'pageNumber');

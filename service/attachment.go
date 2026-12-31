@@ -11,6 +11,39 @@ import (
 	"sealchat/model"
 )
 
+// DiscussionAttachmentAccess 保留普通附件的访问约定。讨论区删除后，只保留
+// 删除前已经被其他有效频道的消息引用的共享资源，不允许事后添加引用复活附件。
+func DiscussionAttachmentAccess(att *model.AttachmentModel) (scoped, available bool, err error) {
+	if att.ChannelID == "" {
+		return false, true, nil
+	}
+	db := model.GetDB()
+	var ch model.ChannelModel
+	if err := db.Select("id", "discussion_parent_id", "status", "updated_at").Where("id = ?", att.ChannelID).Limit(1).Find(&ch).Error; err != nil {
+		return false, false, err
+	}
+	if ch.DiscussionParentID == "" {
+		return false, true, nil
+	}
+	if !IsChannelDeletedForAccess(&ch) {
+		var n int64
+		err := db.Table("channel_discussions AS d").Joins("JOIN channels p ON p.id = d.parent_channel_id").
+			Where("d.id = ? AND p.status <> ?", ch.ID, model.ChannelStatusDeleted).Count(&n).Error
+		return true, n > 0, err
+	}
+	var shared []string
+	err = db.Table("message_attachments AS a").
+		Joins("JOIN messages m ON m.id = a.message_id").
+		Joins("JOIN channels c ON c.id = m.channel_id").
+		Where("a.attachment_id = ? AND m.channel_id <> ? AND m.is_deleted = ? AND (m.is_revoked = ? OR m.is_revoked IS NULL)", att.ID, ch.ID, false, false).
+		Where("m.created_at <= ? AND m.updated_at <= ? AND c.status <> ?", ch.UpdatedAt, ch.UpdatedAt, model.ChannelStatusDeleted).
+		Where(`(COALESCE(c.discussion_parent_id, '') = '' OR EXISTS (
+			SELECT 1 FROM channel_discussions d JOIN channels p ON p.id = d.parent_channel_id
+			WHERE d.id = c.id AND p.status <> ?))`, model.ChannelStatusDeleted).
+		Limit(1).Pluck("m.id", &shared).Error
+	return true, len(shared) != 0, err
+}
+
 // ResolveAttachment tries to locate an attachment either by its ID or by the
 // legacy hash_size filename token returned from the upload handler.
 func ResolveAttachment(token string) (*model.AttachmentModel, error) {

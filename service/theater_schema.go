@@ -190,6 +190,7 @@ type theaterClueExecutePayload struct {
 
 type theaterEffectPlayPayload struct {
 	EffectID string `json:"effectId"`
+	Stop     bool   `json:"stop,omitempty"`
 }
 
 type theaterCharacterBindPayload struct {
@@ -1025,7 +1026,7 @@ func validateTheaterEffectContent(raw json.RawMessage) error {
 	if !ok {
 		return theaterPayloadError("effect 配置缺失")
 	}
-	allowed := map[string]bool{"version": true, "kind": true, "keywords": true, "targetActorName": true, "targetUserId": true, "durationMs": true, "fadeOut": true, "cooldownMs": true, "media": true, "mediaLoopCount": true, "audio": true, "builtin": true, "web": true}
+	allowed := map[string]bool{"version": true, "kind": true, "keywords": true, "targetActorName": true, "targetUserId": true, "durationMs": true, "fadeOut": true, "cooldownMs": true, "media": true, "mediaLoopCount": true, "audio": true, "builtin": true, "web": true, "text": true, "threshold": true, "every": true}
 	for key := range effect {
 		if !allowed[key] {
 			return theaterPayloadError("effect 包含禁止字段: " + key)
@@ -1036,8 +1037,21 @@ func validateTheaterEffectContent(raw json.RawMessage) error {
 		return theaterPayloadError("effect.version 无效")
 	}
 	kind, ok := effect["kind"].(string)
-	if !ok || (kind != "media" && kind != "builtin" && kind != "web") {
+	if !ok || (kind != "media" && kind != "builtin" && kind != "web" && kind != "text") {
 		return theaterPayloadError("effect.kind 无效")
+	}
+	if _, exists := effect["text"]; exists || kind == "text" {
+		data, _ := json.Marshal(effect["text"])
+		if _, valid := parseTextEffectImages(data, true); !valid || kind != "text" || len(raw) > theaterMaxObjectJSONBytes {
+			return theaterPayloadError("effect.text 无效或超过 64 KiB")
+		}
+	}
+	for _, name := range []string{"threshold", "every"} {
+		if v, exists := effect[name]; exists {
+			if n, valid := theaterNumericValue(v); !valid || math.Trunc(n) != n || n < 1 || n > 65535 {
+				return theaterPayloadError("effect." + name + " 无效")
+			}
+		}
 	}
 	if err := validateTheaterEffectWebConfig(effect["web"], kind == "web"); err != nil {
 		return err

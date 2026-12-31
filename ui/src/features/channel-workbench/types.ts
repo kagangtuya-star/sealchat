@@ -1,4 +1,5 @@
 import type { InternalSurfaceType } from '@/utils/internalSurfaceLink'
+import type { WebPresentation } from '../web-presentation/webPresentation'
 
 // 布局频道（工作台）协议类型，与 service/channel_workbench.go 保持一致。
 // 布局只保存资源描述（resource descriptor），不保存生成后的 URL。
@@ -10,7 +11,7 @@ export type WorkbenchSurfaceType = InternalSurfaceType
 export type WorkbenchSourceType = 'surface' | 'chat' | 'theater' | 'web'
 export type WorkbenchMobileMode = '' | 'tabs' | 'stack'
 export type WorkbenchPanelStyle = '' | 'flat' | 'outlined' | 'glass'
-export type WorkbenchPanelChrome = '' | 'minimal'
+export type WorkbenchPanelChrome = '' | 'minimal' | 'frameless'
 export type WorkbenchMinimalActionsPlacement = '' | 'inside' | 'outside'
 export type WorkbenchWebDisplay = '' | 'embed' | 'link'
 /** 浏览 / 编辑时的设备编排目标。 */
@@ -58,6 +59,8 @@ export interface WorkbenchPanel {
   source: WorkbenchSource
   hiddenByDefault?: boolean
   chrome?: WorkbenchPanelChrome
+  /** 网页呈现的其余设置；外观仍由 chrome 表示。只对频道应用和网页面板生效。 */
+  presentation?: Omit<WebPresentation, 'chrome'>
   /** 'mobile' 的面板不占用桌面网格（rect 仍保留在网格内，切回两端时优先复用）。 */
   devices?: WorkbenchPanelDevices
   mobileSize?: WorkbenchMobileSize

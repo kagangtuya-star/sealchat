@@ -22,8 +22,8 @@ const record = (value: unknown): Record<string, unknown> => (
 export const createWorldEffect = (id: string, kind: TheaterEffectKind, order: number): StageObject => ({
   id,
   type: 'effect',
-  name: kind === 'media' ? '新建媒体特效' : kind === 'web' ? '新建网页特效' : '新建内置特效',
-  transform: { x: 960, y: 540, width: 1600, height: 900, rotation: 0, scaleX: 1, scaleY: 1, z: 0, order },
+  name: kind === 'media' ? '新建媒体特效' : kind === 'web' ? '新建网页特效' : kind === 'text' ? '新建特效文字' : '新建内置特效',
+  transform: { x: 960, y: 540, width: 1600, height: kind === 'text' ? 460 : 900, rotation: 0, scaleX: 1, scaleY: 1, z: 0, order },
   parentId: null,
   coordinateSpace: 'world',
   viewportX: 0.5,

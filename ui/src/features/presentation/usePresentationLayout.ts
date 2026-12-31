@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
 import { foregroundWorld, worldGlassState } from '@/composables/useWorldGlassBackground'
 import { particlePreview, particleWorld } from '@/features/scene-overlay/particles'
+import { hiddenTextEffects } from '@/features/text-effect/text-effect-layer'
 import { channelScene, worldScene } from './scene'
 import { layers, type Layer } from './composition'
 
@@ -24,12 +25,15 @@ export function usePresentationLayout(world: string) {
   // Floating windows have an opaque surface above the chat, unlike tiled panes.
   const floating = frame?.classList.contains('inline-chat-split__iframe')
   const owns = (key: Layer) => !shared.value || floating || local.value.includes(key) || parentLocal.value.includes(key)
+  // A tiled pane sits below the parent's particles and foreground, so the parent draws its text above them.
+  const forwardsText = computed(() => shared.value && !floating)
   const root = document.documentElement
   if (frame?.hasAttribute('data-presentation-world')) {
     const sync = () => {
       shared.value = frame.dataset.presentationWorld === world
       hideParticles.value = frame.hasAttribute('data-hide-particles')
       hideForeground.value = frame.hasAttribute('data-hide-foreground')
+      hiddenTextEffects.value = frame.hasAttribute('data-hide-text')
       try {
         const ids: unknown = JSON.parse(frame.dataset.presentationEffects || '[]')
         sharedEffects.value = shared.value && Array.isArray(ids) ? ids.filter(id => typeof id === 'string') : []
@@ -38,12 +42,12 @@ export function usePresentationLayout(world: string) {
     }
     const observer = new MutationObserver(sync)
     observer.observe(frame, { attributes: true, attributeFilter: [
-      'data-presentation-world', 'data-presentation-effects', 'data-hide-particles', 'data-hide-foreground',
+      'data-presentation-world', 'data-presentation-effects', 'data-hide-particles', 'data-hide-foreground', 'data-hide-text',
     ] })
     observer.observe(frame.ownerDocument.documentElement, { attributes: true, attributeFilter: ['data-presentation-local'] })
     sync()
     watchEffect(() => {
-      frame.dataset.presentationLayers = layers.filter(owns).join(' ')
+      frame.dataset.presentationLayers = [...layers.filter(owns), 'text-channel', ...(shared.value ? [] : ['text-world'])].join(' ')
       root.toggleAttribute('data-inherit-background', !owns('background'))
     })
     onBeforeUnmount(() => {
@@ -59,7 +63,7 @@ export function usePresentationLayout(world: string) {
       const frames = Array.from(document.querySelectorAll<HTMLIFrameElement>('iframe[data-presentation-world]'))
       const viewport = `M0 0H${innerWidth}V${innerHeight}H0Z`
       const regions = frames.map(el => ({ rect: el.getBoundingClientRect(), keys: el.dataset.presentationLayers?.split(' ') }))
-      for (const key of layers) {
+      for (const key of [...layers, 'text-channel', 'text-world']) {
         const holes = regions.filter(({ keys }) => keys?.includes(key)).map(({ rect: r }) =>
           `M${r.left} ${r.top}H${r.right}V${r.bottom}H${r.left}Z`).join('')
         root.style.setProperty(`--presentation-${key}-clip`, holes ? `path(evenodd, "${viewport}${holes}")` : 'none')
@@ -91,8 +95,8 @@ export function usePresentationLayout(world: string) {
       resize.disconnect()
       cancelAnimationFrame(pending)
       delete root.dataset.presentationLocal
-      for (const key of layers) root.style.removeProperty(`--presentation-${key}-clip`)
+      for (const key of [...layers, 'text-channel', 'text-world']) root.style.removeProperty(`--presentation-${key}-clip`)
     })
   }
-  return { shared, owns, sharedEffects, hideParticles, hideForeground }
+  return { shared, owns, sharedEffects, hideParticles, hideForeground, forwardsText }
 }

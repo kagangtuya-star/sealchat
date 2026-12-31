@@ -254,8 +254,20 @@ func GetLogBodyAsset(ctx context.Context, projectID, sectionID, messageID, key, 
 		return nil, logBodyAssetNotFound()
 	}
 	var m model.MessageModel
-	if len(key) != 32 || logSourceQuery(p, s, userID).Where("id = ?", messageID).Take(&m).Error != nil {
+	if len(key) != 32 || logPreloadSender(logSourceQuery(p, s, userID)).Where("id = ?", messageID).Take(&m).Error != nil {
 		return nil, logBodyAssetNotFound()
+	}
+	if logSourceFilterEnabled(s) {
+		// The manifest only offers what the section still shows.
+		var draft LogDraft
+		if err := json.Unmarshal([]byte(p.DraftJSON), &draft); err != nil {
+			return nil, logBodyAssetNotFound()
+		}
+		shown, keep := newLogSourceFilter(s, draft.MessageContentOverrides, userID).apply(&m)
+		if !keep {
+			return nil, logBodyAssetNotFound()
+		}
+		m = *shown
 	}
 	// Rebuild the same archival projection used by the design window so images
 	// inside authorized World Clue private sections resolve from the manifest too.

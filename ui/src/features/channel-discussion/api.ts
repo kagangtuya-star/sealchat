@@ -43,7 +43,12 @@ export interface DiscussionPermissions {
   canManage: boolean
   canModerate: boolean
   canConfigure: boolean
+  // 当前归档可由该用户恢复；活跃时为 false。
+  canUnarchive: boolean
+  canDelete: boolean
 }
+
+export type DiscussionArchiveReason = '' | 'auto' | 'creator' | 'admin'
 
 export interface DiscussionView {
   id: string
@@ -52,10 +57,16 @@ export interface DiscussionView {
   parentChannelName: string
   sourceMessageId: string
   creatorId: string
+  // 仅详情返回。
+  creatorName: string
   title: string
   titleCustom: boolean
   audienceMode: DiscussionAudienceMode
   isArchived: boolean
+  archiveReason: DiscussionArchiveReason
+  archivedAt: number
+  // 0 表示永不自动归档。
+  autoArchiveMinutes: number
   isLocked: boolean
   replyCount: number
   lastMessageAt: number
@@ -76,6 +87,7 @@ export interface DiscussionSummaryPatch {
   lastMessageAt?: number
   lastSpeakerName?: string
   isArchived?: boolean
+  archiveReason?: DiscussionArchiveReason
   isLocked?: boolean
   audienceMode?: DiscussionAudienceMode
 }
@@ -83,10 +95,11 @@ export interface DiscussionSummaryPatch {
 export interface DiscussionUpdatedEvent {
   type: 'channel-discussion-updated'
   discussionId: string
-  parentChannelId: string
-  sourceMessageId: string
-  worldId: string
-  reason: 'created' | 'state' | 'config' | 'message' | 'source' | string
+  parentChannelId?: string
+  sourceMessageId?: string
+  worldId?: string
+  // access_lost 只携带讨论区 ID，不透露来源或摘要。
+  reason: 'created' | 'state' | 'config' | 'message' | 'source' | 'deleted' | 'access_lost' | string
   timestamp: number
   summary?: DiscussionSummaryPatch
 }
@@ -107,10 +120,10 @@ export interface DiscussionNoticeEvent {
   createdAt: number
 }
 
-export type DiscussionErrorCode = 'not_found' | 'forbidden' | 'manage_denied' | 'invalid_source' | 'closed' | 'invalid_input' | 'internal_error' | 'network'
+export type DiscussionErrorCode = 'not_found' | 'forbidden' | 'manage_denied' | 'delete_denied' | 'conflict' | 'invalid_source' | 'closed' | 'invalid_input' | 'internal_error' | 'network'
 
 export class DiscussionRequestError extends Error {
-  constructor(message: string, readonly code: DiscussionErrorCode, readonly status: number) {
+  constructor(message: string, readonly code: DiscussionErrorCode, readonly status: number, readonly deletedId = '') {
     super(message)
   }
 }
@@ -123,7 +136,8 @@ const toError = (error: unknown, fallback: string): DiscussionRequestError => {
   const data = resp.data
   const message = String(data?.error || data?.message || '').trim() || fallback
   const code = String(data?.code || '').trim() as DiscussionErrorCode
-  return new DiscussionRequestError(message, code || 'internal_error', Number(resp.status) || 0)
+  const deletedId = resp.status === 404 && code === 'not_found' ? str(data?.deletedId) : ''
+  return new DiscussionRequestError(message, code || 'internal_error', Number(resp.status) || 0, deletedId)
 }
 
 const str = (value: unknown) => (typeof value === 'string' ? value : '')
@@ -142,6 +156,10 @@ const normalizeSourceStatus = (raw: unknown): DiscussionSourceStatus => (
   raw === 'available' || raw === 'deleted' || raw === 'revoked' ? raw : 'unavailable'
 )
 
+const normalizeArchiveReason = (raw: unknown): DiscussionArchiveReason => (
+  raw === 'auto' || raw === 'creator' || raw === 'admin' ? raw : ''
+)
+
 export const normalizeDiscussion = (raw: any): DiscussionView => ({
   id: str(raw?.id),
   worldId: str(raw?.worldId),
@@ -149,10 +167,14 @@ export const normalizeDiscussion = (raw: any): DiscussionView => ({
   parentChannelName: str(raw?.parentChannelName),
   sourceMessageId: str(raw?.sourceMessageId),
   creatorId: str(raw?.creatorId),
+  creatorName: str(raw?.creatorName),
   title: str(raw?.title),
   titleCustom: raw?.titleCustom === true,
   audienceMode: raw?.audienceMode === 'whisper' ? 'whisper' : 'channel',
   isArchived: raw?.isArchived === true,
+  archiveReason: normalizeArchiveReason(raw?.archiveReason),
+  archivedAt: num(raw?.archivedAt),
+  autoArchiveMinutes: num(raw?.autoArchiveMinutes),
   isLocked: raw?.isLocked === true,
   replyCount: num(raw?.replyCount),
   lastMessageAt: num(raw?.lastMessageAt),
@@ -193,6 +215,8 @@ export const normalizeDiscussion = (raw: any): DiscussionView => ({
         canManage: raw.permissions.canManage === true,
         canModerate: raw.permissions.canModerate === true,
         canConfigure: raw.permissions.canConfigure === true,
+        canUnarchive: raw.permissions.canUnarchive === true,
+        canDelete: raw.permissions.canDelete === true,
       }
     : null,
 })
@@ -224,26 +248,38 @@ export const fetchDiscussionSummaries = (channelId: string, messageIds: string[]
   return listFrom(resp.data)
 }, '加载讨论区摘要失败')
 
+// truncated 表示服务端还有更多讨论区未返回，标题搜索只覆盖已返回的部分。
+export interface DiscussionListPage {
+  items: DiscussionView[]
+  truncated: boolean
+}
+const pageFrom = (data: any): DiscussionListPage => ({ items: listFrom(data), truncated: data?.truncated === true })
+
 export const fetchChannelDiscussions = (channelId: string, archived: boolean) => request(async () => {
   const resp = await api.get('api/v1/channel-discussions', { params: { channelId, archived: archived ? '1' : '0' } })
-  return listFrom(resp.data)
+  return pageFrom(resp.data)
 }, '加载讨论区列表失败')
 
 export const fetchFollowedDiscussions = (worldId: string) => request(async () => {
   const resp = await api.get('api/v1/channel-discussions', { params: { followed: '1', worldId } })
-  return listFrom(resp.data)
+  return pageFrom(resp.data)
 }, '加载关注的讨论区失败')
 
 export interface DiscussionStatePatch {
   title?: string
   archived?: boolean
   locked?: boolean
+  autoArchiveMinutes?: number
 }
 
 export const updateDiscussion = (id: string, patch: DiscussionStatePatch) => request(async () => {
   const resp = await api.patch(`api/v1/channel-discussions/${encodeURIComponent(id)}`, patch)
   return normalizeDiscussion(resp.data?.item)
 }, '更新讨论区失败')
+
+export const deleteDiscussion = (id: string) => request(async () => {
+  await api.delete(`api/v1/channel-discussions/${encodeURIComponent(id)}`)
+}, '删除讨论区失败')
 
 export const setDiscussionFollow = (id: string, following: boolean) => request(async () => {
   const resp = await api.put(`api/v1/channel-discussions/${encodeURIComponent(id)}/follow`, { following })

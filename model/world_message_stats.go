@@ -49,20 +49,29 @@ func worldStatsChannelScope(q *gorm.DB, worldID string) *gorm.DB {
 		worldID, false, []string{ChannelStatusActive, ChannelStatusArchived})
 }
 
+func worldStatsMessageJoin(conn *gorm.DB) string {
+	if conn.Dialector.Name() == "sqlite" && sqliteHistoryIndexesDB != nil && sqliteHistoryIndexesDB.Config.ConnPool == conn.Config.ConnPool {
+		return "CROSS JOIN messages AS m INDEXED BY idx_messages_channel_created_at ON m.channel_id = c.id"
+	}
+	return "JOIN messages m ON m.channel_id = c.id"
+}
+
 // worldStatsMessageQuery 联表 channels 与 messages，并套用输入统计的消息计入规则。
 func worldStatsMessageQuery(conn *gorm.DB, worldID string, includeImported bool) *gorm.DB {
-	q := conn.Table("channels AS c").Joins("JOIN messages m ON m.channel_id = c.id")
+	q := conn.Table("channels AS c").Joins(worldStatsMessageJoin(conn))
 	q = worldStatsChannelScope(q, worldID)
 	return applyInputStatsMessageRules(q, InputStatsFilter{IncludeImported: includeImported}, "m.")
 }
 
 // CountWorldMessageStats 汇总世界所有人在范围内频道的消息；排除删除、撤回消息，默认排除导入消息。
 func CountWorldMessageStats(conn *gorm.DB, worldID string, includeImported bool) (WorldMessageStatsTotals, error) {
-	var totals WorldMessageStatsTotals
-	err := worldStatsMessageQuery(conn, worldID, includeImported).
-		Select(worldMessageStatsSelect("")).
-		Scan(&totals).Error
-	return totals, err
+	return statsQuery(conn, "world_overview", func(c *gorm.DB) (WorldMessageStatsTotals, error) {
+		var totals WorldMessageStatsTotals
+		err := worldStatsMessageQuery(c, worldID, includeImported).
+			Select(worldMessageStatsSelect("")).
+			Scan(&totals).Error
+		return totals, err
+	})
 }
 
 // CountWorldMessageStatsByDay 与输入统计使用相同的数据库日期分组。
@@ -76,17 +85,25 @@ func CountWorldMessageStatsByDay(conn *gorm.DB, worldID string, includeImported 
 	default:
 		dateExpr = "DATE_FORMAT(m.created_at, '%Y-%m-%d')"
 	}
-	points := make([]WorldMessageStatsDay, 0)
-	err := worldStatsMessageQuery(conn, worldID, includeImported).
-		Select(worldMessageStatsSelect(dateExpr + " AS date, ")).
-		Group(dateExpr).
-		Order("date ASC").
-		Scan(&points).Error
-	return points, err
+	return statsQuery(conn, "world_timeline", func(c *gorm.DB) ([]WorldMessageStatsDay, error) {
+		points := make([]WorldMessageStatsDay, 0)
+		err := worldStatsMessageQuery(c, worldID, includeImported).
+			Select(worldMessageStatsSelect(dateExpr + " AS date, ")).
+			Group(dateExpr).
+			Order("date ASC").
+			Scan(&points).Error
+		return points, err
+	})
 }
 
 // CountWorldMessageStatsByChannel 返回范围内全部频道（含零消息频道）的聚合，按总字数降序。
 func CountWorldMessageStatsByChannel(conn *gorm.DB, worldID string, includeImported bool) ([]WorldMessageStatsChannel, error) {
+	return statsQuery(conn, "world_channels", func(c *gorm.DB) ([]WorldMessageStatsChannel, error) {
+		return countWorldMessageStatsByChannel(c, worldID, includeImported)
+	})
+}
+
+func countWorldMessageStatsByChannel(conn *gorm.DB, worldID string, includeImported bool) ([]WorldMessageStatsChannel, error) {
 	var channels []struct {
 		ID     string
 		Name   string

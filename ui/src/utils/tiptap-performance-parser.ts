@@ -6,6 +6,7 @@ import {
   type PerformanceEnterMode,
   type PerformanceScale,
 } from './tiptap-performance-mark';
+import { normalizeTextEffectTemplateId } from './text-effect-template-id';
 import type { PerformanceCommandType } from './tiptap-performance-node';
 import { MESSAGE_ACTION_NODE_TYPE, normalizeMessageActionAttrs } from './tiptap-message-action';
 
@@ -19,6 +20,7 @@ export type PerformanceInstruction =
         toneIntensity?: number;
         enterMode?: PerformanceEnterMode;
         enterSpeed?: number;
+        customEffectId?: string;
       };
       marks?: Array<{ type?: string; attrs?: Record<string, any> }>;
       index: number;
@@ -55,6 +57,7 @@ const readPerformanceAttrs = (marks: TipTapNode['marks']) => {
       : (scale === 'shout' ? 3 : scale === 'whisper' ? -3 : undefined),
     enterMode: normalizePerformanceEnterMode(mark?.attrs?.enterMode) || undefined,
     enterSpeed: Number.isFinite(enterSpeed) ? enterSpeed : undefined,
+    customEffectId: normalizeTextEffectTemplateId(mark?.attrs?.customEffectId) || undefined,
   };
 };
 

@@ -64,7 +64,8 @@ interface TheaterHostBridgeOptions {
   triggerStageAction?: (payload: StageActionTriggeredPayload) => Promise<boolean | StageAction | typeof STAGE_ACTION_CANCELLED>
   triggerStageActionBatch?: (payloads: readonly StageActionTriggeredPayload[]) => Promise<boolean>
   triggerSequenceScene?: (payload: StageSequenceTriggeredPayload, sceneId: string, stepId: string, loop: number) => Promise<void>
-  playStageEffect?: (effectId: string, triggerId?: string) => boolean
+  playStageEffect?: (effectId: string, triggerId?: string, stop?: boolean) => boolean
+  playAutomaticText?: (effectId: string, execution: string, stop: boolean) => boolean
   onSceneApplied?: (sceneId: string) => void
 }
 
@@ -118,7 +119,7 @@ const sameStageAction = (left: StageAction, right: StageAction) => {
     case 'scene.apply':
       return right.type === 'scene.apply' && left.payload.sceneId === right.payload.sceneId
     case 'effect.play':
-      return right.type === 'effect.play' && left.payload.effectId === right.payload.effectId
+      return right.type === 'effect.play' && left.payload.effectId === right.payload.effectId && !!left.payload.stop === !!right.payload.stop
     case 'object.toggle':
       return right.type === 'object.toggle' && left.payload.objectId === right.payload.objectId
     case 'object.trigger':
@@ -170,6 +171,7 @@ export class TheaterHostBridge {
   private readonly parallelActionExecutions = new Map<string, StageActionTriggeredPayload[]>()
   private readonly actionScheduleTimers = new Map<number, () => void>()
   private sequenceGeneration = 0
+  private sequenceLifetime = new AbortController()
   private chatVersion: TheaterBridgeVersion = '1.0'
   private characterSnapshot: ChatCharactersSnapshotPayload = {
     revision: 0,
@@ -230,6 +232,8 @@ export class TheaterHostBridge {
     this.chatBridgeEpoch += 1
     this.chatEventEpochs.clear()
     this.sequenceGeneration += 1
+    this.sequenceLifetime.abort()
+    this.sequenceLifetime = new AbortController()
     this.runningSequenceActions.clear()
     this.sequentialActionExecutions.clear()
     this.parallelActionExecutions.clear()
@@ -778,7 +782,7 @@ export class TheaterHostBridge {
       this.debug('stage sequence rejected', payload.sequenceId)
       return
     }
-    const key = `theater-sequence:${sequence.id}`
+    const key = `theater-sequence:${this.options.stageStore.state.activeSceneId}:${sequence.id}`
     if (this.runningSequenceActions.has(key)) return
     const generation = this.sequenceGeneration
     let expectedSceneId = this.options.stageStore.state.activeSceneId
@@ -794,8 +798,13 @@ export class TheaterHostBridge {
         const result = await runStageActionSequence(sequence.steps, async (step) => {
           if (
             !this.started || generation !== this.sequenceGeneration
+            || !this.options.permissions.includes('stage.action.trigger')
             || this.options.stageStore.state.activeSceneId !== expectedSceneId
           ) return STAGE_ACTION_CANCELLED
+          if (sourceSceneId === expectedSceneId && !theaterSequencesFromServerState(this.options.stageStore.state.liveState.serverState)
+            .some(item => item.enabled && item.id === sequence.id && item.steps.some(s => s.id === step.id && !s.disabled))) {
+            return STAGE_ACTION_CANCELLED
+          }
           if (step.action.type === 'object.trigger' && step.sceneId && step.sceneId !== expectedSceneId) {
             return STAGE_ACTION_CANCELLED
           }
@@ -810,6 +819,9 @@ export class TheaterHostBridge {
             expectedSceneId = step.action.payload.sceneId
             return
           }
+          if (trigger && step.action.type === 'effect.play' && this.options.playAutomaticText?.(
+            step.action.payload.effectId, `${payload.executionId}:${loopIndex}:${step.id}`, !!step.action.payload.stop,
+          )) return
           const execution = this.executeStageAction({
             ...sequenceStepAction(step),
             id: `${payload.executionId}:${loopIndex}:${step.id}`,
@@ -821,7 +833,7 @@ export class TheaterHostBridge {
             expectedSceneId = step.action.payload.sceneId
           }
           return await execution
-        })
+        }, this.sequenceLifetime.signal)
         if (result === STAGE_ACTION_CANCELLED) return
       }
     } catch (error) {
@@ -847,7 +859,7 @@ export class TheaterHostBridge {
       return
     }
     if (action.type === 'effect.play') {
-      if (!this.options.playStageEffect?.(action.payload.effectId, action.id)) {
+      if (!this.options.playStageEffect?.(action.payload.effectId, action.id, action.payload.stop)) {
         throw new TheaterBridgeRequestError('EFFECT_NOT_FOUND', `Effect not found: ${action.payload.effectId}`)
       }
       return

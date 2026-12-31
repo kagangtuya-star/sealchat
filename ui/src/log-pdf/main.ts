@@ -4,6 +4,7 @@
 import '@/services/log/pagination/logFrameRuntime.js';
 import baseCss from '@/services/log/pagination/logFrame.css?raw';
 import { LogFrameSelfChannel } from '@/services/log/pagination/logFrameChannel';
+import { missingLogSystemFonts } from '@/services/log/logFontPlan';
 import { READY_GLOBAL, createSessionAssetLoader, renderChunk, type LogPdfPayload } from './surface';
 
 const RUNTIME_TOKEN = '__LOG_FRAME_TOKEN__';
@@ -37,18 +38,26 @@ const main = async () => {
 
   const channel = new LogFrameSelfChannel(RUNTIME_TOKEN);
   const loader = createSessionAssetLoader(payload);
+  const stacks = new Set<string>();
   try {
     const result = await renderChunk(payload, loader, {
       hasAsset: (token) => channel.hasAsset(token),
       provideAssets: (assets) => channel.provideAssets(assets),
-      layout: (doc, revision) => channel.layout({
-        doc,
-        mode: 'paged',
-        spread: false,
-        design: false,
-        canResizeImages: false,
-        selection: [],
-      }, revision),
+      layout: async (doc, revision) => {
+        const layout = await channel.layout({
+          doc,
+          strictFonts: true,
+          mode: 'paged',
+          spread: false,
+          design: false,
+          canResizeImages: false,
+          selection: [],
+        }, revision);
+        for (const stack of layout?.systemFontStacks || []) {
+          if (stacks.size < 32) stacks.add(stack);
+        }
+        return layout;
+      },
     }, {
       collectPages: () => {
         const host = root.querySelector('.log-pages');
@@ -65,7 +74,7 @@ const main = async () => {
     });
     // 等两帧，让 log-laid-out 等收尾样式落定后再交给打印。
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-    report({ ...result });
+    report({ ...result, missingFonts: await missingLogSystemFonts(Array.from(stacks)) });
   } finally {
     loader.dispose();
   }

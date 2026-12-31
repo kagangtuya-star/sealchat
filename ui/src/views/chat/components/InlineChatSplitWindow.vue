@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useChatStore } from '@/stores/chat'
 import { temporarilyHidden } from '@/features/scene-overlay/foreground'
 import { hiddenParticles } from '@/features/scene-overlay/particles'
+import { hiddenTextEffects } from '@/features/text-effect/text-effect-layer';
 import { AppsOutline, CloseOutline, ContractOutline, ExpandOutline, ResizeOutline } from '@vicons/ionicons5'
 
 interface Props {
@@ -299,6 +300,7 @@ onBeforeUnmount(() => {
           :data-presentation-world="chat.currentWorldId || ''"
           :data-hide-foreground="temporarilyHidden ? '' : undefined"
           :data-hide-particles="hiddenParticles ? '' : undefined"
+          :data-hide-text="hiddenTextEffects ? '' : undefined"
           @load="notifyLayout"
           :src="iframeSrc"
           title="页内聊天浮窗"

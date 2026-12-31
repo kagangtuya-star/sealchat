@@ -86,6 +86,7 @@ type exportExtraOptions struct {
 	BatchFormat               string            `json:"batch_format,omitempty"`
 	VisibilityByChannel       map[string]bool   `json:"visibility_by_channel,omitempty"`
 	LogPDFWarnings            map[string]int    `json:"log_pdf_warnings,omitempty"`
+	LogPDFMissingFonts        []string          `json:"log_pdf_missing_fonts,omitempty"`
 
 	// Resolved while loading a LOG export; never persisted.
 	logChannelMarks  map[string]LogChannelMark
@@ -344,11 +345,17 @@ func classifyExportMessage(msg *model.MessageModel, includeImages, includeDiceCo
 	if plainContent == "" {
 		return exportMessageFilterResult{Skip: true}
 	}
-	isBotMessage := msg.User != nil && msg.User.IsBot
-	if !includeDiceCommand && !isBotMessage && isSingleLineDiceCommand(plainContent) {
+	if !includeDiceCommand && isExportDiceCommandMessage(msg, plainContent) {
 		return exportMessageFilterResult{Skip: true}
 	}
 	return exportMessageFilterResult{}
+}
+
+// isExportDiceCommandMessage is the shared "single-line command typed by a person"
+// rule of the standard export and LOG sources. Bot messages always stay.
+func isExportDiceCommandMessage(msg *model.MessageModel, plainContent string) bool {
+	isBotMessage := msg.User != nil && msg.User.IsBot
+	return !isBotMessage && isSingleLineDiceCommand(plainContent)
 }
 
 func hydrateWhisperTargetsForExport(messages []*model.MessageModel) error {

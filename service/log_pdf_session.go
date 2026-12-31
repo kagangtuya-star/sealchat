@@ -30,6 +30,7 @@ import (
 const (
 	logPDFSessionTokenBytes = 32
 	logPDFMaxAssetBytes     = 48 << 20
+	logPDFMaxFontBytes      = 256 << 20
 	logPDFSurfacePage       = "ui/dist/log-pdf-render.html"
 	logPDFSurfaceAssets     = "ui/dist/assets"
 )
@@ -74,6 +75,8 @@ type logPDFAssetScope struct {
 	FontID         string
 	FontItem       *model.PlatformFontAsset
 	FontManifest   *PlatformFontSubsetManifestData
+	BodyFonts      map[string]*logPDFPayloadFont
+	fontCache      *logPDFFontCache
 	ProjectAssets  map[string]bool
 	attachmentSeen sync.Map
 }
@@ -321,7 +324,11 @@ func (s *logPDFRenderServer) serveAsset(w http.ResponseWriter, r *http.Request, 
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 	data, ctype, err := resolve(ctx, sess.scope, token)
-	if err != nil || len(data) == 0 || len(data) > logPDFMaxAssetBytes {
+	limit := logPDFMaxAssetBytes
+	if strings.HasPrefix(token, "platform-font:") {
+		limit = logPDFMaxFontBytes
+	}
+	if err != nil || len(data) == 0 || len(data) > limit {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
@@ -390,25 +397,34 @@ func resolveLogPDFAsset(ctx context.Context, scope *logPDFAssetScope, token stri
 		return a.Data, a.MIME, nil
 	case "platform-font":
 		m := logPDFFontToken.FindStringSubmatch(id)
-		if m == nil || scope.FontItem == nil || m[1] != scope.FontID {
+		if m == nil {
 			return nil, "", errLogPDFAssetDenied
 		}
-		item := scope.FontItem
+		item, manifest := scope.FontItem, scope.FontManifest
+		if m[1] != scope.FontID {
+			font := scope.BodyFonts[m[1]]
+			if font == nil {
+				return nil, "", errLogPDFAssetDenied
+			}
+			item, manifest = font.Meta, font.Manifest
+		}
+		if item == nil || item.ID != m[1] || item.Status != model.PlatformFontStatusReady {
+			return nil, "", errLogPDFAssetDenied
+		}
 		if m[2] == "full" {
 			if strings.TrimSpace(item.OriginalObjectKey) == "" {
 				return nil, "", errLogPDFAssetDenied
 			}
-			data, ctype, err := readPlatformFontObject(item.OriginalStorageType, item.OriginalObjectKey, item.SourceMimeType)
-			return data, ctype, err
+			return scope.fontCache.read(token, item.OriginalStorageType, item.OriginalObjectKey, item.SourceMimeType)
 		}
 		raw, err := hex.DecodeString(m[3])
-		if err != nil || scope.FontManifest == nil || strings.TrimSpace(item.SubsetObjectKey) == "" {
+		if err != nil || manifest == nil || strings.TrimSpace(item.SubsetObjectKey) == "" {
 			return nil, "", errLogPDFAssetDenied
 		}
 		name := string(raw)
-		for _, chunk := range scope.FontManifest.Chunks {
+		for _, chunk := range manifest.Chunks {
 			if chunk.Name == name && !strings.Contains(name, "..") {
-				return readPlatformFontObject(item.SubsetStorageType, storage.BuildPlatformFontSubsetObjectKey(item.ID, name), chunk.MimeType)
+				return scope.fontCache.read(token, item.SubsetStorageType, storage.BuildPlatformFontSubsetObjectKey(item.ID, name), chunk.MimeType)
 			}
 		}
 		return nil, "", errLogPDFAssetDenied

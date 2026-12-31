@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +19,21 @@ import (
 	"sealchat/model"
 	"sealchat/service"
 )
+
+// 仅有哈希不应让讨论区文件脱离其生命周期。持有原始文件时仍可正常上传。
+func quickUploadSource(hash []byte, size int64) (model.AttachmentModel, error) {
+	var item model.AttachmentModel
+	err := model.OrdinaryAttachments(model.GetDB()).Where("hash = ? AND size = ?", hash, size).
+		Where("NOT EXISTS (SELECT 1 FROM channels c WHERE c.id = attachments.channel_id AND c.discussion_parent_id <> '')").
+		Limit(1).Find(&item).Error
+	return item, err
+}
+
+func hideDiscussionStorageLocation(c *fiber.Ctx, item *model.AttachmentModel) {
+	if scoped, allowed := checkAttachmentLifecycle(c, item); scoped || !allowed {
+		item.ObjectKey, item.ExternalURL = "", ""
+	}
+}
 
 // UploadQuick 上传前检查哈希，如果文件已存在，则使用快速上传
 func UploadQuick(c *fiber.Ctx) error {
@@ -35,9 +51,10 @@ func UploadQuick(c *fiber.Ctx) error {
 		return wrapError(c, err, "提交的数据存在问题")
 	}
 
-	db := model.GetDB()
-	var item model.AttachmentModel
-	model.OrdinaryAttachments(db).Where("hash = ? and size = ?", hashBytes, body.Size).Limit(1).Find(&item)
+	item, err := quickUploadSource(hashBytes, body.Size)
+	if err != nil {
+		return wrapError(c, err, "检查附件失败")
+	}
 	if item.ID == "" {
 		return wrapError(c, nil, "此项数据无法进行快速上传")
 	}
@@ -67,6 +84,7 @@ func UploadQuick(c *fiber.Ctx) error {
 		}
 	}
 
+	hideDiscussionStorageLocation(c, newItem)
 	return c.JSON(fiber.Map{
 		"message": "上传成功",
 		"file":    newItem,
@@ -165,6 +183,42 @@ func AttachmentList(c *fiber.Ctx) error {
 	})
 }
 
+func checkAttachmentLifecycle(c *fiber.Ctx, att *model.AttachmentModel) (scoped, allowed bool) {
+	scoped, allowed, err := service.DiscussionAttachmentAccess(att)
+	if scoped || err != nil {
+		c.Set(fiber.HeaderCacheControl, "no-store")
+		c.Locals("discussionAttachment", true)
+	}
+	return scoped, err == nil && allowed
+}
+
+// 同一个旧文件名可能由多个附件记录共用，只要仍有有效引用就保留该文件。
+func legacyAttachmentAllowed(c *fiber.Ctx, token string) bool {
+	q := model.GetDB().Where("object_key = ?", token)
+	if attachmentFileTokenPattern.MatchString(token) {
+		hash, rawSize, _ := strings.Cut(token, "_")
+		b, err := hex.DecodeString(hash)
+		size, sizeErr := strconv.ParseInt(rawSize, 10, 64)
+		if err != nil || sizeErr != nil {
+			return false
+		}
+		q = q.Or("hash = ? AND size = ?", b, size)
+	}
+	var matches []model.AttachmentModel
+	if err := q.Find(&matches).Error; err != nil {
+		return false
+	}
+	for i := range matches {
+		a := &matches[i]
+		if !a.IsTTSManaged() && !a.IsScreenManaged() {
+			if _, ok := checkAttachmentLifecycle(c, a); ok {
+				return true
+			}
+		}
+	}
+	return len(matches) == 0
+}
+
 func AttachmentGet(c *fiber.Ctx) (responseErr error) {
 	proxy := c.Query("proxy") == "1"
 	if proxy {
@@ -200,6 +254,10 @@ func AttachmentGet(c *fiber.Ctx) (responseErr error) {
 	if att.IsTTSManaged() || att.IsScreenManaged() {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"message": "附件不存在"})
 	}
+	scoped, ok := checkAttachmentLifecycle(c, &att)
+	if !ok {
+		return c.SendStatus(fiber.StatusNotFound)
+	}
 	if att.IsChannelManaged() {
 		c.Set("Cache-Control", "no-store")
 		reader, err := service.OpenAttachmentRead(c.Context(), &att)
@@ -209,7 +267,7 @@ func AttachmentGet(c *fiber.Ctx) (responseErr error) {
 		setAttachmentContentType(c, &att)
 		return c.SendStream(reader, int(att.Size))
 	}
-	if proxy && att.StorageType == model.StorageS3 {
+	if (proxy || scoped) && att.StorageType == model.StorageS3 {
 		return serveAttachmentProxy(c, &att)
 	}
 	return serveAttachmentRecord(c, &att)
@@ -313,7 +371,16 @@ func AttachmentMeta(c *fiber.Ctx) error {
 		})
 	}
 
-	publicURL := service.AttachmentReadURL(c.Context(), &att)
+	scoped, ok := checkAttachmentLifecycle(c, &att)
+	if !ok {
+		return c.SendStatus(fiber.StatusNotFound)
+	}
+	publicURL := ""
+	if scoped {
+		att.ObjectKey, att.ExternalURL = "", ""
+	} else {
+		publicURL = service.AttachmentReadURL(c.Context(), &att)
+	}
 	return c.JSON(fiber.Map{
 		"message": "ok",
 		"item": fiber.Map{
@@ -380,6 +447,7 @@ func AttachmentImportFromURL(c *fiber.Ctx) error {
 		return wrapErrorStatus(c, status, err, err.Error())
 	}
 
+	hideDiscussionStorageLocation(c, item)
 	return c.JSON(fiber.Map{
 		"message": "导入成功",
 		"file": fiber.Map{
@@ -420,6 +488,9 @@ func trySendUploadFile(c *fiber.Ctx, token string) (bool, error) {
 	}
 	if !attachmentFileTokenPattern.MatchString(token) {
 		return false, nil
+	}
+	if !legacyAttachmentAllowed(c, token) {
+		return true, c.SendStatus(fiber.StatusNotFound)
 	}
 	uploadRoot := appConfig.Storage.Local.UploadDir
 	if strings.TrimSpace(uploadRoot) == "" {
@@ -466,6 +537,9 @@ func redirectAttachmentToRemote(c *fiber.Ctx, att *model.AttachmentModel) bool {
 const attachmentCacheTTL = 365 * 24 * time.Hour
 
 func setAttachmentCacheHeaders(c *fiber.Ctx, att *model.AttachmentModel) {
+	if c.Locals("discussionAttachment") == true {
+		return
+	}
 	maxAge := int(attachmentCacheTTL / time.Second)
 	c.Set("Cache-Control", fmt.Sprintf("public, max-age=%d, immutable", maxAge))
 	c.Set("Expires", time.Now().Add(attachmentCacheTTL).UTC().Format(http.TimeFormat))

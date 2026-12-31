@@ -62,7 +62,17 @@ function normalizedApiOriginBase(): string {
   return raw.replace(/\/+$/, '')
 }
 
-export type PublicReplayAssetKind = 'theater_resource' | 'audio_asset' | 'attachment' | 'tts'
+export type PublicReplayAssetKind = 'theater_resource' | 'audio_asset' | 'attachment' | 'tts' | 'glass' | 'particle' | 'board'
+
+export async function fetchReplayPresentationMedia(world: string, take: string, slug: string, kind: 'board' | 'particle', id: string, signal: AbortSignal) {
+  if (slug) {
+    const response = await fetch(buildPublicReplayAssetUrl(slug, kind, id, { proxy: '1' }), { signal, credentials: 'omit' })
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    return response.blob()
+  }
+  const path = kind === 'board' ? `${worldReplayBase(world)}/takes/${encodeURIComponent(take)}/assets/board` : 'api/v1/scene-overlay/media'
+  return (await api.get<Blob>(`${path}/${encodeURIComponent(id)}`, { signal, responseType: 'blob' })).data
+}
 
 export function buildPublicReplayAssetUrl(
   slug: string,

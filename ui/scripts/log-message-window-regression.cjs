@@ -378,6 +378,38 @@ test('预览转发 near-end，并在追加后的 layout 继续传递 lastAnchor�
   assert.match(workbench, /composeDesignSection\([^\n]*win\.complete\.value/);
 });
 
+test('书签和视口恢复可定位到过滤锚点的元素，且等待实际排版完成', () => {
+  const source = read('views/log/components/LogWorkbench.vue');
+  const snippet = source.slice(source.indexOf('/** 预览和批注都已准备好时才定位'), source.indexOf('\nconst locateFindMessage ='));
+  const pendingProofReveal = vue.shallowRef(null);
+  const section = { id: 's' };
+  const composition = vue.shallowRef({ anchorStates: new Map([['X', 'unloaded']]) });
+  const seen = [];
+  const ctx = {
+    pendingProofReveal, sectionId: vue.ref('s'), querySection: vue.ref(section), sections: vue.ref([section]),
+    draft: vue.ref({ elements: [{ id: 'X', anchor: { sectionId: 's', kind: 'message', messageId: 'roll', side: 'before' } }] }),
+    win: { byId: () => null, loadedSectionId: vue.ref('s'), loading: vue.ref(false), error: vue.ref(''),
+      nextCursor: vue.ref('page2'), loadMore: () => seen.push('load') },
+    composition, frameComposition: composition.value, laidOutRevision: 0, frameRevision: 1,
+    layoutInfo: vue.ref({ map: { 'el-X': [1] } }), proofMarks: vue.ref(null), watch() {},
+    locate: id => seen.push(id), previewRef: vue.shallowRef({ restoreViewport: a => seen.push(a) }),
+    toast: { warning: msg => seen.push(msg) },
+  };
+  evaluate(`${snippet}\nglobalThis.nav = { revealNode, continueProofReveal, finishProofReveal };`, ctx);
+  ctx.nav.revealNode('s', 'el-X', { select: true });
+  assert.deepEqual(seen, ['load']);
+  composition.value.anchorStates.set('X', 'attached');
+  ctx.nav.continueProofReveal();
+  assert.deepEqual(seen, ['load']);
+  ctx.laidOutRevision = 1;
+  ctx.nav.finishProofReveal();
+  ctx.win.nextCursor.value = null;
+  const resumeAnchor = { nodeId: 'el-X', offsetWithinViewport: -10 };
+  ctx.nav.revealNode('s', 'el-X', { resumeAnchor });
+  assert.deepEqual(seen, ['load', 'el-X', resumeAnchor]);
+  assert.equal(pendingProofReveal.value, null);
+});
+
 test('校对跨章节定位按需加载超过首屏的消息，并在预览及批注就绪后准确定位', async t => {
   const { requests, section, win } = setup(t);
   requests[0].resolve(page(0, null));

@@ -1,3 +1,5 @@
+import type { ChannelIFormPresentation, WebPresentation } from '@/features/web-presentation/webPresentation';
+
 export interface ChannelIFormMediaOptions {
   autoPlay?: boolean;
   autoUnmute?: boolean;
@@ -29,12 +31,16 @@ export interface ChannelIForm {
   readonly?: boolean;
   templateRef?: string;
   templateOverrides?: ChannelIFormTemplateOverrides;
+  /** 模板自身的推荐值，不含频道覆盖。presentation 仍是合并后的生效值。 */
+  templatePresentation?: ChannelIFormPresentation;
   templateOrigin?: 'builtin' | 'platform' | string;
   templateName?: string;
   templateMissing?: boolean;
   templateArchived?: boolean;
   mediaOptions?: ChannelIFormMediaOptions;
   bridgePolicy?: ChannelIFormBridgePolicy;
+  /** 频道共享的网页呈现；未设置的字段沿用作者推荐与内置默认。 */
+  presentation?: ChannelIFormPresentation;
   /** Set for managed Channel App instances; code/capabilities come from the world app. */
   app?: ChannelIFormApp;
 }
@@ -57,6 +63,8 @@ export interface ChannelIFormApp {
   missingCapabilities?: string[];
   backendStatus: 'none' | 'enabled' | 'config-required' | string;
   generation?: string;
+  /** Author recommendation from the app manifest; channel and personal settings win. */
+  presentation?: WebPresentation;
   /** The world approved at least one interop import; enables apps.* in the SDK. */
   interop?: boolean;
 }
@@ -70,6 +78,7 @@ export interface ChannelIFormTemplateOverrides {
   allowPopout?: boolean;
   mediaOptions?: ChannelIFormMediaOptions;
   bridgePolicy?: ChannelIFormBridgePolicy;
+  presentation?: ChannelIFormPresentation;
 }
 
 export interface ChannelIFormTemplateCatalogItem {

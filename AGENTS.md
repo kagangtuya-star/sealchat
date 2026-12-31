@@ -19,6 +19,8 @@ Main areas:
 
 ## Read Before Changing
 
+For large files, use the [code index](doc/code-index/README.md) to locate relevant symbols and related tests by task.
+
 Before modifying code:
 
 1. Read the target implementation and relevant callers/callees.

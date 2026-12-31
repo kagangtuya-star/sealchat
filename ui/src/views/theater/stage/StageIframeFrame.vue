@@ -9,6 +9,8 @@ import { vMediaFx, type MediaFxDirectiveValue } from '@/features/media-fx/media-
 import { parseInternalSurfaceLink } from '@/utils/internalSurfaceLink'
 import { normalizeStageIframeContent, resolveSafeStageIframeUrl, type StageIframeContent } from '../shared/stage-types'
 import type { ChatCharactersSnapshotPayload } from '../bridge/theater-bridge-protocol'
+import WebPresentationViewport from '@/features/web-presentation/WebPresentationViewport.vue'
+import { resolveWebPresentation } from '@/features/web-presentation/webPresentation'
 
 const props = defineProps<{
   iframe: StageIframeContent
@@ -198,6 +200,12 @@ watch(inputDisabled, disabled => {
 const pointerEvents = computed<'auto' | 'none'>(() => (
   inputDisabled.value ? 'none' : 'auto'
 ))
+// 越界在内容缩放之内计算，因此安全区始终以网页自身的 CSS px 表示，不随舞台镜头变化。
+const look = computed(() => resolveWebPresentation({
+  background: iframeContent.value.background,
+  bleedPercent: iframeContent.value.bleedPercent,
+  interaction: inputDisabled.value ? 'display' : 'interactive',
+}))
 const frameStyle = computed<CSSProperties>(() => ({
   width: `${100 / iframeContent.value.scale}%`,
   height: `${100 / iframeContent.value.scale}%`,
@@ -222,11 +230,11 @@ const showsFrame = computed(() => {
     ref="frameRoot"
     class="theater-iframe-frame"
     :data-stage-object-id="props.objectId || undefined"
-    :class="{ 'is-input-disabled': inputDisabled }"
+    :class="{ 'is-input-disabled': inputDisabled, 'is-transparent': showsFrame && look.background === 'transparent' }"
     :style="{ pointerEvents }"
     :inert="inputDisabled || undefined"
   >
-    <div v-if="showsFrame" v-media-fx="mediaFx" class="theater-iframe-visual-object__media-fx">
+    <div v-if="showsFrame" v-media-fx="mediaFx" class="theater-iframe-visual-object__media-fx" :class="{ 'is-bleeding': look.bleedPercent > 0 }">
       <IFormEmbedFrame
         v-if="!props.replayMode && internalIFormTarget && directIForm"
         class="theater-iframe-visual-object__iform"
@@ -236,20 +244,23 @@ const showsFrame = computed(() => {
         :theater-character-source="theaterCharacterSource"
         :theater-event-sink="props.embedEventSink ? forwardEmbedEvent : undefined"
         :theater-context="theaterContext"
+        :presentation="look"
         :style="frameStyle"
       />
-      <iframe
-        v-else
-        class="theater-iframe-visual-object__frame"
-        :src="iframeSrc || undefined"
-        :title="props.title || '网页内容'"
-        :data-stage-object-id="props.objectId"
-        :style="frameStyle"
-        :allow="props.replayMode ? 'autoplay; fullscreen' : 'autoplay; fullscreen; microphone; camera; clipboard-read; clipboard-write'"
-        :sandbox="props.replayMode ? 'allow-scripts allow-same-origin' : 'allow-same-origin allow-scripts allow-forms allow-pointer-lock allow-popups allow-popups-to-escape-sandbox'"
-        referrerpolicy="no-referrer"
-        loading="lazy"
-      ></iframe>
+      <div v-else class="theater-iframe-visual-object__scale" :style="frameStyle">
+        <WebPresentationViewport :presentation="look" :internal="!!internalSurfaceTarget">
+          <iframe
+            class="theater-iframe-visual-object__frame"
+            :src="iframeSrc || undefined"
+            :title="props.title || '网页内容'"
+            :data-stage-object-id="props.objectId"
+            :allow="props.replayMode ? 'autoplay; fullscreen' : 'autoplay; fullscreen; microphone; camera; clipboard-read; clipboard-write'"
+            :sandbox="props.replayMode ? 'allow-scripts allow-same-origin' : 'allow-same-origin allow-scripts allow-forms allow-pointer-lock allow-popups allow-popups-to-escape-sandbox'"
+            referrerpolicy="no-referrer"
+            loading="lazy"
+          ></iframe>
+        </WebPresentationViewport>
+      </div>
     </div>
     <span
       v-else-if="internalSurfaceTarget"
@@ -305,6 +316,14 @@ const showsFrame = computed(() => {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+
+.theater-iframe-visual-object__scale { position: relative; }
+
+/* 越界画面可以超出组件范围，最终由舞台视口裁剪。 */
+.theater-iframe-visual-object__media-fx.is-bleeding,
+.theater-iframe-visual-object__media-fx.is-bleeding .theater-iframe-visual-object__iform {
+  overflow: visible !important;
 }
 
 .theater-iframe-visual-object__frame {

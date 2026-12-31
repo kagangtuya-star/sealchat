@@ -1366,8 +1366,7 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
     @apply="applyObserverFilters"
   />
 
-  <div v-if="userProfileShow" style="background-color: var(--n-color, var(--sc-bg-surface, #fff)); margin-left: -1.5rem;"
-    class="absolute flex justify-center items-center w-full h-full sc-overlay-layer">
+  <div v-if="userProfileShow" class="sc-profile-overlay sc-overlay-layer">
     <user-profile :openAISettingsOnMount="userProfileOpenAISettings" @close="() => { userProfileShow = false; userProfileOpenAISettings = false; }" />
   </div>
   <div
@@ -1884,6 +1883,26 @@ const sidebarToggleIcon = computed(() => sidebarCollapsed.value ? LayoutSidebarL
 .sc-overlay-layer {
   pointer-events: auto;
   z-index: 1500; /* keep below Naive UI overlay base (>=2000) so nested popups/modal remain visible */
+}
+
+.sc-profile-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 16px;
+  background-color: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(2px) saturate(108%);
+}
+
+@media (max-width: 640px) {
+  .sc-profile-overlay {
+    padding: 0;
+    align-items: stretch;
+    background-color: var(--sc-bg-surface, var(--n-color, #fff));
+    backdrop-filter: none;
+  }
 }
 
 .sc-online-button--busy .sc-online-button__members-icon {

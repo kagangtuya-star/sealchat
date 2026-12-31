@@ -234,6 +234,7 @@ const applyBasicSettingsToPayload = (payload: ServerConfig) => {
   payload.faviconAttachmentId = (model.value.faviconAttachmentId || '').trim();
   payload.qos = cloneDeep(model.value.qos);
   payload.chatHistoryPersistentDays = model.value.chatHistoryPersistentDays;
+  payload.messageSortBasis = model.value.messageSortBasis;
   payload.imageSizeLimit = model.value.imageSizeLimit;
   payload.imageCompress = model.value.imageCompress;
   payload.imageCompressQuality = model.value.imageCompressQuality;
@@ -499,6 +500,15 @@ const sendSmtpTestEmail = async () => {
         <n-input-number v-model:value="model.chatHistoryPersistentDays" type="number">
           <template #suffix>天</template>
         </n-input-number>
+      </n-form-item>
+      <n-form-item
+        label="默认消息排序"
+        feedback="适用于私聊和跟随平台的世界。各世界可单独设置，仅影响新消息。"
+      >
+        <n-radio-group v-model:value="model.messageSortBasis" name="messageSortBasis" aria-label="默认消息排序">
+          <n-radio-button value="typing_start">开始输入时间</n-radio-button>
+          <n-radio-button value="send_time">发送时间</n-radio-button>
+        </n-radio-group>
       </n-form-item>
       <n-form-item label="图片大小上限">
         <n-input-number v-model:value="model.imageSizeLimit" type="number">

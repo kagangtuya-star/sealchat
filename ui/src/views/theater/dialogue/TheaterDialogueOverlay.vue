@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch, type CSSProperties } from 'vue'
 import { NButton, NIcon, NTooltip } from 'naive-ui'
 import { PlayerPlay, PlayerSkipForward, X } from '@vicons/tabler'
 import RichTextContent from '@/components/rich-text/RichTextContent.vue'
+import { textEffectWorldKey } from '@/features/text-effect-template'
 import TheaterMediaFxVisual from '@/components/theater-presentation/TheaterMediaFxVisual.vue'
 import { resolveAttachmentUrl } from '@/composables/useAttachmentResolver'
 import { createDefaultTheaterPresentation, DEFAULT_THEATER_PORTRAIT_FADE_DURATION_MS, resolveTheaterBackdropColor, resolveTheaterTextTransformStyle, resolveTheaterTransformStyle, type TheaterVisualLayer } from '@/types/theaterPresentation'
@@ -41,6 +42,8 @@ const props = defineProps<{
   replayMode?: boolean
   attachmentResolver?: (value?: string) => string
 }>()
+
+provide(textEffectWorldKey, computed(() => props.worldId))
 
 const resolvedAttachmentUrl = (value?: string) => (
   props.attachmentResolver ? props.attachmentResolver(value) : resolveAttachmentUrl(value)

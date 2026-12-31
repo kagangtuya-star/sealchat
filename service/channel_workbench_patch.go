@@ -69,7 +69,8 @@ type ChannelWorkbenchPatchStep struct {
 	Rect            *ChannelWorkbenchPatchRect `json:"rect,omitempty"`
 	Source          *ChannelWorkbenchSource    `json:"source,omitempty" jsonschema:"panel.add 必填；panel.update 时整体替换"`
 	HiddenByDefault *bool                      `json:"hiddenByDefault,omitempty"`
-	Chrome          *string                    `json:"chrome,omitempty" jsonschema:"空/default | minimal；panel.add 省略时为 minimal"`
+	Chrome          *string                    `json:"chrome,omitempty" jsonschema:"空/default | minimal | frameless；panel.add 省略时嵌入网页和频道控件用 frameless，其他用 minimal"`
+	Presentation    *model.WebPresentation     `json:"presentation,omitempty" jsonschema:"网页呈现： background=default|transparent、bleedPercent=0..100（标准外观裁剪在面板内，minimal/frameless 可延伸到布局区域边缘）、interaction=interactive|display；整体替换，{} 恢复默认；外观用 chrome"`
 	Devices         *string                    `json:"devices,omitempty" jsonschema:"空/both | desktop | mobile"`
 	MobileSize      *string                    `json:"mobileSize,omitempty" jsonschema:"空/medium | compact | tall | fill"`
 
@@ -504,6 +505,12 @@ func applyChannelWorkbenchPanelAdd(layout ChannelWorkbenchLayout, step ChannelWo
 	}
 	if step.Chrome != nil {
 		panel.Chrome = *step.Chrome
+	} else if source := strings.TrimSpace(step.Source.Type); (source == "web" && strings.TrimSpace(step.Source.Display) != "link") ||
+		(source == "surface" && strings.TrimSpace(step.Source.Surface) == "iform") {
+		panel.Chrome = model.WebPresentationFrameless
+	}
+	if step.Presentation != nil {
+		panel.Presentation = step.Presentation
 	}
 	if step.Devices != nil {
 		panel.Devices = strings.TrimSpace(*step.Devices)
@@ -567,6 +574,9 @@ func applyChannelWorkbenchPanelUpdate(layout ChannelWorkbenchLayout, step Channe
 	}
 	if step.Chrome != nil {
 		panel.Chrome = *step.Chrome
+	}
+	if step.Presentation != nil {
+		panel.Presentation = step.Presentation
 	}
 	if step.Devices != nil {
 		devices, ok := channelWorkbenchPanelDevices[strings.TrimSpace(*step.Devices)]

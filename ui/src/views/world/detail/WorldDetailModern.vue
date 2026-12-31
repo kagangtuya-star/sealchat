@@ -13,6 +13,7 @@ import WorldDetailHero from './WorldDetailHero.vue';
 import WorldDetailAccessPanel from './WorldDetailAccessPanel.vue';
 import UICustomizationManager from '@/components/ui-customization/UICustomizationManager.vue';
 import WorldPresentationSettings from '@/features/presentation/WorldPresentationSettings.vue';
+import WorldTextEffectTemplates from '@/features/text-effect-template/WorldTextEffectTemplates.vue';
 import WorldChannelApps from '@/features/channel-app/WorldChannelApps.vue';
 import WorldActionRibbonLayoutPanel from '@/features/action-ribbon-layout/components/WorldActionRibbonLayoutPanel.vue';
 import { getUICustomizationTrustStore, useUICustomizationTrustPrompt } from '@/services/ui-customization/runtime';
@@ -557,6 +558,7 @@ const handleLeaveWorld = () => {
           </header>
           <div class="world-console-embed">
             <WorldPresentationSettings :key="`presentation:${worldId}`" :world-id="worldId" />
+            <WorldTextEffectTemplates :key="`text-effects:${worldId}`" :world-id="worldId" :world-name="world.name" />
             <UICustomizationManager :key="worldId" :scope="{ type: 'world', worldId }" :export-name="world.name || worldId" />
           </div>
         </section>

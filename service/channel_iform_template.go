@@ -71,6 +71,7 @@ type ChannelIFormTemplate struct {
 	AllowPopout      bool
 	MediaOptions     model.ChannelIFormMediaOptions
 	BridgePolicy     model.ChannelIFormBridgePolicy
+	Presentation     model.ChannelIFormPresentation
 	Installable      bool
 	Archived         bool
 	Enabled          bool
@@ -87,6 +88,7 @@ type ChannelIFormTemplateMetadata struct {
 	Archived        bool
 	TemplateMissing bool
 	TemplateURL     string
+	Presentation    model.ChannelIFormPresentation
 }
 
 type BuiltinChannelIFormManifest struct {
@@ -100,6 +102,7 @@ type BuiltinChannelIFormManifest struct {
 	AllowPopout      bool                           `json:"allowPopout"`
 	MediaOptions     model.ChannelIFormMediaOptions `json:"mediaOptions"`
 	BridgePolicy     model.ChannelIFormBridgePolicy `json:"bridgePolicy"`
+	Presentation     model.ChannelIFormPresentation `json:"presentation"`
 }
 
 func LoadBuiltinChannelIFormManifest(key string) (BuiltinChannelIFormManifest, error) {
@@ -248,7 +251,7 @@ func ResolveChannelIFormTemplate(ref string) (*ChannelIFormTemplate, error) {
 			URL:          fmt.Sprintf("/api/v1/channel-embed-tools/builtin/%s/assets/%s", item.Key, cleanEntry),
 			DefaultWidth: width, DefaultHeight: height, DefaultCollapsed: manifest.DefaultCollapsed,
 			DefaultFloating: manifest.DefaultFloating, AllowPopout: manifest.AllowPopout,
-			MediaOptions: manifest.MediaOptions, BridgePolicy: manifest.BridgePolicy,
+			MediaOptions: manifest.MediaOptions, BridgePolicy: manifest.BridgePolicy, Presentation: manifest.Presentation.Normalized(),
 			Installable: true, Enabled: true, Editable: false, ReadOnly: true,
 		}, nil
 	case "platform":
@@ -268,7 +271,7 @@ func ResolveChannelIFormTemplate(ref string) (*ChannelIFormTemplate, error) {
 			URL: item.Url, EmbedCode: item.EmbedCode, DefaultWidth: item.DefaultWidth,
 			DefaultHeight: item.DefaultHeight, DefaultCollapsed: item.DefaultCollapsed,
 			DefaultFloating: item.DefaultFloating, AllowPopout: item.AllowPopout,
-			MediaOptions: item.MediaOptions, BridgePolicy: item.BridgePolicy,
+			MediaOptions: item.MediaOptions, BridgePolicy: item.BridgePolicy, Presentation: item.Presentation,
 			// App package templates are imported as world apps, not new iForms.
 			Installable: item.Enabled && !item.Archived && item.PackageHash == "", Archived: item.Archived,
 			Enabled: item.Enabled, Editable: true, ReadOnly: false,
@@ -303,6 +306,9 @@ func applyChannelIFormTemplateOverrides(form *model.ChannelIFormModel, overrides
 	if overrides.BridgePolicy != nil {
 		form.BridgePolicy = *overrides.BridgePolicy
 	}
+	if overrides.Presentation != nil {
+		form.Presentation = form.Presentation.Merge(*overrides.Presentation)
+	}
 }
 
 func resolveStoredChannelIForm(raw *model.ChannelIFormModel, template *ChannelIFormTemplate, missing bool) *model.ChannelIFormModel {
@@ -328,6 +334,7 @@ func resolveStoredChannelIForm(raw *model.ChannelIFormModel, template *ChannelIF
 	result.AllowPopout = template.AllowPopout
 	result.MediaOptions = template.MediaOptions
 	result.BridgePolicy = template.BridgePolicy
+	result.Presentation = template.Presentation
 	applyChannelIFormTemplateOverrides(&result, raw.TemplateOverrides)
 	result.TemplateRef = raw.TemplateRef
 	result.TemplateOverrides = raw.TemplateOverrides
@@ -354,7 +361,7 @@ func ResolveChannelIForm(raw *model.ChannelIFormModel) (*ResolvedChannelIForm, e
 	return &ResolvedChannelIForm{Form: resolveStoredChannelIForm(raw, template, false), Metadata: ChannelIFormTemplateMetadata{
 		Ref: ref, Origin: template.Origin, Name: template.Name, Description: template.Description,
 		Installable: template.Installable, Archived: template.Archived,
-		TemplateURL: template.URL,
+		TemplateURL: template.URL, Presentation: template.Presentation,
 	}}, nil
 }
 
@@ -393,7 +400,7 @@ func ResolveChannelIForms(raw []*model.ChannelIFormModel) ([]*ResolvedChannelIFo
 				Ref: "platform:" + item.ID, Origin: "platform", Name: item.Name, Description: item.Description,
 				URL: item.Url, EmbedCode: item.EmbedCode, DefaultWidth: item.DefaultWidth, DefaultHeight: item.DefaultHeight,
 				DefaultCollapsed: item.DefaultCollapsed, DefaultFloating: item.DefaultFloating, AllowPopout: item.AllowPopout,
-				MediaOptions: item.MediaOptions, BridgePolicy: item.BridgePolicy,
+				MediaOptions: item.MediaOptions, BridgePolicy: item.BridgePolicy, Presentation: item.Presentation,
 				Installable: item.Enabled && !item.Archived && item.PackageHash == "", Archived: item.Archived, Enabled: item.Enabled,
 				Editable: true,
 			}
@@ -442,7 +449,7 @@ func ResolveChannelIForms(raw []*model.ChannelIFormModel) ([]*ResolvedChannelIFo
 		}
 		result = append(result, &ResolvedChannelIForm{Form: resolveStoredChannelIForm(item, template, false), Metadata: ChannelIFormTemplateMetadata{
 			Ref: item.TemplateRef, Origin: template.Origin, Name: template.Name, Description: template.Description,
-			Installable: template.Installable, Archived: template.Archived, TemplateURL: template.URL,
+			Installable: template.Installable, Archived: template.Archived, TemplateURL: template.URL, Presentation: template.Presentation,
 		}})
 	}
 	return result, nil

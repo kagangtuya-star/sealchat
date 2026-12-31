@@ -22,6 +22,7 @@ import {
 
 const props = defineProps<{
   show: boolean
+  worldId?: string
   sequence: TheaterSequence | null
   scenes: StageScene[]
   persistentObjects: Record<string, StageObject>
@@ -57,7 +58,7 @@ const theaterSequenceActionTypeOptions: Array<{ label: string, value: TheaterSeq
   { label: '切换场景', value: 'scene.apply' },
   { label: '触发组件点击动作', value: 'object.trigger' },
 ]
-const addStepOptions = computed(() => theaterSequenceActionTypeOptions
+const addStepOptions = computed(() => [...theaterSequenceActionTypeOptions, { label: '特效文字', value: 'text' }]
   .filter(({ value }) => !props.worldEffects || value === 'effect.play')
   .map(({ label, value }) => ({ label, key: value, disabled: value === 'effect.play' && props.worldEffects?.length === 0 })))
 const sequenceMenuProps = { class: 'theater-sequence-select-menu' }
@@ -65,6 +66,7 @@ const sequenceDropdownMenuProps = () => sequenceMenuProps
 
 const handleAddStepSelect = (key: string | number) => {
   const type = String(key)
+  if (type === 'text') return stepsEditorRef.value?.addStep('effect.play', true)
   if (isTheaterSequenceStepActionType(type) && (!props.worldEffects || type === 'effect.play')) void stepsEditorRef.value?.addStep(type)
 }
 
@@ -206,6 +208,9 @@ const save = () => {
             </n-dropdown>
           </div>
           <TheaterSequenceStepsEditor
+            :world-id="worldId"
+            :loops="draft.loopCount"
+            draft-mode
             ref="stepsEditorRef"
             :steps="draft.steps"
             :scenes="scenes"
@@ -219,7 +224,7 @@ const save = () => {
 
       <footer class="theater-sequencer-editor__footer">
         <n-button size="small" @click="close">取消</n-button>
-        <n-button size="small" type="primary" :disabled="!draft || saveDisabled" @click="save">{{ $slots.steps ? '完成编辑' : '保存' }}</n-button>
+        <n-button size="small" type="primary" :disabled="!draft || saveDisabled || stepsEditorRef?.invalid" @click="save">{{ $slots.steps ? '完成编辑' : '保存' }}</n-button>
       </footer>
     </section>
   </n-modal>

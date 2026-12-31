@@ -29,6 +29,9 @@ export const listPlatformFonts = async (): Promise<PlatformFontAsset[]> => {
   return ((resp.data as PlatformFontListResponse)?.items || []) as PlatformFontAsset[]
 }
 
+export const listPublicPlatformFonts = async (): Promise<PlatformFontAsset[]> =>
+  (await fetchPublicPlatformFontJson<PlatformFontListResponse>(`${urlBase}/api/v1/platform-fonts`)).items || []
+
 export const getPlatformFontMeta = async (fontId: string): Promise<PlatformFontAsset> => {
   const resp = await api.get(`/api/v1/platform-fonts/${encodeURIComponent(fontId)}/meta`)
   return resp.data as PlatformFontAsset

@@ -21,6 +21,9 @@ type WorldClueExportBlock struct {
 	ImageAttachmentID string
 	ImageURL          string
 	IframeSourceURL   string
+	// ImagesStripped: the clue had images that a LOG section removed, so an empty
+	// body is not reported as an empty clue.
+	ImagesStripped bool
 }
 
 type WorldClueExportPrivateSection struct {
@@ -46,6 +49,8 @@ type worldClueExportResolver struct {
 	// still obeys publicOnly, while authorized viewers may include member-private
 	// sections in the generated snapshot.
 	includePrivateSections bool
+	// stripImages loads clues as if their images had never been inserted.
+	stripImages bool
 }
 
 type worldClueEmbedTarget struct {
@@ -129,6 +134,9 @@ func (r *worldClueExportResolver) load(target worldClueEmbedTarget, includeImage
 	} else {
 		key += ":no-images"
 	}
+	if r.stripImages {
+		key += ":stripped"
+	}
 	if block, ok := r.cache[key]; ok {
 		return block
 	}
@@ -150,6 +158,12 @@ func (r *worldClueExportResolver) load(target worldClueEmbedTarget, includeImage
 	if content == "" {
 		content = strings.TrimSpace(detail.ContentText)
 	}
+	imagesStripped := false
+	if r.stripImages {
+		var stripped bool
+		content, stripped, _ = stripMessageImages(content)
+		imagesStripped = stripped || strings.TrimSpace(detail.ImageAttachmentID) != "" || strings.TrimSpace(detail.ImageURL) != ""
+	}
 	public := buildRichDocumentForExport(content, includeImages)
 	iframeSourceURL := ""
 	if strings.TrimSpace(detail.Kind) == model.WorldClueKindIframe {
@@ -164,12 +178,17 @@ func (r *worldClueExportResolver) load(target worldClueEmbedTarget, includeImage
 		ImageAttachmentID: strings.TrimPrefix(strings.TrimSpace(detail.ImageAttachmentID), "id:"),
 		ImageURL:          strings.TrimSpace(detail.ImageURL),
 		IframeSourceURL:   iframeSourceURL,
+		ImagesStripped:    imagesStripped,
 	}
 	if block.Title == "" {
 		block.Title = "未命名线索"
 	}
 	if block.Kind == "" {
 		block.Kind = model.WorldClueKindText
+	}
+	if r.stripImages {
+		// Formats that build a clue from its metadata must not find the picture either.
+		block.ImageAttachmentID, block.ImageURL = "", ""
 	}
 	if includeImages {
 		appendWorldClueImage(&block.Public, block.ImageAttachmentID, block.ImageURL)
@@ -184,6 +203,9 @@ func (r *worldClueExportResolver) load(target worldClueEmbedTarget, includeImage
 			r.loadWorldCluePrivateSections(block, target.WorldID, target.ClueID, includeImages)
 		} else if privateContent := r.memberPrivateContent(target, detail); privateContent != "" {
 			name := r.userDisplayName(r.userID)
+			if r.stripImages {
+				privateContent, _, _ = stripMessageImages(privateContent)
+			}
 			block.Private = append(block.Private, WorldClueExportPrivateSection{
 				MemberName: name,
 				Content:    buildRichDocumentForExport(privateContent, includeImages),
@@ -214,6 +236,9 @@ func (r *worldClueExportResolver) loadWorldCluePrivateSections(block *WorldClueE
 		privateContent := worldClueAccessPrivateExportContent(&row)
 		if privateContent == "" {
 			continue
+		}
+		if r.stripImages {
+			privateContent, _, _ = stripMessageImages(privateContent)
 		}
 		memberName := names[strings.TrimSpace(row.UserID)]
 		if memberName == "" {
@@ -433,10 +458,12 @@ func renderWorldCluePlainWithRenderer(block WorldClueExportBlock, includeImages 
 	}
 	lines := []string{fmt.Sprintf("[线索: %s]", title), "类型: " + kind}
 	body := strings.TrimSpace(renderText(block.Public))
-	if body == "" {
+	if body == "" && !block.ImagesStripped {
 		body = "（空线索）"
 	}
-	lines = append(lines, body)
+	if body != "" {
+		lines = append(lines, body)
+	}
 	if kind == model.WorldClueKindIframe && block.IframeSourceURL != "" {
 		lines = append(lines, "网页线索/来源: "+block.IframeSourceURL)
 	}
@@ -471,7 +498,7 @@ func renderWorldClueHTML(block WorldClueExportBlock, includeImages bool) string 
 	bodyDocument, mediaDocument := splitWorldCluePublicDocument(block.Public)
 	body := RenderAgentRichDocumentHTML(bodyDocument, includeImages)
 	media := RenderAgentRichDocumentHTML(mediaDocument, includeImages)
-	if strings.TrimSpace(body) == "" && strings.TrimSpace(media) == "" {
+	if strings.TrimSpace(body) == "" && strings.TrimSpace(media) == "" && !block.ImagesStripped {
 		body = `<p class="export-world-clue__empty">（空线索）</p>`
 	}
 	var builder strings.Builder
@@ -535,7 +562,7 @@ func worldClueDisplayOf(block WorldClueExportBlock, includeImages bool) worldClu
 	if includeImages {
 		d.Media = media
 	}
-	d.Empty = !richDocumentHasContent(&body) && len(d.Media.Blocks) == 0
+	d.Empty = !richDocumentHasContent(&body) && len(d.Media.Blocks) == 0 && !block.ImagesStripped
 	if d.Kind == model.WorldClueKindIframe {
 		d.SourceURL = block.IframeSourceURL
 	}

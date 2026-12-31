@@ -10,6 +10,8 @@ import TheaterEffectOverlay from './TheaterEffectOverlay.vue'
 import {
   DEFAULT_THEATER_EFFECT_FRAME,
   matchTheaterEffectAnchor,
+  snapTheaterEffectValue,
+  THEATER_EFFECT_SNAP_DISTANCE,
   theaterEffectAnchorLabels,
   theaterEffectAnchorPosition,
   theaterEffectAnchors,
@@ -33,7 +35,6 @@ const emit = defineEmits<{
   updateMediaPosition: [position: { x: number, y: number }]
 }>()
 
-const SNAP_DISTANCE = 12
 const MIN_WIDTH = 120
 const MIN_HEIGHT = 80
 const CENTER_X = THEATER_EFFECT_DESIGN_WIDTH / 2
@@ -49,7 +50,7 @@ const supportsMedia = computed(() => config.value.kind !== 'web')
 const hasMedia = computed(() => supportsMedia.value && Boolean(config.value.media || props.object.image))
 const activeTarget = computed(() => (supportsMedia.value ? target.value : 'frame'))
 const anchor = computed(() => matchTheaterEffectAnchor(transform.value))
-const kindLabel = computed(() => ({ builtin: '内置特效', media: '媒体特效', web: '网页特效' })[config.value.kind])
+const kindLabel = computed(() => ({ builtin: '内置特效', media: '媒体特效', web: '网页特效', text: '特效文字' })[config.value.kind])
 
 // The "editor:" instance prefix makes the overlay render its paused editing frame.
 const stillPlayback = computed<TheaterEffectPlayback>(() => ({
@@ -148,15 +149,17 @@ const emitMedia = (patch: Partial<{ x: number, y: number }>) => {
 
 const snapped = ref({ x: false, y: false })
 const dragging = ref(false)
-const snap = (value: number, to: number, distance = SNAP_DISTANCE) => (Math.abs(value - to) <= distance ? to : value)
 const handleGestureTransform = (next: StageObjectTransform) => {
-  const x = snap(next.x, CENTER_X)
-  const y = snap(next.y, CENTER_Y)
+  const x = snapTheaterEffectValue(next.x, [CENTER_X])
+  const y = snapTheaterEffectValue(next.y, [CENTER_Y])
   snapped.value = { x: x === CENTER_X, y: y === CENTER_Y }
   emitFrame({ x, y, width: next.width, height: next.height })
 }
 const handleGestureMedia = (next: { x: number, y: number }) => {
-  emitMedia({ x: snap(next.x, 0, SNAP_DISTANCE / 2), y: snap(next.y, 0, SNAP_DISTANCE / 2) })
+  emitMedia({
+    x: snapTheaterEffectValue(next.x, [0], THEATER_EFFECT_SNAP_DISTANCE / 2),
+    y: snapTheaterEffectValue(next.y, [0], THEATER_EFFECT_SNAP_DISTANCE / 2),
+  })
 }
 const beginDrag = () => { dragging.value = true }
 const endDrag = () => {

@@ -302,7 +302,8 @@ func buildLogRelease(ctx context.Context, j *model.LogJobModel) (resultErr error
 		return err
 	}
 	sort.SliceStable(elements, func(i, k int) bool { return elements[i].Order < elements[k].Order })
-	ordinal := int64(0)
+	// Progress includes filtered source rows; public node ordinals must stay contiguous.
+	var ordinal, skipped int64
 	used := map[string]bool{}
 	// Keep the public clue boundary, but archive member-private clue sections that
 	// the publishing actor is authorized to read into the release snapshot.
@@ -330,11 +331,12 @@ func buildLogRelease(ctx context.Context, j *model.LogJobModel) (resultErr error
 		if err := addElements("sectionStart", "", "", ""); err != nil {
 			return err
 		}
+		contentFilter := newLogSourceFilter(section, d.MessageContentOverrides, j.ActorID)
 		stream := logSectionMergeStream(model.GetDB(), p, section, j.ActorID, logSectionReadAll(j.ActorID, section), false, 100, func(q *gorm.DB) *gorm.DB {
 			return q.Where("is_whisper = ? AND is_revoked = ?", false, false).Preload("User", func(tx *gorm.DB) *gorm.DB { return tx.Select("id, is_bot") })
 		})
 		for {
-			if err := logRenewLease(ctx, j, ordinal); err != nil {
+			if err := logRenewLease(ctx, j, ordinal+skipped); err != nil {
 				return err
 			}
 			rows := make([]*model.MessageModel, 0, 100)
@@ -348,7 +350,33 @@ func buildLogRelease(ctx context.Context, j *model.LogJobModel) (resultErr error
 				}
 				rows = append(rows, m)
 			}
-			for _, m := range rows {
+			shown := rows
+			var quotes map[string]*model.MessageModel
+			if contentFilter != nil {
+				shown = make([]*model.MessageModel, len(rows))
+				for i, m := range rows {
+					if next, keep := contentFilter.apply(m); keep {
+						shown[i] = next
+					}
+				}
+				if section.Source.ShowQuoteContent {
+					quoted := logPreloadSender(logSourceQuery(p, section, j.ActorID).Where("is_whisper = ?", false))
+					if quotes, err = logFilteredQuotes(quoted, contentFilter, rows); err != nil {
+						return err
+					}
+				}
+			}
+			for i, m := range rows {
+				if shown[i] == nil {
+					skipped++
+					// Elements anchored to a dropped message keep their place without a target.
+					for _, side := range []string{"before", "after"} {
+						if err := addElements("message", m.ID, side, ""); err != nil {
+							return err
+						}
+					}
+					continue
+				}
 				publicNodeID := utils.NewID()
 				if err := addElements("message", m.ID, "before", publicNodeID); err != nil {
 					return err
@@ -358,7 +386,15 @@ func buildLogRelease(ctx context.Context, j *model.LogJobModel) (resultErr error
 					return logError("TOO_LARGE", "发布节点超过上限")
 				}
 				display = display.forChannel(m.ChannelID)
-				m = logApplyContentOverride(display, m, d.MessageContentOverrides[m.ID])
+				if contentFilter == nil {
+					m = logApplyContentOverride(display, m, d.MessageContentOverrides[m.ID])
+				} else {
+					next := *shown[i]
+					if quotes[m.QuoteID] == nil {
+						next.QuoteID = ""
+					}
+					m = &next
+				}
 				if err := logBuildMessage(ctx, &release, display, section.ID, publicNodeID, m, ordinal, imageWidths[m.ID], section.Source.ShowQuoteContent, d.MessageTemplateOverrides[m.ID], channelIndex[m.ChannelID]); err != nil {
 					return err
 				}
@@ -404,7 +440,7 @@ func buildLogRelease(ctx context.Context, j *model.LogJobModel) (resultErr error
 	b, _ := json.Marshal(metadata)
 	v, _ := json.Marshal(versions)
 	return model.GetDB().Transaction(func(tx *gorm.DB) error {
-		claim := tx.Model(&model.LogJobModel{}).Where("id = ? AND lease_token = ? AND status = ? AND lease_until > ?", j.ID, j.LeaseToken, "running", time.Now().UTC()).Updates(map[string]any{"status": "done", "release_id": release.ID, "progress": ordinal, "total": ordinal})
+		claim := tx.Model(&model.LogJobModel{}).Where("id = ? AND lease_token = ? AND status = ? AND lease_until > ?", j.ID, j.LeaseToken, "running", time.Now().UTC()).Updates(map[string]any{"status": "done", "release_id": release.ID, "progress": ordinal + skipped, "total": total})
 		if claim.Error != nil {
 			return claim.Error
 		}

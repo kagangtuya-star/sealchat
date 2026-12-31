@@ -46,6 +46,7 @@ type mcpEmbedSaveInput struct {
 	OrderIndex       *int                            `json:"orderIndex,omitempty"`
 	MediaOptions     *model.ChannelIFormMediaOptions `json:"mediaOptions,omitempty"`
 	BridgePolicy     *model.ChannelIFormBridgePolicy `json:"bridgePolicy,omitempty"`
+	Presentation     *model.ChannelIFormPresentation `json:"presentation,omitempty" jsonschema:"网页呈现： background=default|transparent、chrome=default|minimal|frameless、bleedPercent=0..100（每侧越界）、interaction=interactive|display、panel=固定面板的单独覆盖；整体替换，{} 恢复默认"`
 	TemplateRef      *string                         `json:"templateRef,omitempty"`
 	// Native sparse override semantics: a key set to null restores the template
 	// default; keys are validated by validateTemplateOverridesPayload.
@@ -98,6 +99,7 @@ type mcpEmbedDetailDTO struct {
 	AllowPopout       bool                                 `json:"allowPopout"`
 	OrderIndex        int                                  `json:"orderIndex"`
 	MediaOptions      model.ChannelIFormMediaOptions       `json:"mediaOptions"`
+	Presentation      model.ChannelIFormPresentation       `json:"presentation"`
 	TemplateOverrides *model.ChannelIFormTemplateOverrides `json:"templateOverrides,omitempty"`
 	SharedWorldID     string                               `json:"sharedWorldId,omitempty"`
 	CreatedBy         string                               `json:"createdBy"`
@@ -240,7 +242,7 @@ func mcpEmbedDetail(ctx context.Context, worldID, channelID string, item *servic
 	dto := mcpEmbedDetailDTO{
 		mcpEmbedSummaryDTO: mcpEmbedSummary(ctx, worldID, channelID, item),
 		EmbedCode:          form.EmbedCode, DefaultCollapsed: form.DefaultCollapsed, DefaultFloating: form.DefaultFloating,
-		AllowPopout: form.AllowPopout, OrderIndex: form.OrderIndex, MediaOptions: form.MediaOptions,
+		AllowPopout: form.AllowPopout, OrderIndex: form.OrderIndex, MediaOptions: form.MediaOptions, Presentation: form.Presentation,
 		SharedWorldID: item.SharedWorldID, CreatedBy: form.CreatedBy, UpdatedBy: form.UpdatedBy, CreatedAt: form.CreatedAt.UnixMilli(),
 	}
 	if strings.TrimSpace(form.TemplateRef) != "" {
@@ -270,6 +272,7 @@ func mcpEmbedRequestBody(in mcpEmbedSaveInput) ([]byte, error) {
 	set("orderIndex", in.OrderIndex != nil, in.OrderIndex)
 	set("mediaOptions", in.MediaOptions != nil, in.MediaOptions)
 	set("bridgePolicy", in.BridgePolicy != nil, in.BridgePolicy)
+	set("presentation", in.Presentation != nil, in.Presentation)
 	set("templateRef", in.TemplateRef != nil, in.TemplateRef)
 	set("templateOverrides", in.TemplateOverrides != nil, in.TemplateOverrides)
 	return json.Marshal(body)

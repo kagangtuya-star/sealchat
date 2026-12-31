@@ -28,6 +28,11 @@ func viewerLayers(channel *model.ChannelModel, names []string) (PresentationScen
 	if err != nil {
 		return PresentationScene{}, err
 	}
+	return projectViewerLayers(channel, names, local, shared)
+}
+
+func projectViewerLayers(channel *model.ChannelModel, names []string, local, shared PresentationScene) (PresentationScene, error) {
+	world := channel.WorldID
 	result := PresentationScene{WorldID: world, ChannelID: channel.ID, Layers: make(map[string]presentationLayer),
 		Revision: local.Revision + shared.Revision, TransitionMS: max(local.TransitionMS, shared.TransitionMS)}
 	defaults := map[string]GlassLayer{"background": GlassBackground, "foreground": GlassForeground, "particles": Particles}
@@ -56,6 +61,7 @@ func viewerLayers(channel *model.ChannelModel, names []string) (PresentationScen
 		}
 		layer.Source, layer.PresetID = "live", ""
 		if len(layer.Preset) > 0 {
+			var err error
 			var visible struct {
 				ID           string                             `json:"id"`
 				Revision     int64                              `json:"revision,omitempty"`
@@ -218,26 +224,39 @@ func ViewerPresentationEffect(channel *model.ChannelModel, execution string) (*V
 	if err != nil || settings.Revision != grant.revision {
 		return nil, ErrWorldPermission
 	}
+	return projectViewerEffect(settings.Config, grant.target)
+}
+
+func projectViewerEffect(raw json.RawMessage, target string) (*ViewerEffect, error) {
 	var config struct {
 		Effects []struct {
 			ViewerEffect
 			Visible *bool `json:"visible"`
 		} `json:"effects"`
 	}
-	if json.Unmarshal(settings.Config, &config) != nil {
+	if json.Unmarshal(raw, &config) != nil {
 		return nil, ErrWorldPermission
 	}
 	for _, item := range config.Effects {
-		if item.ID != grant.target || (item.Visible != nil && !*item.Visible) {
+		if item.ID != target || (item.Visible != nil && !*item.Visible) {
 			continue
 		}
 		effect := map[string]json.RawMessage{}
-		for _, k := range []string{"version", "kind", "durationMs", "fadeOut", "media", "mediaLoopCount", "builtin", "web"} {
+		for _, k := range []string{"version", "kind", "durationMs", "fadeOut", "media", "mediaLoopCount", "builtin", "web", "text"} {
 			if value := item.Content.Effect[k]; value != nil {
 				effect[k] = value
 			}
 		}
+		if string(effect["kind"]) != `"text"` {
+			delete(effect, "text")
+		}
 		switch string(effect["kind"]) {
+		case `"text"`:
+			delete(effect, "media")
+			delete(effect, "mediaLoopCount")
+			delete(effect, "builtin")
+			delete(effect, "web")
+			item.Image, item.Metadata.MediaFx = nil, nil
 		case `"web"`:
 			delete(effect, "media")
 			delete(effect, "mediaLoopCount")
@@ -266,13 +285,23 @@ func ViewerPresentationEffect(channel *model.ChannelModel, execution string) (*V
 	return nil, ErrWorldPermission
 }
 
-func (v *ViewerEffect) Media(ctx context.Context, world, id string) (*model.AttachmentModel, error) {
+func (v *ViewerEffect) mediaReferences() []textEffectImage {
+	var refs []textEffectImage
+	if raw := v.Content.Effect["text"]; hasTextEffect(raw) {
+		refs, _ = parseTextEffect(raw)
+	}
 	for _, raw := range []json.RawMessage{v.Content.Effect["media"], v.Image} {
-		var ref struct {
-			ResourceID string `json:"resourceId"`
-			URL        string `json:"url"`
+		var ref textEffectImage
+		if json.Unmarshal(raw, &ref) == nil {
+			refs = append(refs, ref)
 		}
-		if json.Unmarshal(raw, &ref) != nil || id == "" || ref.ResourceID != id {
+	}
+	return refs
+}
+
+func (v *ViewerEffect) Media(ctx context.Context, world, id string) (*model.AttachmentModel, error) {
+	for _, ref := range v.mediaReferences() {
+		if id == "" || ref.ResourceID != id {
 			continue
 		}
 		u, err := url.Parse(ref.URL)

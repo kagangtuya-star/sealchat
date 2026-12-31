@@ -97,6 +97,27 @@ func (r *messageDisplayResolver) expandEmbed(content string, includeImages, rich
 	return messageEmbedExpansion{}, false
 }
 
+// expandMessageEmbed is expandEmbed for one message; a copy taken from a LOG
+// section without images expands its embeds without them as well.
+func (r *messageDisplayResolver) expandMessageEmbed(m *model.MessageModel, includeImages, richOnly bool) (messageEmbedExpansion, bool) {
+	if m.SuppressEmbed {
+		return messageEmbedExpansion{}, false
+	}
+	if r == nil || !m.OmitImages {
+		return r.expandEmbed(m.Content, includeImages, richOnly)
+	}
+	r.setStripImages(true)
+	defer r.setStripImages(false)
+	return r.expandEmbed(m.Content, false, richOnly)
+}
+
+func (r *messageDisplayResolver) setStripImages(on bool) {
+	if r.sticky != nil {
+		r.sticky.stripImages = on
+	}
+	r.clue.stripImages = on
+}
+
 // document returns the expansion as one rich document. Sticky notes need an
 // expansion made with richOnly.
 func (e messageEmbedExpansion) document(includeImages bool) AgentRichDocument {

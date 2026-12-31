@@ -315,7 +315,7 @@ func mcpTheaterScene(ctx context.Context, a *service.MCPActor, in mcpTheaterScen
 			if in.Interactive != nil {
 				interactive = *in.Interactive
 			}
-			value = map[string]any{"type": "iframe", "iframe": mcpTheaterIframe{in.URL, scale}, "interactive": interactive}
+			value = map[string]any{"type": "iframe", "iframe": mcpTheaterIframe{URL: in.URL, Scale: scale}, "interactive": interactive}
 		}
 		patch["surfaceEmbeds"] = map[string]any{in.Target: value}
 	case "surface_update":

@@ -27,6 +27,8 @@ func parseWorldMessageStatsQuery(c *fiber.Ctx, userID string) (service.WorldMess
 
 func respondWorldMessageStatsError(c *fiber.Ctx, err error) error {
 	switch {
+	case statsBusy(err):
+		return respondStatsError(c, err)
 	case errors.Is(err, service.ErrWorldPermission):
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"message": "无权查看世界统计"})
 	case errors.Is(err, service.ErrWorldNotFound):

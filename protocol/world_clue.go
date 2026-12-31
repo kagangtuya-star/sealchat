@@ -12,6 +12,7 @@ type WorldCluePresentation struct {
 	ExitAnimation               string  `json:"exitAnimation"`
 	AnimationDurationMS         int     `json:"animationDurationMs"`
 	TitleColor                  string  `json:"titleColor"`
+	TitleLabel                  *string `json:"titleLabel,omitempty"`
 	BackgroundColorEnabled      bool    `json:"backgroundColorEnabled"`
 	BackgroundColor             string  `json:"backgroundColor"`
 	BackgroundColorOpacity      int     `json:"backgroundColorOpacity"`

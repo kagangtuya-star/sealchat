@@ -69,7 +69,7 @@ const backgroundMediaModeOptions = [{ label: '铺满', value: 'cover' }, { label
 const defaultPresentation = (): WorldCluePresentation => ({
   version: 1, mediaPlacement: 'left', mediaRatio: .42, objectFit: 'contain', mediaType: 'image',
   enterAnimation: 'fade-scale', exitAnimation: 'fade', animationDurationMs: 280,
-  titleColor: '#ffffff',
+  titleColor: '#ffffff', titleLabel: '线索',
   backgroundColorEnabled: false, backgroundColor: '#000000', backgroundColorOpacity: 45,
   backgroundMediaEnabled: false, backgroundMediaAttachmentId: '', backgroundMediaUrl: '', backgroundMediaType: 'image', backgroundMediaMode: 'cover',
   backgroundMediaOpacity: 100, backgroundMediaBlur: 0, backgroundMediaBrightness: 100,
@@ -851,6 +851,9 @@ defineExpose({ requestClose, flushAutosave })
                 <small v-if="isFieldLockedByOther('content')" class="clue-field-lock">🔒 {{ fieldLockOwnerName('content') }} 正在编辑</small>
                 <small v-else-if="acquiringLockFields.has('content')" class="clue-field-lock clue-field-lock--pending">正在获取编辑权…</small>
               </NFormItem>
+              <NFormItem class="clue-editor__field--full" label="标题上方文字" label-placement="left">
+                <NInput v-model:value="form.presentation.titleLabel" placeholder="留空不显示" clearable />
+              </NFormItem>
               <NFormItem v-if="form.kind === 'iframe'" class="clue-editor__field--full" label="网页 URL" :class="fieldInputLockClass('embedUrl')">
                 <NInput v-model:value="form.embedUrl" placeholder="https://" :readonly="!isFieldEditable('embedUrl')" @focus="beginFieldEdit('embedUrl')" @blur="finishFieldEdit('embedUrl')" />
                 <small v-if="isFieldLockedByOther('embedUrl')" class="clue-field-lock">🔒 {{ fieldLockOwnerName('embedUrl') }} 正在编辑</small>
@@ -925,7 +928,7 @@ defineExpose({ requestClose, flushAutosave })
               <div v-if="form.presentation.backgroundColorEnabled" class="clue-editor__preview-background-color" :style="backgroundPreviewColorStyle" aria-hidden="true" />
               <div class="clue-editor__preview-content">
                 <header class="clue-editor__preview-title">
-                  <span>线索</span>
+                  <span v-if="form.presentation.titleLabel?.trim()">{{ form.presentation.titleLabel }}</span>
                   <h2 :style="{ color: form.presentation.titleColor }">{{ preview.title }}</h2>
                 </header>
                 <WorldClueContentView
@@ -1007,7 +1010,7 @@ defineExpose({ requestClose, flushAutosave })
 .clue-editor__preview-background-color { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
 .clue-editor__preview-content { position: relative; z-index: 2; }
 .clue-editor__preview-title { min-width: 0; margin-bottom: 16px; }
-.clue-editor__preview-title span { color: rgb(255 255 255 / 72%); font-size: 10px; font-weight: 600; text-shadow: 0 1px 10px #000c; }
+.clue-editor__preview-title span { overflow-wrap: anywhere; color: rgb(255 255 255 / 72%); font-size: 10px; font-weight: 600; text-shadow: 0 1px 10px #000c; }
 .clue-editor__preview-title h2 { margin: 5px 0 0; font-family: Georgia, 'Times New Roman', serif; font-size: clamp(24px, 2.8vw, 38px); font-weight: 500; letter-spacing: 0; line-height: 1.2; overflow-wrap: anywhere; text-shadow: 0 2px 18px #000b; }
 .clue-editor__editor-toolbar { display: flex; min-height: 34px; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 10px; border-bottom: 1px solid var(--sc-border-mute); }
 .clue-editor__editor-toolbar strong { font-size: 13px; }

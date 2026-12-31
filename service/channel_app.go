@@ -95,6 +95,8 @@ type ChannelAppView struct {
 	Generation          string   `json:"generation,omitempty"`
 	// Approved imports or event exports allow a frontend interop session.
 	Interop bool `json:"interop,omitempty"`
+	// Presentation is the author recommendation from the package manifest.
+	Presentation *model.WebPresentation `json:"presentation,omitempty"`
 }
 
 func stringSetContains(values []string, value string) bool {
@@ -254,7 +256,21 @@ func (r *ResolvedChannelApp) View() *ChannelAppView {
 		Readiness:    channelAppReadiness(r.WorldApp.Enabled, len(channelAppMissingConfig(r)) > 0, channelAppRequestedCapabilities(r.Manifest), r.Approved),
 		Capabilities: r.FrontendCapabilities, MissingCapabilities: r.MissingCapabilities,
 		BackendStatus: backend, Generation: r.Generation, Interop: r.WorldApp.Enabled && channelAppHasFrontendInterop(r),
+		Presentation: channelAppRecommendedPresentation(r.Manifest),
 	}
+}
+
+// channelAppRecommendedPresentation returns nil while the author declares
+// nothing, so existing apps keep their previous payload.
+func channelAppRecommendedPresentation(manifest ChannelAppManifest) *model.WebPresentation {
+	if manifest.Frontend == nil || manifest.Frontend.Presentation == nil {
+		return nil
+	}
+	presentation := manifest.Frontend.Presentation.Normalized()
+	if presentation.IsZero() {
+		return nil
+	}
+	return &presentation
 }
 
 // applyChannelAppViews replaces code/capability fields of app instance rows
@@ -1148,28 +1164,38 @@ func ResetWorldChannelAppToken(actorID, worldID, worldAppID string) (*ChannelApp
 // ChannelAppInstanceRequest describes a new instance. Display fields only;
 // capabilities and configuration are inherited from the world app.
 type ChannelAppInstanceRequest struct {
-	Scope           string `json:"scope"`
-	ChannelID       string `json:"channelId"`
-	Name            string `json:"name"`
-	DefaultWidth    int    `json:"defaultWidth"`
-	DefaultHeight   int    `json:"defaultHeight"`
-	DefaultFloating *bool  `json:"defaultFloating,omitempty"`
+	Scope           string                          `json:"scope"`
+	ChannelID       string                          `json:"channelId"`
+	Name            string                          `json:"name"`
+	DefaultWidth    int                             `json:"defaultWidth"`
+	DefaultHeight   int                             `json:"defaultHeight"`
+	DefaultFloating *bool                           `json:"defaultFloating,omitempty"`
+	Presentation    *model.ChannelIFormPresentation `json:"presentation,omitempty"`
 }
 
 type ChannelAppInstanceDTO struct {
-	ID             string `json:"id"`
-	WorldAppID     string `json:"worldAppId"`
-	Scope          string `json:"scope"`
-	WorldID        string `json:"worldId"`
-	OwnerChannelID string `json:"ownerChannelId,omitempty"`
-	Name           string `json:"name"`
-	DefaultWidth   int    `json:"defaultWidth"`
-	DefaultHeight  int    `json:"defaultHeight"`
-	CreatedAt      int64  `json:"createdAt"`
+	ID             string                          `json:"id"`
+	WorldAppID     string                          `json:"worldAppId"`
+	Scope          string                          `json:"scope"`
+	WorldID        string                          `json:"worldId"`
+	OwnerChannelID string                          `json:"ownerChannelId,omitempty"`
+	Name           string                          `json:"name"`
+	DefaultWidth   int                             `json:"defaultWidth"`
+	DefaultHeight  int                             `json:"defaultHeight"`
+	Presentation   *model.ChannelIFormPresentation `json:"presentation,omitempty"`
+	CreatedAt      int64                           `json:"createdAt"`
 }
 
 func channelAppInstanceDTO(instance *model.ChannelIFormModel) *ChannelAppInstanceDTO {
-	return &ChannelAppInstanceDTO{ID: instance.ID, WorldAppID: instance.WorldAppID, Scope: instance.AppScope, WorldID: instance.WorldID, OwnerChannelID: instance.ChannelID, Name: instance.Name, DefaultWidth: instance.DefaultWidth, DefaultHeight: instance.DefaultHeight, CreatedAt: instance.CreatedAt.UnixMilli()}
+	dto := &ChannelAppInstanceDTO{
+		ID: instance.ID, WorldAppID: instance.WorldAppID, Scope: instance.AppScope,
+		WorldID: instance.WorldID, OwnerChannelID: instance.ChannelID, Name: instance.Name,
+		DefaultWidth: instance.DefaultWidth, DefaultHeight: instance.DefaultHeight, CreatedAt: instance.CreatedAt.UnixMilli(),
+	}
+	if !instance.Presentation.IsZero() {
+		dto.Presentation = &instance.Presentation
+	}
+	return dto
 }
 
 func ListChannelAppInstances(actorID, worldID, worldAppID string) ([]*ChannelAppInstanceDTO, error) {
@@ -1246,6 +1272,12 @@ func CreateChannelAppInstance(actorID, worldID, worldAppID string, request Chann
 		instance.ChannelID = channelID
 	default:
 		return nil, channelAppInvalid("scope 只能是 world 或 channel")
+	}
+	if request.Presentation != nil {
+		if err := request.Presentation.Validate(); err != nil {
+			return nil, channelAppInvalid("%s", err)
+		}
+		instance.Presentation = request.Presentation.Normalized()
 	}
 	instance.Name = strings.TrimSpace(request.Name)
 	if instance.Name == "" {

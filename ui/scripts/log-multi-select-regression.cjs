@@ -26,6 +26,24 @@ const draftOps = loadModule('views/log/logDraftOps.ts', { '@/services/log/logRen
 const { useLogSelection } = loadModule('views/log/composables/useLogSelection.ts', { vue });
 const ids = text => text.split('');
 
+test('移动消息不改写无关的过滤锚点，跨过元素才调整落点', () => {
+  const order = ids('abcd');
+  const visual = {
+    sectionId: 's',
+    elements: ['X', 'Y'].map(id => ({ id, order: 0, anchor: { kind: 'message', messageId: `roll-${id}`, sectionId: 's', side: 'before' } })),
+    nodes: ['a', 'el-X', 'b', 'el-Y', 'c', 'd'].map(id => ({ id, kind: id.startsWith('el-') ? 'element' : 'message' })),
+  };
+  const move = (id, dir) => ops.planBatchStep(order, new Set([id]), dir, visual).placements || [];
+  assert.deepEqual(move('d', -1), []);
+  assert.deepEqual(move('c', 1), []);
+  assert.deepEqual(move('b', -1), [{ elementId: 'X', anchor: { kind: 'message', sectionId: 's', messageId: 'b', side: 'after' }, order: 0 }]);
+  assert.deepEqual(move('b', 1), [{ elementId: 'Y', anchor: { kind: 'message', sectionId: 's', messageId: 'b', side: 'before' }, order: 0 }]);
+  // b 只跨过 X，d 跨过 c。若把 b、d 合并到 c 前，b 就会跑到隐藏消息 roll-Y 的另一侧。
+  const mixed = ops.planBatchStep(order, new Set(['b', 'd']), -1, visual);
+  assert.deepEqual(mixed.groups, [{ messageIds: ['b'], targetMessageId: '' }, { messageIds: ['d'], targetMessageId: 'c' }]);
+  assert.deepEqual(ops.applyBatchMovePlan(['a', 'roll-X', 'b', 'roll-Y', 'c', 'd'], mixed), ['a', 'roll-X', 'b', 'roll-Y', 'd', 'c']);
+});
+
 test('整体上移/下移：非连续选择逐段与相邻未选消息交换，顺序稳定且可逆', () => {
   const order = ids('abcdefgh');
   const up = ops.planBatchStep(order, new Set(ids('bdeg')), -1);
@@ -194,6 +212,16 @@ test('多选跨元素边界：确认后只发送一次带草稿 CAS 的批量请
   assert.deepEqual(plan.groups,[{messageIds:['c','e'],targetMessageId:'a'}]);
   assert.equal(draft.expectedVersion,1);
   assert.deepEqual(draft.placements,[{elementId:'split',anchor:{kind:'message',sectionId:'s1',messageId:'e',side:'after'},order:0}]);
+});
+
+test('混合步进只登记实际重排消息的新版本，不吞掉只跨元素消息的下次编辑', async t => {
+  const h = setup(t);
+  h.draft.value.elements = [{ id: 'split', anchor: { kind: 'message', sectionId: 's1', messageId: 'a', side: 'after' }, order: 0 }];
+  h.enterMulti('b');
+  pick(h, 'd');
+  await h.moveMulti(-1);
+  assert.equal(h.calls.relocate.length, 1);
+  assert.deepEqual(h.win.own, [['d', 4]]);
 });
 
 test('纯锚点移动不猜测消息 version；真实消息排序仍登记 own-write', async t => {

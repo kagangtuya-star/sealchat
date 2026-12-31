@@ -253,6 +253,7 @@ interface EmbedContext {
 | `members.list({ scope: 'online' })` | `members.read` | 当前频道在线成员数组 |
 | `members.list({ scope: 'guild', cursor? })` | `members.read` | 当前 Guild 可见成员数组 |
 | `members.list({ scope: 'world-admins' })` | `members.read` + `world.admins.read` | 当前 World 的 Owner/Admin 安全摘要 |
+| `members.list({ scope: 'world-members' })` | `members.read` + 调用者具备 `canManageWorld` | 当前世界的拥有者、管理员和普通成员（含离线，不含观察者），仅返回 `{ userId, displayName }[]` |
 | `members.onChanged(handler)` | `members.read` | 在线成员变化；返回取消订阅函数 |
 | `characters.list()` | `characters.read` | 当前频道可用角色数组 |
 | `characters.listRoster()` | `characters.read` + `members.read` | 本人可用角色与当前频道可见角色快照，按 `identityId` 去重，本人列表优先。仅含 `identityId, displayName, isMine, color?, avatar?`，不含角色卡或其他成员未共享的角色。按需重新获取；`isMine` 不可作为授权依据。Dev Runtime 用同频道在线成员的首个角色模拟共享快照。 |
@@ -651,6 +652,18 @@ await sealchat.attachments.delete(latest.attachmentId, { ifRevision: latest.revi
 Host 使用已登录会话代理 `POST /api/v1/channel-extension/attachments/:action`；不把凭据交给 iframe。作用域与共享存储一致。默认仅创建者可改删，操作他人资源还需 `attachments.manage` 和世界管理员身份。只读会话禁止写入。普通附件及旧版上传不会自动获得受管归属。附件内容 URL 仍为公开读取，不要存放秘密数据。权限不足返回 `CAPABILITY_DENIED` 或 `PERMISSION_DENIED`；无效文件返回 `INVALID_PARAMS`，超限返回 `PAYLOAD_TOO_LARGE`。
 
 替换和删除在数据库提交后同步清理旧存储对象。`cleanupPending: true` 表示操作已提交但物理清理待重试，不应重发写请求。正式服务器定期重试，本地可使用 `assets verify` 和 `assets gc`。
+
+### 视口与安全区
+
+宿主开启“越界展示”时，iframe 的实际视口大于逻辑窗口。主界面应放在 `safeArea` 内，动画和装饰可以画到外面。该能力不需要握手、Session 或 Capability，`connect()` 之前即可使用：
+
+```js
+const stop = SealChatEmbed.viewport?.onChanged(({ width, height, safeArea, bleed, transparent, interactive, hosted }) => {
+  // 400×300 的窗口越界 25%：width 600、height 450、safeArea { x: 100, y: 75, width: 400, height: 300 }
+})
+```
+
+`SealChatEmbed.viewport.get()` 读取当前值；SDK 同时写入 `--sc-safe-left/top/width/height`。旧版 SDK 没有 `viewport`，请保留可选链和 CSS 回退值。设置项、协议、透明背景限制和完整示例见 [网页呈现](web-presentation.md)。
 
 ### Client 通用方法
 

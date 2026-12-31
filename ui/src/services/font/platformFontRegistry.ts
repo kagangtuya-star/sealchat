@@ -12,7 +12,9 @@ import type { PlatformFontAsset } from './platformFontTypes'
 const inflightLoads = new Map<string, Promise<string>>()
 const loadedFamilies = new Map<string, string>()
 const failedLoads = new Set<string>()
-const loadedSubsetStyles = new Map<string, string>()
+const loadedSubsetStyles = new Map<string, HTMLStyleElement>()
+const singleFontSources = new Map<string, Blob>()
+const editorStyles = new Map<string, HTMLStyleElement>()
 
 const isAbsoluteSubsetAssetUrl = (value: string): boolean => /^(data:|blob:|https?:|\/\/|\/)/iu.test(String(value || '').trim())
 
@@ -69,6 +71,7 @@ const fetchFontBlob = async (url: string): Promise<Blob> => {
 const loadSinglePlatformFont = async (fontId: string, family: string): Promise<string> => {
   const blob = await fetchFontBlob(buildPlatformFontFileUrl(fontId))
   await registerFontFromBlob(family, blob)
+  singleFontSources.set(fontId, blob)
   return family
 }
 
@@ -92,7 +95,7 @@ const attachSubsetStyle = (fontId: string, cssText: string, baseUrl: string): vo
   style.dataset.platformFontSubset = fontId
   style.textContent = resolvedCss
   document.head.appendChild(style)
-  loadedSubsetStyles.set(fontId, resolvedCss)
+  loadedSubsetStyles.set(fontId, style)
 }
 
 const tryLoadSubsetPlatformFont = async (fontId: string, family: string): Promise<boolean> => {
@@ -212,6 +215,41 @@ export const ensurePlatformFontAssetLoaded = async (
   }
 }
 
+// 编辑器按资源 ID 区分同名和已改名的字体。别名只在样式表里使用，不写入消息或剪贴板。
+export const ensureEditorPlatformFont = async (font: PlatformFontAsset | string): Promise<string> => {
+  const id = typeof font === 'string' ? font : font.id
+  if (!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw new Error('无效的平台字体 ID')
+  const alias = `sc-editor-platform-${id}`
+  if (editorStyles.has(id)) return alias
+  if (typeof font === 'string') await ensurePlatformFontLoaded(id)
+  else await ensurePlatformFontAssetLoaded(font)
+  if (editorStyles.has(id)) return alias
+
+  const style = document.createElement('style')
+  const family = `"${alias}", var(--log-font-family, sans-serif)`
+  style.textContent = `
+    .tiptap-content span:not(.tiptap-ruby)[data-platform-font-id="${id}"] { font-family: ${family} !important; }
+    .tiptap-content .tiptap-ruby[data-platform-font-id="${id}"] { --ruby-font-family: ${family} !important; }
+    .tiptap-content .tiptap-ruby[data-ruby-base-font-asset-id="${id}"] { --ruby-base-font-family: ${family} !important; }
+    .tiptap-content .tiptap-ruby[data-ruby-rt-font-asset-id="${id}"] { --ruby-rt-font-family: ${family} !important; }`
+  const blob = singleFontSources.get(id)
+  if (blob) {
+    const url = URL.createObjectURL(blob)
+    style.dataset.fontUrl = url
+    style.textContent += `@font-face { font-family: "${alias}"; src: url("${url}"); font-display: swap; }`
+    singleFontSources.delete(id)
+  } else {
+    // 仅复制已解析的字体声明，保留原分片 URL、字重和 unicode-range。
+    const rules = loadedSubsetStyles.get(id)?.sheet?.cssRules
+    const faces = Array.from(rules || []).filter(rule => rule instanceof CSSFontFaceRule)
+    if (!faces.length) throw new Error('缺少平台字体分片样式')
+    style.textContent += faces.map(rule => `@font-face { ${rule.style.cssText} font-family: "${alias}"; }`).join('\n')
+  }
+  document.head.appendChild(style)
+  editorStyles.set(id, style)
+  return alias
+}
+
 export const preloadPlatformFontsFromDom = async (root?: ParentNode | null): Promise<void> => {
   if (typeof document === 'undefined') return
   const host = root || document
@@ -267,4 +305,10 @@ export const clearPlatformFontRegistry = () => {
     document.querySelectorAll<HTMLStyleElement>('style[data-platform-font-subset]').forEach((node) => node.remove())
   }
   loadedSubsetStyles.clear()
+  singleFontSources.clear()
+  for (const style of editorStyles.values()) {
+    if (style.dataset.fontUrl) URL.revokeObjectURL(style.dataset.fontUrl)
+    style.remove()
+  }
+  editorStyles.clear()
 }

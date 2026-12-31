@@ -117,7 +117,7 @@ func worldPresentationPut(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"message": "无权编辑世界演出"})
 	case errors.Is(err, service.ErrWorldPresentationInvalid):
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"message": err.Error()})
-	case errors.Is(err, service.ErrWorldPresentationConflict):
+	case errors.Is(err, service.ErrWorldPresentationConflict), errors.Is(err, service.ErrWorldPresentationOutdated):
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"message": err.Error()})
 	case err != nil:
 		return wrapError(c, err, "保存世界演出配置失败")

@@ -41,6 +41,8 @@ const props = defineProps<{
   /** 服务端支持多频道合并来源；否则频道只能单选，已有的多频道片段只读。 */
   multiChannelSupported?: boolean;
   channelSequenceSupported?: boolean;
+  /** 服务端支持移除掷骰指令与图片；否则不提供这两个选项。 */
+  contentFiltersSupported?: boolean;
   channelMarks?: LogDraft['channelMarks'];
   /** 可编辑草稿（频道标识属于草稿外观）。 */
   canEditDraft?: boolean;
@@ -313,6 +315,10 @@ onBeforeUnmount(() => { rangeSeq += 1; });
               <n-checkbox :checked="section.source.includeOoc" @update:checked="(v: boolean) => patch({ includeOoc: v })">包含场外 (OOC)</n-checkbox>
               <n-checkbox :checked="section.source.includeArchived" @update:checked="(v: boolean) => patch({ includeArchived: v })">包含已归档</n-checkbox>
               <n-checkbox :checked="!!section.source.showQuoteContent" @update:checked="(v: boolean) => patch({ showQuoteContent: v })">显示引用内容</n-checkbox>
+              <template v-if="contentFiltersSupported">
+                <n-checkbox :checked="!!section.source.removeDiceCommands" title="移除成员发出的单行掷骰指令，保留骰子机器人的结果" @update:checked="(v: boolean) => patch({ removeDiceCommands: v || undefined })">移除掷骰指令</n-checkbox>
+                <n-checkbox :checked="!!section.source.removeImages" title="移除消息中的图片和图片表情，保留文字；头像与手动插图不受影响" @update:checked="(v: boolean) => patch({ removeImages: v || undefined })">移除图片</n-checkbox>
+              </template>
             </div>
             <label class="log-insp__field">
               <span class="log-insp__label">只看角色</span>

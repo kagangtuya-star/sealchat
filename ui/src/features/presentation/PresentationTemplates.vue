@@ -3,10 +3,11 @@ import { computed, ref, watch } from 'vue'
 import { NButton, NIcon, NInput, NInputNumber, NSelect, NSwitch, useDialog, useMessage } from 'naive-ui'
 import { Copy, Plus, Trash, X } from '@vicons/tabler'
 import { nanoid } from 'nanoid'
-import { choiceOf, composition, labels, layerRecord, layers, templateIssue, type Catalog, type Composition, type Layer, type Selection } from './composition'
+import { choiceOf, composition, effectTargets, labels, layerRecord, layers, templateIssue, type Catalog, type Composition, type Layer, type Selection } from './composition'
 import type { WorldPresentationConfig } from './world-presentation-config'
 import type { WorldPresentationLiveControl } from './world-presentation-runtime'
 import PresentationPreview from './PresentationPreview.vue'
+import { compositionPicker as picker } from './composition-picker'
 
 const props = defineProps<{
   worldId: string; config: WorldPresentationConfig; catalog: Catalog; live?: WorldPresentationLiveControl
@@ -29,7 +30,8 @@ const options = [
   { label: '保持不变', value: 'keep' }, { label: '指定资源', value: 'set' },
   { label: '关闭', value: 'off' }, { label: '恢复默认', value: 'default' },
 ]
-const effects = computed(() => props.config.effects.map(e => ({ label: e.name, value: e.id, disabled: !e.visible })))
+const effects = computed(() => effectTargets(props.config.effects).map(e =>
+  e.text ? { ...e, label: `特效文字 · ${e.label}` } : e))
 function open(id: string) { search.value = ''; selected.value = id }
 function create(mode: 'new' | 'copy' | 'capture') {
   if (!props.canEdit || items.value.length >= 64) { message.warning('最多保存 64 个演出模板'); return }
@@ -93,9 +95,9 @@ defineExpose({ open, create })
         <div class="form">
           <div v-for="key in layers" :key="key" class="setting">
             <span>{{ labels[key] }}</span>
-            <NSelect :to="true" size="small" :value="current.layers[key].mode" :options="options" :disabled="!canEdit"
+            <NSelect v-bind="picker" size="small" :value="current.layers[key].mode" :options="options" :disabled="!canEdit"
               @update:value="changeLayer(key, { mode: $event })" />
-            <NSelect v-if="current.layers[key].mode === 'set'" :to="true" size="small" filterable :value="current.layers[key].presetId || null"
+            <NSelect v-if="current.layers[key].mode === 'set'" v-bind="picker" size="small" filterable :value="current.layers[key].presetId || null"
               :options="catalog[key].map(p => ({ label: p.name, value: p.id }))" :disabled="!canEdit"
               :placeholder="`选择${labels[key]}`" @update:value="changeLayer(key, { mode: 'set', presetId: $event })" />
           </div>
@@ -113,7 +115,7 @@ defineExpose({ open, create })
             </NButton>
           </div>
           <div v-for="(entry, i) in current.entryEffects" :key="i" class="entry">
-            <NSelect :to="true" size="small" :disabled="!canEdit" filterable :options="effects" :value="entry.effectId || null"
+            <NSelect v-bind="picker" size="small" :disabled="!canEdit" filterable :options="effects" :value="entry.effectId || null"
               @update:value="editEffect(i, { effectId: $event })" />
             <small>延迟</small>
             <NInputNumber size="small" :disabled="!canEdit" :min="0" :max="60000" :step="100" :precision="0" :value="entry.delayMs"

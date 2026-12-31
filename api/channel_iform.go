@@ -36,6 +36,7 @@ type channelIFormCreateRequest struct {
 	OrderIndex        int                                  `json:"orderIndex"`
 	MediaOptions      model.ChannelIFormMediaOptions       `json:"mediaOptions"`
 	BridgePolicy      *model.ChannelIFormBridgePolicy      `json:"bridgePolicy"`
+	Presentation      *model.ChannelIFormPresentation      `json:"presentation"`
 	TemplateRef       string                               `json:"templateRef"`
 	TemplateOverrides *model.ChannelIFormTemplateOverrides `json:"templateOverrides"`
 }
@@ -52,6 +53,7 @@ type channelIFormUpdateRequest struct {
 	OrderIndex        *int                                 `json:"orderIndex"`
 	MediaOptions      *model.ChannelIFormMediaOptions      `json:"mediaOptions"`
 	BridgePolicy      *model.ChannelIFormBridgePolicy      `json:"bridgePolicy"`
+	Presentation      *model.ChannelIFormPresentation      `json:"presentation"`
 	TemplateRef       *string                              `json:"templateRef"`
 	TemplateOverrides *model.ChannelIFormTemplateOverrides `json:"templateOverrides"`
 }
@@ -634,6 +636,10 @@ func buildIFormModelFromCreate(payload *channelIFormCreateRequest, channelID, ac
 	if urlVal == "" && embedVal == "" {
 		return nil, errors.New("需要提供 URL 或嵌入代码")
 	}
+	presentation, err := normalizeIFormPresentation(payload.Presentation)
+	if err != nil {
+		return nil, err
+	}
 	form := &model.ChannelIFormModel{
 		ChannelID:        channelID,
 		Name:             name,
@@ -649,6 +655,7 @@ func buildIFormModelFromCreate(payload *channelIFormCreateRequest, channelID, ac
 		UpdatedBy:        actor,
 		MediaOptions:     normalizeMediaOptions(payload.MediaOptions),
 		BridgePolicy:     normalizeBridgePolicy(payload.BridgePolicy),
+		Presentation:     presentation,
 	}
 	return form, nil
 }
@@ -665,6 +672,9 @@ func buildIFormModelFromTemplate(payload *channelIFormCreateRequest, channelID, 
 	overrides := model.ChannelIFormTemplateOverrides{}
 	if payload.TemplateOverrides != nil {
 		overrides = *payload.TemplateOverrides
+	}
+	if payload.Presentation != nil {
+		overrides.Presentation = payload.Presentation
 	}
 	if err := validateIFormTemplateOverrides(&overrides); err != nil {
 		return nil, err
@@ -691,6 +701,16 @@ func validateIFormTemplateOverrides(overrides *model.ChannelIFormTemplateOverrid
 	}
 	if overrides.DefaultHeight != nil && (*overrides.DefaultHeight <= 0 || *overrides.DefaultHeight > maxEmbedSize) {
 		return errors.New("默认高度超出范围")
+	}
+	if overrides.Presentation != nil {
+		presentation, err := normalizeIFormPresentation(overrides.Presentation)
+		if err != nil {
+			return err
+		}
+		overrides.Presentation = &presentation
+		if presentation.IsZero() {
+			overrides.Presentation = nil
+		}
 	}
 	return nil
 }
@@ -727,6 +747,9 @@ func buildIFormReferenceUpdateMap(payload *channelIFormUpdateRequest, current *m
 	}
 	if payload.BridgePolicy != nil {
 		overrides.BridgePolicy = payload.BridgePolicy
+	}
+	if payload.Presentation != nil {
+		overrides.Presentation = payload.Presentation
 	}
 	if err := validateIFormTemplateOverrides(&overrides); err != nil {
 		return nil, err
@@ -777,6 +800,8 @@ func mergeIFormTemplateOverridesPayload(body []byte, current model.ChannelIFormT
 				current.MediaOptions = nil
 			case "bridgePolicy":
 				current.BridgePolicy = nil
+			case "presentation":
+				current.Presentation = nil
 			}
 			continue
 		}
@@ -829,6 +854,12 @@ func mergeIFormTemplateOverridesPayload(body []byte, current model.ChannelIFormT
 				return current, errors.New("模板覆盖字段 bridgePolicy 类型无效")
 			}
 			current.BridgePolicy = &decoded
+		case "presentation":
+			var decoded model.ChannelIFormPresentation
+			if err := json.Unmarshal(rawValue, &decoded); err != nil {
+				return current, errors.New("模板覆盖字段 presentation 类型无效")
+			}
+			current.Presentation = &decoded
 		}
 	}
 	return current, nil
@@ -888,19 +919,21 @@ func validateTemplateOverridesPayload(body []byte) error {
 	}
 	allowed := map[string]struct{}{
 		"name": {}, "defaultWidth": {}, "defaultHeight": {}, "defaultCollapsed": {},
-		"defaultFloating": {}, "allowPopout": {}, "mediaOptions": {}, "bridgePolicy": {},
+		"defaultFloating": {}, "allowPopout": {}, "mediaOptions": {}, "bridgePolicy": {}, "presentation": {},
 	}
 	for key, value := range values {
 		if _, ok := allowed[key]; !ok {
 			return fmt.Errorf("不支持的模板覆盖字段: %s", key)
 		}
-		if key == "mediaOptions" || key == "bridgePolicy" {
+		if key == "mediaOptions" || key == "bridgePolicy" || key == "presentation" {
 			var nested map[string]json.RawMessage
 			if err := json.Unmarshal(value, &nested); err != nil {
 				return fmt.Errorf("模板覆盖字段 %s 必须是对象", key)
 			}
 			nestedAllowed := map[string]struct{}{}
-			if key == "mediaOptions" {
+			if key == "presentation" {
+				nestedAllowed = map[string]struct{}{"background": {}, "chrome": {}, "bleedPercent": {}, "interaction": {}, "panel": {}}
+			} else if key == "mediaOptions" {
 				nestedAllowed = map[string]struct{}{"autoPlay": {}, "autoUnmute": {}, "autoExpand": {}, "allowAudio": {}, "allowVideo": {}}
 			} else {
 				nestedAllowed = map[string]struct{}{"enabled": {}, "allowedOrigins": {}, "capabilities": {}}
@@ -948,7 +981,9 @@ func buildIFormUpdateMap(payload *channelIFormUpdateRequest, current *model.Chan
 	if strings.TrimSpace(finalURL) == "" && strings.TrimSpace(finalEmbed) == "" {
 		return nil, errors.New("需要保留 URL 或嵌入代码")
 	}
-	applyIFormDisplayUpdates(payload, updates)
+	if err := applyIFormDisplayUpdates(payload, updates); err != nil {
+		return nil, err
+	}
 	if payload.BridgePolicy != nil {
 		updates["bridge_policy"] = normalizeBridgePolicy(payload.BridgePolicy)
 	}
@@ -969,13 +1004,15 @@ func buildIFormAppInstanceUpdateMap(payload *channelIFormUpdateRequest) (map[str
 		}
 		updates["name"] = name
 	}
-	applyIFormDisplayUpdates(payload, updates)
+	if err := applyIFormDisplayUpdates(payload, updates); err != nil {
+		return nil, err
+	}
 	return updates, nil
 }
 
-// applyIFormDisplayUpdates copies the size/state/media fields shared by
+// applyIFormDisplayUpdates copies the size/state/media/presentation fields shared by
 // standalone forms and app instances.
-func applyIFormDisplayUpdates(payload *channelIFormUpdateRequest, updates map[string]interface{}) {
+func applyIFormDisplayUpdates(payload *channelIFormUpdateRequest, updates map[string]interface{}) error {
 	if payload.DefaultWidth != nil {
 		updates["default_width"] = sanitizeSize(*payload.DefaultWidth, defaultEmbedWidth)
 	}
@@ -997,6 +1034,33 @@ func applyIFormDisplayUpdates(payload *channelIFormUpdateRequest, updates map[st
 	if payload.MediaOptions != nil {
 		updates["media_options"] = normalizeMediaOptions(*payload.MediaOptions)
 	}
+	if payload.Presentation != nil {
+		presentation, err := normalizeIFormPresentation(payload.Presentation)
+		if err != nil {
+			return err
+		}
+		updates["presentation"] = presentation
+	}
+	return nil
+}
+
+// normalizeIFormPresentation validates a submitted presentation. An empty
+// object clears the stored settings and restores the inherited defaults.
+func normalizeIFormPresentation(input *model.ChannelIFormPresentation) (model.ChannelIFormPresentation, error) {
+	if input == nil {
+		return model.ChannelIFormPresentation{}, nil
+	}
+	if err := input.Validate(); err != nil {
+		return model.ChannelIFormPresentation{}, err
+	}
+	return input.Normalized(), nil
+}
+
+func iformPresentationToProtocol(presentation model.ChannelIFormPresentation) any {
+	if presentation.IsZero() {
+		return nil
+	}
+	return presentation
 }
 
 func normalizeURL(raw string) (string, error) {
@@ -1225,6 +1289,7 @@ func convertIFormToProtocol(item *model.ChannelIFormModel) *protocol.ChannelIFor
 		templateOverrides = item.TemplateOverrides
 	}
 	return &protocol.ChannelIForm{
+		Presentation:      iformPresentationToProtocol(item.Presentation),
 		ID:                item.ID,
 		ChannelID:         item.ChannelID,
 		Name:              item.Name,
@@ -1279,6 +1344,7 @@ func convertIFormViewToProtocol(item *service.ChannelIFormView) *protocol.Channe
 	protoItem.TemplateName = item.TemplateName
 	protoItem.TemplateMissing = item.TemplateMissing
 	protoItem.TemplateArchived = item.TemplateArchived
+	protoItem.TemplatePresentation = iformPresentationToProtocol(item.TemplatePresentation)
 	if app := item.App; app != nil {
 		protoItem.App = &protocol.ChannelIFormApp{
 			WorldAppID: app.WorldAppID, InstanceID: app.InstanceID, AppID: app.AppID, Name: app.Name, Version: app.Version,
@@ -1286,6 +1352,9 @@ func convertIFormViewToProtocol(item *service.ChannelIFormView) *protocol.Channe
 			EntryURL: app.EntryURL, Enabled: app.Enabled, Available: app.Available, Readiness: app.Readiness,
 			Capabilities: append([]string{}, app.Capabilities...), MissingCapabilities: app.MissingCapabilities,
 			BackendStatus: app.BackendStatus, Generation: app.Generation, Interop: app.Interop,
+		}
+		if app.Presentation != nil {
+			protoItem.App.Presentation = app.Presentation
 		}
 	}
 	return protoItem

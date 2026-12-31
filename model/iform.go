@@ -44,6 +44,7 @@ type ChannelIFormTemplateOverrides struct {
 	AllowPopout      *bool                     `json:"allowPopout,omitempty"`
 	MediaOptions     *ChannelIFormMediaOptions `json:"mediaOptions,omitempty"`
 	BridgePolicy     *ChannelIFormBridgePolicy `json:"bridgePolicy,omitempty"`
+	Presentation     *ChannelIFormPresentation `json:"presentation,omitempty"`
 }
 
 func (overrides ChannelIFormTemplateOverrides) Value() (driver.Value, error) {
@@ -90,6 +91,7 @@ type ChannelIFormTemplateModel struct {
 	AllowPopout      bool                     `json:"allowPopout"`
 	MediaOptions     ChannelIFormMediaOptions `json:"mediaOptions" gorm:"type:json"`
 	BridgePolicy     ChannelIFormBridgePolicy `json:"bridgePolicy" gorm:"type:json"`
+	Presentation     ChannelIFormPresentation `json:"presentation" gorm:"type:json"`
 	Enabled          bool                     `json:"enabled"`
 	Archived         bool                     `json:"archived"`
 	CreatedBy        string                   `json:"createdBy"`
@@ -208,6 +210,7 @@ type ChannelIFormModel struct {
 	UpdatedBy         string                        `json:"updatedBy"`
 	MediaOptions      ChannelIFormMediaOptions      `json:"mediaOptions" gorm:"type:json"`
 	BridgePolicy      ChannelIFormBridgePolicy      `json:"bridgePolicy" gorm:"type:json"`
+	Presentation      ChannelIFormPresentation      `json:"presentation" gorm:"type:json"`
 	TemplateRef       string                        `json:"templateRef,omitempty" gorm:"size:160;index"`
 	TemplateOverrides ChannelIFormTemplateOverrides `json:"templateOverrides,omitempty" gorm:"type:json"`
 	// A non-empty WorldAppID makes this row a channel app instance. World

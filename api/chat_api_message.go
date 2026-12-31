@@ -879,6 +879,10 @@ type messageRemoveResult struct {
 }
 
 func apiMessageDelete(ctx *ChatContext, data *messageDeletePayload) (any, error) {
+	discussion, err := checkDiscussionMessageAccess(ctx.User.ID, data.ChannelID)
+	if err != nil {
+		return nil, err
+	}
 	opHash, replay, err := service.MessageOperationReplay(ctx.User.ID, data.ClientOpID, "message.delete", data)
 	if err != nil {
 		return nil, err
@@ -902,6 +906,11 @@ func apiMessageDelete(ctx *ChatContext, data *messageDeletePayload) (any, error)
 
 		item.IsRevoked = true
 		if err := db.Transaction(func(tx *gorm.DB) error {
+			if discussion {
+				if err := service.CheckDiscussionMessageWriteTx(tx, ctx.User.ID, item.ChannelID); err != nil {
+					return err
+				}
+			}
 			if err := model.MessageUpdateTx(tx, item.ID, data.ExpectedVersion, map[string]any{"is_revoked": true}); err != nil {
 				return err
 			}
@@ -950,6 +959,9 @@ func apiMessageDelete(ctx *ChatContext, data *messageDeletePayload) (any, error)
 }
 
 func apiMessageRemove(ctx *ChatContext, data *messageRemovePayload) (any, error) {
+	if _, err := checkDiscussionMessageAccess(ctx.User.ID, data.ChannelID); err != nil {
+		return nil, err
+	}
 	opHash, replay, replayErr := service.MessageOperationReplay(ctx.User.ID, data.ClientOpID, "message.remove", data)
 	if replayErr != nil {
 		return nil, replayErr
@@ -1027,6 +1039,11 @@ func apiMessageRemove(ctx *ChatContext, data *messageRemovePayload) (any, error)
 	db := model.GetDB()
 	var rowsAffected int64
 	if err := db.Transaction(func(tx *gorm.DB) error {
+		if channel.DiscussionParentID != "" {
+			if err := service.CheckDiscussionMessageWriteTx(tx, ctx.User.ID, channel.ID); err != nil {
+				return err
+			}
+		}
 		for _, msg := range messages {
 			var expected *int64
 			if data.ExpectedVersions != nil {
@@ -1104,6 +1121,13 @@ func apiMessageRemove(ctx *ChatContext, data *messageRemovePayload) (any, error)
 	}, nil
 }
 
+func messageQuoteIDs(m *model.MessageModel) []string {
+	if m.QuoteID == "" {
+		return nil
+	}
+	return []string{m.QuoteID}
+}
+
 func hydrateMessagesForBroadcast(messages []*model.MessageModel) {
 	if len(messages) == 0 {
 		return
@@ -1134,13 +1158,8 @@ func hydrateMessagesForBroadcast(messages []*model.MessageModel) {
 		}
 	}
 
-	utils.QueryOneToManyMap(model.GetDB(), messages, func(i *model.MessageModel) []string {
-		if i.QuoteID == "" {
-			return nil
-		}
-		return []string{i.QuoteID}
-	}, func(i *model.MessageModel, x []*model.MessageModel) {
-		if len(x) == 0 {
+	utils.QueryOneToManyMap(model.GetDB(), messages, messageQuoteIDs, func(i *model.MessageModel, x []*model.MessageModel) {
+		if len(x) == 0 || x[0] == nil {
 			return
 		}
 		if x[0].IsWhisper || x[0].IsRevoked || x[0].IsDeleted || x[0].ChannelID != i.ChannelID {
@@ -1498,12 +1517,32 @@ func collectMessageIDs(messageIDs []string) []string {
 	return ids
 }
 
+// isDeletedDiscussionChannel：讨论区删除后内部频道仅作墓碑，消息不再允许任何读写。
+func isDeletedDiscussionChannel(channel *model.ChannelModel) bool {
+	return channel != nil && channel.DiscussionParentID != "" && service.IsChannelDeletedForAccess(channel)
+}
+
+// 旧客户端可能没有操作 ID；作者身份和操作重放均不能替代当前访问权。
+func checkDiscussionMessageAccess(userID, channelID string) (bool, error) {
+	var ch model.ChannelModel
+	if err := model.GetDB().Select("id", "discussion_parent_id", "status").Where("id = ?", strings.TrimSpace(channelID)).Limit(1).Find(&ch).Error; err != nil {
+		return false, err
+	}
+	if isDeletedDiscussionChannel(&ch) {
+		return true, service.ErrChannelDiscussionNotFound
+	}
+	if ch.DiscussionParentID != "" && !service.ChannelDiscussionCanRead(userID, ch.ID) {
+		return true, service.ErrChannelDiscussionForbidden
+	}
+	return ch.DiscussionParentID != "", nil
+}
+
 func loadArchiveContext(channelID string, messageIDs []string) (*model.ChannelModel, []*model.MessageModel, error) {
 	channel, err := model.ChannelGet(channelID)
 	if err != nil {
 		return nil, nil, err
 	}
-	if channel.ID == "" {
+	if channel.ID == "" || isDeletedDiscussionChannel(channel) {
 		return nil, nil, fmt.Errorf("频道不存在")
 	}
 
@@ -2073,6 +2112,34 @@ type apiMessageCreateRequest struct {
 	TypingDurationMs  *int64                    `json:"typing_duration_ms"`
 }
 
+// 引用不得跨频道。悄悄话只允许在原受众范围内再次引用。
+func loadMessageQuote(db *gorm.DB, channelID, quoteID, userID string, recipients []string) (*model.MessageModel, error) {
+	var quote model.MessageModel
+	err := db.Preload("User", func(db *gorm.DB) *gorm.DB {
+		return db.Select("id, nickname, username, avatar, is_bot")
+	}).Preload("Member", func(db *gorm.DB) *gorm.DB {
+		return db.Select("id, nickname, channel_id, user_id")
+	}).Where("id = ? AND channel_id = ? AND is_deleted = ? AND (is_revoked = ? OR is_revoked IS NULL)",
+		quoteID, channelID, false, false).Limit(1).Find(&quote).Error
+	if err != nil || quote.ID == "" {
+		return nil, err
+	}
+	if quote.IsWhisper {
+		if len(recipients) == 0 {
+			return nil, nil
+		}
+		allowed := append(model.GetWhisperRecipientIDs(quote.ID), quote.UserID, quote.WhisperTo)
+		for _, id := range append([]string{userID}, recipients...) {
+			if id == "" || !lo.Contains(allowed, id) {
+				return nil, nil
+			}
+		}
+		quote.WhisperTarget = loadWhisperTargetForChannel(channelID, quote.WhisperTo)
+		quote.WhisperTargets = loadWhisperTargetsForMessage(channelID, quote.ID, quote.WhisperTarget)
+	}
+	return &quote, nil
+}
+
 func apiMessageCreate(ctx *ChatContext, data *apiMessageCreateRequest) (any, error) {
 	trace := perfprofiler.BeginMessageCreateTrace()
 	defer trace.Finish()
@@ -2129,13 +2196,13 @@ func apiMessageCreate(ctx *ChatContext, data *apiMessageCreateRequest) (any, err
 		}
 	}
 
-	isDiscussionChannel := len(channelId) < 30 && service.ChannelDiscussionParentID(channelId) != ""
-	if isDiscussionChannel {
-		// 讨论区的归档、锁定与父频道状态在写入前统一校验，失败时明确返回原因（包括机器人回复）。
-		if err := service.ChannelDiscussionCheckSend(ctx.User.ID, channelId, ctx.User.IsBot); err != nil {
-			return nil, err
-		}
+	// 讨论区的归档、锁定与父频道状态在写入前统一校验，失败时明确返回原因（包括机器人回复）；
+	// 实际写入时由同一 guard 在事务内再次确认。
+	discussionGuard, err := service.NewChannelDiscussionSendGuard(ctx.User.ID, channelId, ctx.User.IsBot)
+	if err != nil {
+		return nil, err
 	}
+	isDiscussionChannel := discussionGuard != nil
 
 	identity, err := service.ChannelIdentityValidateMessageIdentity(ctx.User.ID, data.ChannelID, data.IdentityID)
 	if err != nil {
@@ -2267,20 +2334,15 @@ func apiMessageCreate(ctx *ChatContext, data *apiMessageCreateRequest) (any, err
 			existing.WhisperTargets = loadWhisperTargetsForMessage(channelId, existing.ID, existing.WhisperTarget)
 		}
 		if existing.QuoteID != "" {
-			var quote model.MessageModel
-			if err := db.Preload("User", func(db *gorm.DB) *gorm.DB {
-				return db.Select("id, nickname, username, avatar, is_bot")
-			}).Preload("Member", func(db *gorm.DB) *gorm.DB {
-				return db.Select("id, nickname, channel_id, user_id")
-			}).Where("id = ? AND is_deleted = ?", existing.QuoteID, false).Limit(1).Find(&quote).Error; err == nil && quote.ID != "" {
-				if quote.WhisperTo != "" {
-					quote.WhisperTarget = loadWhisperTargetForChannel(channelId, quote.WhisperTo)
-				}
-				if quote.IsWhisper {
-					quote.WhisperTargets = loadWhisperTargetsForMessage(channelId, quote.ID, quote.WhisperTarget)
-				}
-				existing.Quote = &quote
+			var recipients []string
+			if existing.IsWhisper {
+				recipients = append(model.GetWhisperRecipientIDs(existing.ID), existing.WhisperTo)
 			}
+			quote, err := loadMessageQuote(db, channelId, existing.QuoteID, ctx.User.ID, recipients)
+			if err != nil {
+				return nil, err
+			}
+			existing.Quote = quote
 		}
 
 		messageData := buildProtocolMessage(&existing, channelData)
@@ -2463,20 +2525,15 @@ func apiMessageCreate(ctx *ChatContext, data *apiMessageCreateRequest) (any, err
 
 	var quote model.MessageModel
 	if data.QuoteID != "" {
-		db.Preload("User", func(db *gorm.DB) *gorm.DB {
-			return db.Select("id, nickname, username, avatar, is_bot")
-		}).Preload("Member", func(db *gorm.DB) *gorm.DB {
-			return db.Select("id, nickname, channel_id, user_id")
-		}).Where("id = ? AND is_deleted = ?", data.QuoteID, false).Limit(1).Find(&quote)
-		if quote.ID == "" {
-			return nil, nil
+		var recipients []string
+		if whisperUser != nil {
+			recipients = append([]string{whisperTo}, whisperRecipientIDs...)
 		}
-		if quote.WhisperTo != "" {
-			quote.WhisperTarget = loadWhisperTargetForChannel(channelId, quote.WhisperTo)
+		ref, err := loadMessageQuote(db, channelId, data.QuoteID, ctx.User.ID, recipients)
+		if err != nil || ref == nil {
+			return nil, err
 		}
-		if quote.IsWhisper {
-			quote.WhisperTargets = loadWhisperTargetsForMessage(channelId, quote.ID, quote.WhisperTarget)
-		}
+		quote = *ref
 	}
 
 	nowMs := time.Now().UnixMilli()
@@ -2596,10 +2653,10 @@ func apiMessageCreate(ctx *ChatContext, data *apiMessageCreateRequest) (any, err
 	}
 	trace.StageDone(perfprofiler.MessageStagePrepare, prepareStarted)
 	persistStarted := trace.StageStart()
-	createResult := db.Create(&m)
+	rows, createErr := discussionGuard.Create(db, &m)
 	trace.StageDone(perfprofiler.MessageStagePersist, persistStarted)
-	if createResult.Error != nil {
-		if trimmedClientID != "" && isUniqueConstraintError(createResult.Error) {
+	if createErr != nil {
+		if trimmedClientID != "" && isUniqueConstraintError(createErr) {
 			existingMessageData, err := findExistingByClientID(trimmedClientID)
 			if err != nil {
 				return nil, err
@@ -2609,14 +2666,13 @@ func apiMessageCreate(ctx *ChatContext, data *apiMessageCreateRequest) (any, err
 				return existingMessageData, nil
 			}
 		}
-		return nil, createResult.Error
+		return nil, createErr
 	}
 	if len(whisperRecipientIDs) > 0 {
 		if err := model.CreateWhisperRecipients(m.ID, whisperRecipientIDs); err != nil {
 			log.Printf("创建悄悄话收件人记录失败: %v", err)
 		}
 	}
-	rows := createResult.RowsAffected
 	if m.TTSIntent != "" {
 		service.TTSWake()
 	}
@@ -3021,11 +3077,12 @@ func apiMessageList(ctx *ChatContext, data *struct {
 		items = items[:limit]
 	}
 
-	utils.QueryOneToManyMap(model.GetDB(), items, func(i *model.MessageModel) []string {
-		return []string{i.QuoteID}
-	}, func(i *model.MessageModel, x []*model.MessageModel) {
+	utils.QueryOneToManyMap(model.GetDB(), items, messageQuoteIDs, func(i *model.MessageModel, x []*model.MessageModel) {
+		if len(x) == 0 || x[0] == nil || x[0].ChannelID != i.ChannelID || x[0].IsDeleted || x[0].IsRevoked {
+			return
+		}
 		i.Quote = x[0]
-	}, "id, content, created_at, user_id, is_revoked, is_deleted, whisper_to, channel_id, sender_member_name, sender_identity_id, sender_identity_variant_id, sender_identity_name, sender_identity_color, sender_identity_avatar_id, sender_identity_avatar_text_style, sender_identity_is_temporary, sender_theater_presentation, whisper_sender_member_id, whisper_sender_member_name, whisper_sender_user_name, whisper_sender_user_nick, whisper_target_member_id, whisper_target_member_name, whisper_target_user_name, whisper_target_user_nick")
+	}, "id, content, created_at, user_id, is_whisper, is_revoked, is_deleted, whisper_to, channel_id, sender_member_name, sender_identity_id, sender_identity_variant_id, sender_identity_name, sender_identity_color, sender_identity_avatar_id, sender_identity_avatar_text_style, sender_identity_is_temporary, sender_theater_presentation, whisper_sender_member_id, whisper_sender_member_name, whisper_sender_user_name, whisper_sender_user_nick, whisper_target_member_id, whisper_target_member_name, whisper_target_user_name, whisper_target_user_nick")
 
 	if !ctx.IsReadOnly() && !isDiscussion && !hasCursor && data.Type != "time" {
 		_ = model.ChannelReadSet(data.ChannelID, ctx.User.ID)
@@ -3148,9 +3205,7 @@ func apiMessageList(ctx *ChatContext, data *struct {
 			i.Quote.UserID != ctx.User.ID &&
 			i.Quote.WhisperTo != ctx.User.ID &&
 			!isRecipient(recipientMap[i.Quote.ID], ctx.User.ID) {
-			i.Quote.Content = ""
-			i.Quote.WhisperTarget = nil
-			i.Quote.WhisperTargets = nil
+			i.Quote = nil
 		}
 		i.EnsureWhisperMeta()
 		if i.Quote != nil {
@@ -3221,6 +3276,9 @@ type messageUpdatePayload struct {
 }
 
 func apiMessageUpdateVersioned(ctx *ChatContext, data *messageUpdatePayload) (any, error) {
+	if _, err := checkDiscussionMessageAccess(ctx.User.ID, data.ChannelID); err != nil {
+		return nil, err
+	}
 	identityOwnerUserID := strings.TrimSpace(data.IdentityOwnerUserID)
 	versioned := data.ExpectedVersion != nil || data.ClientOpID != "" || data.AppearancePatch != nil || identityOwnerUserID != ""
 	opHash, replay, replayErr := service.MessageOperationReplay(ctx.User.ID, data.ClientOpID, "message.update", data)
@@ -3276,6 +3334,9 @@ func apiMessageUpdateVersioned(ctx *ChatContext, data *messageUpdatePayload) (an
 	channel, _ := model.ChannelGet(data.ChannelID)
 	if channel.ID == "" {
 		return nil, nil
+	}
+	if isDeletedDiscussionChannel(channel) {
+		return nil, service.ErrChannelDiscussionNotFound
 	}
 	oldRecipientIDs := resolveWhisperRecipients(msg.WhisperTo, model.GetWhisperRecipientIDs(msg.ID), msg.UserID)
 
@@ -3705,6 +3766,11 @@ func apiMessageUpdateVersioned(ctx *ChatContext, data *messageUpdatePayload) (an
 	// Resolve recipient names after recipient/IC changes, before taking the writer.
 	msg.ResolveWhisperTargetDisplayNames()
 	err = db.Transaction(func(tx *gorm.DB) error {
+		if channel.DiscussionParentID != "" {
+			if err := service.CheckDiscussionMessageWriteTx(tx, ctx.User.ID, channel.ID); err != nil {
+				return err
+			}
+		}
 		if ownerChanged {
 			if authorMember.ID == "" {
 				if err := tx.Create(authorMember).Error; err != nil {
@@ -3854,6 +3920,9 @@ func messageReorder(ctx *ChatContext, data *messageReorderRequest, logDraft *ser
 	channel, _ := model.ChannelGet(data.ChannelID)
 	if channel.ID == "" {
 		return nil, nil
+	}
+	if isDeletedDiscussionChannel(channel) {
+		return nil, service.ErrChannelDiscussionNotFound
 	}
 
 	if !canReorderAllMessages(ctx.User.ID, channel) && msg.UserID != ctx.User.ID {
@@ -4050,7 +4119,7 @@ func apiMessageReorderBatch(ctx *ChatContext, data *struct {
 	if err != nil {
 		return nil, err
 	}
-	if channel.ID == "" {
+	if channel.ID == "" || isDeletedDiscussionChannel(channel) {
 		return nil, fmt.Errorf("频道不存在")
 	}
 	db := model.GetDB()
@@ -4287,7 +4356,7 @@ func apiMessageRelocateBatch(ctx *ChatContext, data *messageRelocateBatchRequest
 	if err != nil {
 		return nil, err
 	}
-	if channel.ID == "" {
+	if channel.ID == "" || isDeletedDiscussionChannel(channel) {
 		return nil, fmt.Errorf("频道不存在")
 	}
 	db := model.GetDB()
@@ -5261,7 +5330,11 @@ func builtinSealBotSolve(ctx *ChatContext, data *struct {
 			m.WhisperTo = ctx.User.ID
 			m.WhisperTarget = ctx.User
 		}
-		if err := model.GetDB().Create(&m).Error; err != nil {
+		guard, err := service.NewChannelDiscussionSendGuard(ctx.User.ID, data.ChannelID, true)
+		if err == nil {
+			_, err = guard.Create(model.GetDB(), &m)
+		}
+		if err != nil {
 			log.Printf("保存内置小海豹消息失败: %v", err)
 			return
 		}
@@ -5546,7 +5619,11 @@ func forwardBotWhisperCopy(ctx *ChatContext, sourceChannel *model.ChannelModel, 
 		}
 	}
 
-	if err := model.GetDB().Create(&m).Error; err != nil {
+	discussionGuard, err := service.NewChannelDiscussionSendGuard(ctx.User.ID, targetChannelID, true)
+	if err == nil {
+		_, err = discussionGuard.Create(model.GetDB(), &m)
+	}
+	if err != nil {
 		return
 	}
 	if collector := metrics.Get(); collector != nil {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -13,6 +14,18 @@ import (
 	"sealchat/pm"
 	"sealchat/service"
 )
+
+func statsBusy(err error) bool {
+	return errors.Is(err, model.ErrStatsBusy) || errors.Is(err, context.DeadlineExceeded)
+}
+
+func respondStatsError(c *fiber.Ctx, err error) error {
+	if statsBusy(err) {
+		c.Set("Retry-After", "3")
+		return c.Status(http.StatusTooManyRequests).JSON(fiber.Map{"message": "统计繁忙，请稍后重试", "code": "stats_busy"})
+	}
+	return fiber.NewError(http.StatusInternalServerError, "获取统计失败")
+}
 
 func canViewAllInputStatsMeta(userID string) bool {
 	return pm.CanWithSystemRole(userID, pm.PermModAdmin)
@@ -126,7 +139,7 @@ func UserInputStatsOverview(c *fiber.Ctx) error {
 	f := parseStatsFilterParams(c)
 	overview, err := model.UserInputStatsOverall(u.ID, f)
 	if err != nil {
-		return fiber.NewError(http.StatusInternalServerError, err.Error())
+		return respondStatsError(c, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(overview)
@@ -142,7 +155,7 @@ func UserInputStatsByWorld(c *fiber.Ctx) error {
 	f := parseStatsFilterParams(c)
 	items, err := model.UserInputStatsByWorld(u.ID, f)
 	if err != nil {
-		return fiber.NewError(http.StatusInternalServerError, err.Error())
+		return respondStatsError(c, err)
 	}
 	if !canViewAllInputStatsMeta(u.ID) && len(items) > 0 {
 		worldIDs := make([]string, 0, len(items))
@@ -178,7 +191,7 @@ func UserInputStatsByChannel(c *fiber.Ctx) error {
 	f := parseStatsFilterParams(c)
 	items, err := model.UserInputStatsByChannel(u.ID, worldID, f)
 	if err != nil {
-		return fiber.NewError(http.StatusInternalServerError, err.Error())
+		return respondStatsError(c, err)
 	}
 	if !canViewAllInputStatsMeta(u.ID) && len(items) > 0 {
 		visibleChannelIDs, err := service.ChannelIdListByWorld(u.ID, worldID, false)
@@ -214,7 +227,7 @@ func UserInputStatsTimeline(c *fiber.Ctx) error {
 
 	points, err := model.UserInputStatsTimeline(u.ID, f, granularity)
 	if err != nil {
-		return fiber.NewError(http.StatusInternalServerError, err.Error())
+		return respondStatsError(c, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(points)
@@ -228,12 +241,16 @@ func UserInputStatsSessions(c *fiber.Ctx) error {
 	}
 
 	f := parseStatsFilterParams(c)
-	msgs, err := model.UserInputStatsSessionMessages(u.ID, f)
+	result, err := model.UserInputStatsSessionsWithOverview(u.ID, f)
 	if err != nil {
-		return fiber.NewError(http.StatusInternalServerError, err.Error())
+		return respondStatsError(c, err)
 	}
 
-	return c.Status(http.StatusOK).JSON(msgs)
+	c.Set("Cache-Control", "private, no-store")
+	if c.Query("withOverview") == "true" {
+		return c.JSON(result)
+	}
+	return c.JSON(result.Messages)
 }
 
 // UserInputStatsHeroesActiveDays 只返回当前用户有有效输入的自然日。
@@ -253,6 +270,9 @@ func UserInputStatsHeroesActiveDays(c *fiber.Ctx) error {
 	})
 	if errors.Is(err, service.ErrTypingHeroesInvalidInput) {
 		return wrapErrorStatus(c, http.StatusBadRequest, nil, "活跃日期参数无效")
+	}
+	if statsBusy(err) {
+		return respondStatsError(c, err)
 	}
 	if err != nil {
 		return wrapErrorStatus(c, http.StatusInternalServerError, nil, "获取活跃日期失败")
@@ -289,6 +309,8 @@ func UserInputStatsHeroes(c *fiber.Ctx) error {
 		switch {
 		case errors.Is(err, service.ErrTypingHeroesInvalidInput):
 			return wrapErrorStatus(c, http.StatusBadRequest, nil, "排行榜参数无效")
+		case statsBusy(err):
+			return respondStatsError(c, err)
 		case errors.Is(err, service.ErrTypingHeroesBusy):
 			return c.Status(http.StatusTooManyRequests).JSON(fiber.Map{"message": "排行榜请求过于频繁，请稍后重试", "code": "rate_limited"})
 		}

@@ -10,14 +10,16 @@ import { screenSurface } from '@/features/screen-drawing/screenFrame'
 import type { ScreenBoardDocument } from '@/features/screen-drawing/types'
 import type { Viewer } from './world-presentation-api'
 
-const props = defineProps<{ worldId: string; board: string; document: ScreenBoardDocument; viewer?: Viewer }>()
+const props = defineProps<{ worldId: string; board: string; document: ScreenBoardDocument; viewer?: Viewer
+  loadImage?: (id: string, signal: AbortSignal) => Promise<Blob>
+}>()
 const root = ref<HTMLElement>()
 const canvas = ref<HTMLElement>()
 const { width, height } = useElementSize(root)
 const fit = computed(() => screenSurface(props.document.frame, width.value, height.value))
 let adapter: QuickdrawAdapter | undefined
 const error = ref('')
-const images = screenImages(props.worldId, props.board, () => adapter?.editor.requestRender(), msg => { error.value = msg }, props.viewer)
+const images = screenImages(props.worldId, props.board, () => adapter?.editor.requestRender(), msg => { error.value = msg }, props.viewer, props.loadImage)
 onMounted(() => {
   if (!canvas.value) return
   adapter = new QuickdrawAdapter(canvas.value, {

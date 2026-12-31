@@ -5,11 +5,11 @@
       :key="window.windowId"
       class="iform-floating"
       data-sc-font-surface="true"
-      :class="{ 'is-minimized': window.minimized }"
+      :class="windowClass(window)"
       :style="floatingStyle(window)"
     >
       <header
-        v-if="!window.minimized"
+        v-if="!window.minimized && lookOf(window).chrome === 'default'"
         class="iform-floating__header"
         @pointerdown.prevent="startDragging(window, $event)"
       >
@@ -65,6 +65,16 @@
           </n-tooltip>
           <n-tooltip trigger="hover">
             <template #trigger>
+              <n-button quaternary size="tiny" aria-label="呈现设置" @click.stop="manage.edit(window.windowId, true)">
+                <template #icon>
+                  <n-icon :component="OptionsOutline" />
+                </template>
+              </n-button>
+            </template>
+            <span>呈现设置</span>
+          </n-tooltip>
+          <n-tooltip trigger="hover">
+            <template #trigger>
               <n-button quaternary size="tiny" @click.stop="toggleMinimize(window.windowId)">
                 <template #icon>
                   <n-icon :component="ContractOutline" />
@@ -80,56 +90,96 @@
           </n-button>
         </div>
       </header>
+      <template v-else-if="!window.minimized && lookOf(window).chrome === 'minimal' && !isEditing('iform', window.windowId)">
+        <!-- 操作栏浮在窗口上沿之外，不占用网页的布局高度。 -->
+        <div class="iform-floating__bar" role="toolbar" :aria-label="`${formTitle(window.formId)} 窗口操作`" @pointerdown.prevent="startDragging(window, $event)">
+          <n-icon class="iform-floating__bar-grip" size="16" :component="ReorderTwoOutline" />
+          <span class="iform-floating__bar-title">{{ formTitle(window.formId) }}</span>
+          <span class="iform-floating__bar-actions" @pointerdown.stop>
+            <button type="button" title="最小化" aria-label="最小化" @click.stop="toggleMinimize(window.windowId)"><n-icon :component="ContractOutline" /></button>
+            <n-dropdown trigger="click" placement="bottom-end" :options="moreOptions(window)" @select="handleMore(window, $event)" @update:show="menuWindowId = $event ? window.windowId : null">
+              <button type="button" title="更多" aria-label="更多窗口操作" @click.stop><n-icon :component="EllipsisHorizontal" /></button>
+            </n-dropdown>
+            <button type="button" title="关闭" aria-label="关闭" @click.stop="closeFloating(window.windowId)"><n-icon :component="CloseOutline" /></button>
+          </span>
+        </div>
+        <button type="button" class="iform-floating__touch-grip" aria-label="显示窗口操作" @click.stop="touchWindowId = touchWindowId === window.windowId ? null : window.windowId">
+          <n-icon size="18" :component="EllipsisHorizontal" />
+        </button>
+      </template>
       <div class="iform-floating__body" :class="{ 'is-hidden': window.minimized }">
         <div v-if="window.autoPlayHint || window.autoUnmuteHint" class="iform-floating__banner">
           <n-icon size="14" :component="VolumeHighOutline" />
           <span>需要手动激活音/视频。</span>
         </div>
         <IFormEmbedPortal v-if="!window.minimized" :window-id="window.windowId" :form-id="window.formId" surface="floating" />
-        <div class="iform-floating__resize" @pointerdown.stop.prevent="startResizing(window, 'se', $event)">
+        <div v-if="lookOf(window).chrome === 'default' && lookOf(window).interaction === 'interactive'" class="iform-floating__resize" @pointerdown.stop.prevent="startResizing(window, 'se', $event)">
           <n-icon size="16" :component="ResizeOutline" />
         </div>
       </div>
       <div
-        v-if="!window.minimized"
+        v-if="hasEdgeHandles(window)"
         class="iform-floating__resize-handle is-top"
         @pointerdown.stop.prevent="startResizing(window, 'n', $event)"
       />
       <div
-        v-if="!window.minimized"
+        v-if="hasEdgeHandles(window)"
         class="iform-floating__resize-handle is-right"
         @pointerdown.stop.prevent="startResizing(window, 'e', $event)"
       />
       <div
-        v-if="!window.minimized"
+        v-if="hasEdgeHandles(window)"
         class="iform-floating__resize-handle is-bottom"
         @pointerdown.stop.prevent="startResizing(window, 's', $event)"
       />
       <div
-        v-if="!window.minimized"
+        v-if="hasEdgeHandles(window)"
         class="iform-floating__resize-handle is-left"
         @pointerdown.stop.prevent="startResizing(window, 'w', $event)"
       />
       <div
-        v-if="!window.minimized"
+        v-if="hasEdgeHandles(window)"
         class="iform-floating__resize-handle is-top-left"
         @pointerdown.stop.prevent="startResizing(window, 'nw', $event)"
       />
       <div
-        v-if="!window.minimized"
+        v-if="hasEdgeHandles(window)"
         class="iform-floating__resize-handle is-top-right"
         @pointerdown.stop.prevent="startResizing(window, 'ne', $event)"
       />
       <div
-        v-if="!window.minimized"
+        v-if="hasEdgeHandles(window)"
         class="iform-floating__resize-handle is-bottom-left"
         @pointerdown.stop.prevent="startResizing(window, 'sw', $event)"
       />
       <div
-        v-if="!window.minimized"
+        v-if="hasEdgeHandles(window)"
         class="iform-floating__resize-handle is-bottom-right"
         @pointerdown.stop.prevent="startResizing(window, 'se', $event)"
       />
+      <WebPresentationEditOverlay
+        v-if="!window.minimized && isEditing('iform', window.windowId)"
+        :title="formTitle(window.formId)"
+        :width="window.width"
+        :height="window.height"
+        :open-settings="editing?.settings"
+        @move="startDragging(window, $event)"
+        @resize="(direction, event) => startResizing(window, direction, event)"
+        @nudge="nudgeWindow(window, $event)"
+        @restore="manage.restoreStandard(window.windowId)"
+        @reset-position="manage.resetPosition(window.windowId)"
+        @close="closeFloating(window.windowId)"
+        @done="stopEdit('iform', window.windowId)"
+      >
+        <template #settings>
+          <WebPresentationFields
+            :model-value="presentation.personal(window.formId, 'floating')"
+            :inherited="presentation.shared(resolveForm(window.formId), 'floating')"
+            scope-hint="仅自己生效"
+            @update:model-value="presentation.setPersonal(window.formId, 'floating', $event)"
+          />
+        </template>
+      </WebPresentationEditOverlay>
       <button
         v-if="window.minimized"
         type="button"
@@ -139,6 +189,15 @@
       >
         <span class="iform-floating__badge-title">{{ formTitle(window.formId) }}</span>
       </button>
+    </div>
+    <div class="iform-floating-dock">
+      <WebPresentationDock
+        :windows="unframedWindows"
+        @edit="manage.edit"
+        @restore="manage.restoreStandard"
+        @reset-position="manage.resetPosition"
+        @close="closeFloating"
+      />
     </div>
   </teleport>
 </template>
@@ -154,7 +213,7 @@ import {
   updateFloatingBadgeGesture,
   type FloatingBadgeGestureState,
 } from './floatingBadgeGesture';
-import { CloseOutline, ContractOutline, CopyOutline, ExpandOutline, OpenOutline, ResizeOutline, ReturnUpBackOutline, VolumeHighOutline } from '@vicons/ionicons5';
+import { CloseOutline, ContractOutline, CopyOutline, EllipsisHorizontal, ExpandOutline, OpenOutline, OptionsOutline, ReorderTwoOutline, ResizeOutline, ReturnUpBackOutline, VolumeHighOutline } from '@vicons/ionicons5';
 import type { ChannelIForm } from '@/types/iform';
 import { useChatStore } from '@/stores/chat';
 import { useUtilsStore } from '@/stores/utils';
@@ -167,6 +226,14 @@ import {
   resolveInternalSurfaceLinkBase,
 } from '@/utils/internalSurfaceLink';
 import { requestTheaterFloatingTakeover } from '@/utils/theaterFloatingBridge';
+import WebPresentationDock from '@/features/web-presentation/WebPresentationDock.vue';
+import WebPresentationEditOverlay from '@/features/web-presentation/WebPresentationEditOverlay.vue';
+import WebPresentationFields from '@/features/web-presentation/WebPresentationFields.vue';
+import { useWebPresentationEdit } from '@/features/web-presentation/editSession';
+import { useFloatingPresentation } from '@/features/web-presentation/useFloatingPresentation';
+import { DEFAULT_WEB_PRESENTATION, isDefaultWebPresentation, type ResolvedWebPresentation } from '@/features/web-presentation/webPresentation';
+import { useIFormPresentation } from './useIFormPresentation';
+import { useFloatingWindowManagement } from './useFloatingWindowManagement';
 
 const iform = useIFormStore();
 const chat = useChatStore();
@@ -188,6 +255,80 @@ const formMap = computed<Map<string, ChannelIForm>>(() => {
 const resolveForm = (formId: string) => formMap.value.get(formId);
 
 const formTitle = (formId: string) => resolveForm(formId)?.name?.trim() || '嵌入窗口';
+
+const presentation = useIFormPresentation();
+const manage = useFloatingWindowManagement();
+const { editing, isEditing, stopEdit } = useWebPresentationEdit();
+
+type FloatingWindow = (typeof floatingWindows.value)[number];
+
+const looks = computed(() => new Map<string, ResolvedWebPresentation>(
+  floatingWindows.value.map((item) => [item.windowId, presentation.resolve(resolveForm(item.formId), 'floating')]),
+));
+const lookOf = (windowState: FloatingWindow) => looks.value.get(windowState.windowId) || DEFAULT_WEB_PRESENTATION;
+
+const { touchWindowId, menuWindowId, isBarOpen, resetBar, unframedWindows } = useFloatingPresentation(() =>
+  floatingWindows.value.filter(item => !item.minimized).map(item => ({
+    id: item.windowId, title: formTitle(item.formId), look: lookOf(item), rect: item,
+  })),
+);
+watch(() => iform.visibleChannelId, resetBar);
+
+const windowClass = (windowState: FloatingWindow) => {
+  const look = lookOf(windowState);
+  const id = windowState.windowId;
+  const expanded = !windowState.minimized;
+  return {
+    'is-minimized': windowState.minimized,
+    'is-minimal': expanded && look.chrome === 'minimal',
+    'is-frameless': expanded && look.chrome === 'frameless',
+    'is-transparent': expanded && look.background === 'transparent',
+    'is-bleeding': expanded && look.bleedPercent > 0,
+    'is-display': expanded && look.interaction === 'display',
+    'is-editing': expanded && isEditing('iform', id),
+    'is-bar-open': isBarOpen(id),
+  };
+};
+
+const moreOptions = (windowState: FloatingWindow) => [
+  { key: 'settings', label: '呈现设置' },
+  { key: 'edit', label: '编辑位置和大小' },
+  { key: 'fit', label: '适配屏幕' },
+  { key: 'dock', label: '固定到面板' },
+  { key: 'popout', label: '弹出', disabled: resolveForm(windowState.formId)?.allowPopout === false },
+  { key: 'copy', label: '复制外部链接' },
+];
+
+const handleMore = (windowState: FloatingWindow, key: string) => {
+  switch (key) {
+    case 'settings': manage.edit(windowState.windowId, true); break;
+    case 'edit': manage.edit(windowState.windowId); break;
+    case 'fit': fitToViewport(windowState.windowId); break;
+    case 'dock': void dockToPanel(windowState.windowId, windowState.formId); break;
+    case 'popout': popoutInternalLink(windowState); break;
+    case 'copy': void copyInternalLink(windowState.formId); break;
+  }
+};
+
+const hasEdgeHandles = (windowState: FloatingWindow) => {
+  const look = lookOf(windowState);
+  return !windowState.minimized && look.chrome !== 'frameless' && look.interaction === 'interactive';
+};
+
+const nudgeWindow = (windowState: FloatingWindow, delta: { x: number; y: number; width: number; height: number }) => {
+  iform.updateFloatingRect(windowState.windowId, {
+    x: windowState.x + delta.x,
+    y: windowState.y + delta.y,
+    width: windowState.width + delta.width,
+    height: windowState.height + delta.height,
+  });
+};
+
+/** 转移到小剧场时带上当前外观，之后由目标窗口自行保存。 */
+const takeoverPresentation = (formId: string) => {
+  const look = presentation.resolve(resolveForm(formId), 'floating');
+  return isDefaultWebPresentation(look) ? {} : look;
+};
 
 const getInternalResource = (formId: string) => {
   const worldId = String(chat.currentWorldId || '').trim();
@@ -403,6 +544,7 @@ const clearPointerState = (event: PointerEvent) => {
         void requestTheaterFloatingTakeover({
           ...resource,
           presentation: {
+            ...takeoverPresentation(state?.formId || ''),
             minimized: true,
             width: state?.width,
             height: state?.height,
@@ -424,6 +566,7 @@ const clearPointerState = (event: PointerEvent) => {
         void requestTheaterFloatingTakeover({
           ...resource,
           presentation: {
+            ...takeoverPresentation(state?.formId || ''),
             width: state?.width,
             height: state?.height,
           },
@@ -470,6 +613,10 @@ if (typeof document !== 'undefined') {
 
 watch(floatingWindows, (windows) => {
   const activeIds = new Set(windows.map((item) => item.windowId));
+  if (editing.value?.scope === 'iform') {
+    const id = editing.value.id;
+    if (!windows.some((item) => item.windowId === id && !item.minimized)) stopEdit('iform', id);
+  }
   if (dragging.value && !activeIds.has(dragging.value.windowId)) {
     resetPointerStateFor(dragging.value.windowId);
   }
@@ -480,6 +627,7 @@ watch(floatingWindows, (windows) => {
 
 onBeforeUnmount(() => {
   resetPointerStateFor();
+  stopEdit('iform');
 });
 
 const toggleMinimize = (windowId: string) => {
@@ -495,7 +643,7 @@ const onFloatingBadgeClick = (event: MouseEvent) => {
 
 const closeFloating = (windowId: string) => {
   resetPointerStateFor(windowId);
-  iform.closeFloating(windowId);
+  manage.close(windowId);
 };
 
 const fitToViewport = (windowId: string) => {
@@ -701,6 +849,164 @@ const dockToPanel = async (windowId: string, formId: string) => {
 .iform-floating :deep(.iform-frame__iframe),
 .iform-floating :deep(.iform-frame__html) {
   border-radius: 14px;
+}
+
+.iform-floating.is-minimal,
+.iform-floating.is-frameless,
+.iform-floating.is-bleeding,
+.iform-floating.is-editing {
+  overflow: visible;
+}
+
+.iform-floating.is-editing {
+  --sc-web-edit-outline: block;
+}
+
+.iform-floating.is-minimal .iform-floating__body {
+  border-radius: 10px;
+}
+
+.iform-floating.is-frameless,
+.iform-floating.is-frameless :deep(.iform-frame),
+.iform-floating.is-frameless :deep(.iform-frame__iframe),
+.iform-floating.is-frameless :deep(.iform-frame__html),
+.iform-floating.is-bleeding :deep(.iform-frame),
+.iform-floating.is-bleeding :deep(.iform-frame__iframe),
+.iform-floating.is-bleeding :deep(.iform-frame__html) {
+  border-radius: 0;
+}
+
+.iform-floating.is-display {
+  pointer-events: none;
+}
+
+.iform-floating.is-display .iform-floating__header {
+  pointer-events: auto;
+}
+
+/* 标题栏和操作栏要高于越界画面，保证始终可操作。 */
+.iform-floating.is-bleeding .iform-floating__header {
+  position: relative;
+  z-index: 4;
+  background: rgba(15, 23, 42, 0.85);
+}
+
+.iform-floating__bar {
+  position: absolute;
+  z-index: 5;
+  right: 0;
+  bottom: 100%;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 32px;
+  padding: 0 4px 0 8px;
+  border: 1px solid var(--sc-border-strong, rgba(15, 23, 42, 0.2));
+  border-radius: 8px;
+  background: var(--sc-bg-elevated, #ffffff);
+  color: var(--sc-text-primary, #0f172a);
+  cursor: move;
+  touch-action: none;
+  user-select: none;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.iform-floating:hover > .iform-floating__bar,
+.iform-floating.is-bar-open > .iform-floating__bar,
+.iform-floating__bar:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.iform-floating__bar-grip {
+  flex: none;
+  opacity: 0.6;
+}
+
+.iform-floating__bar-title {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.iform-floating__bar-actions {
+  display: inline-flex;
+  flex: none;
+}
+
+.iform-floating__bar-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.iform-floating__bar-actions button:hover {
+  background: var(--sc-bg-hover, rgba(15, 23, 42, 0.08));
+}
+
+.iform-floating__bar-actions button:focus-visible {
+  outline: 2px solid var(--primary-color, #3388de);
+  outline-offset: -2px;
+}
+
+.iform-floating__touch-grip {
+  display: none;
+}
+
+@media (hover: none) {
+  .iform-floating__touch-grip {
+    position: absolute;
+    z-index: 4;
+    right: 0;
+    bottom: 100%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid var(--sc-border-strong, rgba(15, 23, 42, 0.2));
+    border-radius: 8px 8px 0 0;
+    background: var(--sc-bg-elevated, #ffffff);
+    color: var(--sc-text-primary, #0f172a);
+    opacity: 0.75;
+    pointer-events: auto;
+    touch-action: manipulation;
+  }
+
+  .iform-floating.is-bar-open > .iform-floating__touch-grip {
+    display: none;
+  }
+
+  .iform-floating__bar {
+    height: 44px;
+  }
+
+  .iform-floating__bar-actions button {
+    width: 40px;
+    height: 40px;
+  }
+}
+
+.iform-floating-dock {
+  position: fixed;
+  z-index: 1900;
+  top: 42%;
+  right: 0;
 }
 
 .iform-floating__badge {

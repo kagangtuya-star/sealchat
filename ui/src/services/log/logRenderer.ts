@@ -6,6 +6,7 @@ import type {
   LogDraft,
   LogElement,
   LogElementType,
+  LogFilteredAnchor,
   LogPageSettings,
   LogPublicDocument,
   LogPublicNode,
@@ -88,6 +89,7 @@ export interface RenderStyle {
   name: string;
   templates: Record<string, string>;
   css: string;
+  cssAssets?: string[];
   rules: LogStyleRule[];
   tokens: Record<string, LogTokenValue>;
   settingsSchema: Record<string, unknown>;
@@ -98,6 +100,16 @@ const SYSTEM_FONTS: Record<string, string> = {
   'sans-serif': '"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC","Source Han Sans SC",sans-serif',
   serif: '"Songti SC","STSong","SimSun","Noto Serif CJK SC","Source Han Serif SC",serif',
   monospace: '"SFMono-Regular",Consolas,"Liberation Mono",monospace',
+};
+
+export const logPageTypography = (page: LogPageSettings, loadedFamily?: string) => {
+  const id = logPlatformFontId(page.fontFamily);
+  const family = loadedFamily || (id ? `sc-log-platform-${id}` : page.fontFamily);
+  return {
+    '--log-font-family': (!loadedFamily && SYSTEM_FONTS[family]) || `"${family.replace(/["\\]/g, '')}",${SYSTEM_FONTS['sans-serif']}`,
+    '--log-font-size': `${page.fontSizePt}pt`,
+    '--log-line-height': String(page.lineHeight),
+  };
 };
 
 const formatTime = (value: number | string | null | undefined) => {
@@ -112,14 +124,18 @@ const PACKAGE_URL = /url\(\s*([^'")\s]+)\s*\)/g;
 
 export const designStyleFromPackage = (pkg: LogStylePackage, themeTokens: Record<string, LogTokenValue>): RenderStyle => {
   const byPath = new Map(pkg.assets.map((a) => [a.path, a.id]));
+  const cssAssets = new Set<string>();
   const css = String(pkg.css || '').replace(PACKAGE_URL, (whole, path: string) => {
     const id = byPath.get(path);
-    return id ? `url(__LOGASSET_style:${id}__)` : 'url(about:blank)';
+    if (!id) return 'url(about:blank)';
+    cssAssets.add(`style:${id}`);
+    return `url(__LOGASSET_style:${id}__)`;
   });
   return {
     name: pkg.name,
     templates: pkg.templates,
     css,
+    cssAssets: Array.from(cssAssets),
     rules: pkg.rules,
     tokens: { ...pkg.tokens, ...pickKnownTokens(pkg.tokens, themeTokens) },
     settingsSchema: pkg.settingsSchema,
@@ -148,10 +164,16 @@ const PUBLIC_URL = /url\(\s*(['"]?)\/api\/v1\/public\/log\/[a-z0-9]{4,64}\/asset
 
 export const publicStyleFromDocument = (style: LogPublicStylePackage | null): RenderStyle | null => {
   if (!style) return null;
+  const cssAssets = new Set<string>();
+  const css = String(style.css || '').replace(PUBLIC_URL, (_w, _q, key: string) => {
+    cssAssets.add(`pub:${key}`);
+    return `url("__LOGASSET_pub:${key}__")`;
+  });
   return {
     name: style.name,
     templates: style.templates,
-    css: String(style.css || '').replace(PUBLIC_URL, (_w, _q, key: string) => `url("__LOGASSET_pub:${key}__")`),
+    css,
+    cssAssets: Array.from(cssAssets),
     rules: style.rules,
     tokens: style.tokens,
     settingsSchema: style.settingsSchema,
@@ -517,7 +539,7 @@ export const buildFrameDocument = (opts: BuildOptions): BuildResult => {
   const issues: string[] = [];
   const library = opts.style ? buildTemplateLibrary(opts.style.templates, opts.style.settingsSchema) : null;
   if (library) issues.push(...library.issues.map((i) => `${i.templateId ? `[${i.templateId}] ` : ''}${i.message}`));
-  const assets = new Set<string>();
+  const assets = new Set(opts.style?.cssAssets);
   const blocks: FrameBlock[] = [];
   const merge = opts.page.mergeNeighbors;
   let prev: RenderMessageNode | null = null;
@@ -633,15 +655,9 @@ export const buildFrameDocument = (opts: BuildOptions): BuildResult => {
     });
   }
 
-  const safePlatformFontId = logPlatformFontId(opts.page.fontFamily);
-  const platformFontFamily = safePlatformFontId ? `sc-log-platform-${safePlatformFontId}` : '';
   const rootVars: Record<string, string> = {
     '--log-page-bg': HEX.test(opts.page.backgroundColor) ? opts.page.backgroundColor : '#ffffff',
-    '--log-font-family': platformFontFamily
-      ? `"${platformFontFamily}",${SYSTEM_FONTS['sans-serif']}`
-      : SYSTEM_FONTS[opts.page.fontFamily] || `"${opts.page.fontFamily.replace(/["\\]/g, '')}",${SYSTEM_FONTS['sans-serif']}`,
-    '--log-font-size': `${opts.page.fontSizePt}pt`,
-    '--log-line-height': String(opts.page.lineHeight),
+    ...logPageTypography(opts.page),
   };
   const rootAttrs: Record<string, string> = {};
   const tokens = opts.style?.tokens || {};
@@ -718,6 +734,8 @@ const walkDesignSection = (
   elements: LogElement[],
   complete: boolean,
   visit: { element: (e: LogElement) => void; message: (index: number) => void; started: () => void },
+  /** 被来源过滤移除的消息；其元素保持原顺序输出，但没有可依附的消息。 */
+  filteredAnchors: LogFilteredAnchor[] = [],
 ) => {
   const own = elements.filter((e) => e.anchor.sectionId === sectionId).slice().sort((a, b) => a.order - b.order);
   const byAnchor = new Map<string, LogElement[]>();
@@ -730,12 +748,26 @@ const walkDesignSection = (
   const pushElements = (key: string) => {
     for (const e of byAnchor.get(key) || []) visit.element(e);
   };
+  const filteredAfter = new Map<string, string[]>();
+  for (const { messageId, prevId } of filteredAnchors) {
+    const list = filteredAfter.get(prevId) || [];
+    list.push(messageId);
+    filteredAfter.set(prevId, list);
+  }
+  const pushFiltered = (prevId: string) => {
+    for (const id of filteredAfter.get(prevId) || []) {
+      pushElements(`${id}:before`);
+      pushElements(`${id}:after`);
+    }
+  };
   pushElements('sectionStart');
   visit.started();
+  pushFiltered('');
   messageIds.forEach((id, index) => {
     pushElements(`${id}:before`);
     visit.message(index);
     pushElements(`${id}:after`);
+    pushFiltered(id);
   });
   if (complete) pushElements('sectionEnd');
   return own;
@@ -755,14 +787,17 @@ export const composeDesignSection = (
   contentOverrides?: Record<string, string>,
   /** 片段合并了多个频道。 */
   multiChannel = false,
+  filteredAnchors: LogFilteredAnchor[] = [],
 ): SectionComposition => {
   const nodes: RenderNode[] = [];
   const anchorStates = new Map<string, AnchorState>();
   const toc: TocEntry[] = [];
   let sectionMarker = 0;
+  const filteredIds = new Set(filteredAnchors.map((a) => a.messageId));
   const own = walkDesignSection(sectionId, messages.map((m) => m.message.id), elements, complete, {
     element: (e) => {
       const n = designElementToNode(e);
+      if (n.anchorMessageId && filteredIds.has(n.anchorMessageId)) n.anchorMessageId = undefined;
       nodes.push(n);
       anchorStates.set(e.id, 'attached');
       const entry = headingTocEntry(e, n);
@@ -771,7 +806,8 @@ export const composeDesignSection = (
     started: () => { sectionMarker = nodes.length; },
     message: (index) => {
       const source = messages[index];
-      const override = contentOverrides?.[source.message.id];
+      // 过滤后的正文已由服务端套用工程覆盖。
+      const override = source.presentation?.content ?? contentOverrides?.[source.message.id];
       const item = override === undefined || override === source.message.content ? source : { ...source, message: { ...source.message, content: override } };
       const cacheKey = `${item.version}:${item.capabilities.reorder ? 1 : 0}:${multiChannel ? 1 : 0}`;
       let cached = nodeCache.get(item.message.id);
@@ -782,7 +818,7 @@ export const composeDesignSection = (
       }
       nodes.push(cached.node);
     },
-  });
+  }, filteredAnchors);
   for (const e of own) {
     if (!anchorStates.has(e.id)) anchorStates.set(e.id, complete ? 'orphaned' : 'unloaded');
   }
@@ -800,6 +836,7 @@ export const designSectionToc = (
   sectionTitle: string,
   messageIds: string[],
   elements: LogElement[],
+  filteredAnchors: LogFilteredAnchor[] = [],
 ): TocEntry[] => {
   const toc: TocEntry[] = [];
   const ids: string[] = [];
@@ -813,7 +850,7 @@ export const designSectionToc = (
     },
     started: () => { sectionMarker = ids.length; },
     message: (index) => { ids.push(messageIds[index]); },
-  });
+  }, filteredAnchors);
   const firstId = ids[sectionMarker] || ids[0];
   if (firstId) toc.unshift({ targetId: firstId, text: sectionTitle, level: 1 });
   return toc;

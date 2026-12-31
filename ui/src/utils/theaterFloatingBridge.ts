@@ -1,3 +1,5 @@
+import { normalizeWebPresentation, type WebPresentation } from '../features/web-presentation/webPresentation';
+
 export const THEATER_FLOATING_TAKEOVER_REQUEST = 'sealchat:theater-floating-takeover-request:v1' as const;
 export const THEATER_FLOATING_TAKEOVER_ACK = 'sealchat:theater-floating-takeover-ack:v1' as const;
 export const CHAT_FLOATING_TAKEOVER_REQUEST = 'sealchat:chat-floating-takeover-request:v1' as const;
@@ -9,8 +11,8 @@ export interface TheaterFloatingResource {
   key: string;
   url: string;
   title: string;
-  presentation?: {
-    chrome?: 'default' | 'minimal';
+  /** background / bleedPercent / interaction 只对频道控件与网页窗口生效。 */
+  presentation?: WebPresentation & {
     minimized?: boolean;
     avatarUrl?: string;
     width?: number;
@@ -259,6 +261,13 @@ export const requestChatFloatingTakeover = (
   });
 };
 
+// 归一化后仍保留的字段才是合法值。
+const validWebPresentation = (value: WebPresentation) => {
+  const normalized = normalizeWebPresentation(value);
+  return (['background', 'chrome', 'bleedPercent', 'interaction'] as const)
+    .every(key => value[key] === undefined || normalized[key] === value[key]);
+};
+
 export const isTheaterFloatingTakeoverRequest = (
   value: unknown,
 ): value is TheaterFloatingTakeoverRequest => {
@@ -269,7 +278,7 @@ export const isTheaterFloatingTakeoverRequest = (
   const validPresentation = presentation === undefined || (
     !!presentation
     && typeof presentation === 'object'
-    && (presentation.chrome === undefined || presentation.chrome === 'default' || presentation.chrome === 'minimal')
+    && validWebPresentation(presentation)
     && (presentation.minimized === undefined || typeof presentation.minimized === 'boolean')
     && (presentation.avatarUrl === undefined || typeof presentation.avatarUrl === 'string')
     && (presentation.width === undefined || (typeof presentation.width === 'number' && Number.isFinite(presentation.width)))

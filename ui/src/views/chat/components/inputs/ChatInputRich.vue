@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, shallowRef, reactive } from 'vue';
+import { ref, computed, inject, watch, onMounted, onBeforeUnmount, nextTick, shallowRef, reactive } from 'vue';
 import { useMessage } from 'naive-ui';
 import type { MentionOption } from 'naive-ui';
 import type { Editor } from '@tiptap/vue-3';
@@ -7,7 +7,8 @@ import type { JSONContent } from '@tiptap/core';
 import { NodeSelection, Plugin, TextSelection } from 'prosemirror-state';
 import { loadTipTapBundle } from '@/utils/tiptap-loader';
 import { listPlatformFonts } from '@/services/font/platformFontApi';
-import { ensurePlatformFontLoaded } from '@/services/font/platformFontRegistry';
+import { ensureEditorPlatformFont, ensurePlatformFontAssetLoaded } from '@/services/font/platformFontRegistry';
+import { singleFontFamily, uniquePlatformFontIds } from '@/services/font/fontUtils';
 import { createPlatformFontSelectPreviewController } from '@/services/font/platformFontSelectPreview';
 import { useChatStore } from '@/stores/chat';
 import { useIFormStore } from '@/stores/iform';
@@ -38,6 +39,9 @@ import {
   type PerformanceEnterMode,
 } from '@/utils/tiptap-performance-mark';
 import type { PerformanceCommandType } from '@/utils/tiptap-performance-node';
+import { normalizeTextEffectTemplateId } from '@/utils/text-effect-template-id';
+import { textEffectTemplates, textEffectWorldKey } from '@/features/text-effect-template';
+import { createTextEffectPreviewPlugin } from '@/features/text-effect-template/editor';
 import PerformanceEffectPreview from './PerformanceEffectPreview.vue';
 import TableMenu from '@/components/rich-text/TableMenu.vue';
 import { MessageCircle } from '@vicons/tabler';
@@ -737,14 +741,24 @@ const rubyRtFontId = ref<string | null>(null);
 const rubyBaseFontSizeInput = ref('');
 const rubyRtFontSizeInput = ref('');
 const performanceEffect = ref<PerformanceEffect | null>(null);
+const performanceCustomEffect = ref<string | null>(null);
+const performanceTemplateWorld = inject(textEffectWorldKey, null);
+void textEffectTemplates.useWorld(performanceTemplateWorld?.value);
+const performanceTemplateGroups = computed(() => {
+  const templates = textEffectTemplates.list('inline', performanceTemplateWorld?.value);
+  return [
+    { label: '平台特效', templates: templates.filter(({ scopeType }) => scopeType === 'platform') },
+    { label: '世界特效', templates: templates.filter(({ scopeType }) => scopeType === 'world') },
+  ].filter((group) => group.templates.length);
+});
 const performanceEnterMode = ref<PerformanceEnterMode>('normal');
 const performanceEnterSpeed = ref(5);
 const performanceToneIntensity = ref(0);
 const performanceCommandType = ref<PerformanceCommandType>('delay');
 const performanceCommandValue = ref('500');
 const performancePreviewHover = ref<{
-  kind: 'enter' | 'effect'
-  value: PerformanceEnterMode | PerformanceEffect | null
+  kind: 'enter' | 'effect' | 'custom'
+  value: PerformanceEnterMode | PerformanceEffect | string | null
 } | null>(null);
 const appliedPerformancePreviewAttrs = ref<PerformanceMarkAttrs>({
   effect: null,
@@ -752,6 +766,7 @@ const appliedPerformancePreviewAttrs = ref<PerformanceMarkAttrs>({
   enterSpeed: 5,
   toneIntensity: 0,
   scale: null,
+  customEffectId: null,
 });
 
 watch(linkModalShow, (visible) => {
@@ -848,11 +863,14 @@ const pendingPerformancePreviewAttrs = computed<PerformanceMarkAttrs>(() => ({
   enterSpeed: clampPerformanceEnterSpeed(performanceEnterSpeed.value),
   toneIntensity: clampPerformanceToneIntensity(performanceToneIntensity.value),
   scale: null,
+  customEffectId: performancePreviewHover.value?.kind === 'custom'
+    ? performancePreviewHover.value.value
+    : performanceCustomEffect.value,
 }));
 
 const setPerformancePreviewHover = (
-  kind: 'enter' | 'effect',
-  value: PerformanceEnterMode | PerformanceEffect | null,
+  kind: 'enter' | 'effect' | 'custom',
+  value: PerformanceEnterMode | PerformanceEffect | string | null,
 ) => {
   if (isMobile.value) {
     return;
@@ -1255,6 +1273,7 @@ const closePerformancePopoverAfterSubmit = () => {
 const syncPerformanceControlsFromSelection = () => {
   const attrs = (editor.value?.getAttributes('performance') || {}) as Record<string, any>;
   performanceEffect.value = normalizePerformanceEffect(attrs.effect);
+  performanceCustomEffect.value = normalizeTextEffectTemplateId(attrs.customEffectId);
   const enterMode = normalizePerformanceEnterMode(attrs.enterMode);
   const enterSpeed = Number(attrs.enterSpeed);
   const toneIntensity = Number(attrs.toneIntensity);
@@ -1264,6 +1283,7 @@ const syncPerformanceControlsFromSelection = () => {
     enterSpeed: Number.isFinite(enterSpeed) ? clampPerformanceEnterSpeed(enterSpeed) : 5,
     toneIntensity: Number.isFinite(toneIntensity) ? clampPerformanceToneIntensity(toneIntensity) : 0,
     scale: normalizePerformanceScale(attrs.scale),
+    customEffectId: normalizeTextEffectTemplateId(attrs.customEffectId),
   };
   if (enterMode) {
     performanceEnterMode.value = enterMode;
@@ -1316,6 +1336,7 @@ watch([performancePopoverShow, isMobile], ([visible, mobile], _, onCleanup) => {
 });
 
 const openPerformancePopover = () => {
+  void textEffectTemplates.ensure(performanceTemplateWorld?.value);
   closeToolbarPopovers();
   rememberEditorSelection();
   syncPerformanceControlsFromSelection();
@@ -1379,7 +1400,7 @@ const getSelectedTextBlockRanges = (selection = getSelectionSnapshot()) => {
 };
 
 const hasPerformanceAttrs = (attrs: Record<string, unknown>) => (
-  ['effect', 'enterMode', 'enterSpeed', 'toneIntensity', 'scale']
+  ['effect', 'enterMode', 'enterSpeed', 'toneIntensity', 'scale', 'customEffectId']
     .some((key) => attrs[key] != null && attrs[key] !== '')
 );
 
@@ -1436,6 +1457,7 @@ const updatePerformanceMarksInRange = (
       ? clampPerformanceToneIntensity(Number(attrs.toneIntensity))
       : 0,
     scale: normalizePerformanceScale(attrs.scale),
+    customEffectId: normalizeTextEffectTemplateId(attrs.customEffectId),
   };
   return true;
 };
@@ -1486,6 +1508,7 @@ const applyPerformanceEffectToSelection = () => {
   updatePerformanceMarksInRange(selection.from, selection.to, (attrs) => ({
     ...attrs,
     effect: performanceEffect.value,
+    customEffectId: performanceCustomEffect.value,
   }));
   closePerformancePopoverAfterSubmit();
 };
@@ -1505,8 +1528,10 @@ const clearPerformanceEffectFromSelection = () => {
   updatePerformanceMarksInRange(selection.from, selection.to, (attrs) => ({
     ...attrs,
     effect: null,
+    customEffectId: null,
   }));
   performanceEffect.value = null;
+  performanceCustomEffect.value = null;
   closePerformancePopoverAfterSubmit();
 };
 
@@ -1759,13 +1784,20 @@ const initEditor = async () => {
     const PlatformFontTextStyle = Extension.create({
       name: 'platformFontTextStyle',
       addGlobalAttributes() {
+        // TextStyle 会合并嵌套 span 的 CSS，但不会合并平台字体标记。内层换字体时不能沿用外层 ID。
+        const fontSource = (element: HTMLElement) => {
+          const source = element.closest<HTMLElement>(':is(span,mark):is([data-platform-font-id],[data-platform-font-family])');
+          if (!source || source === element) return element;
+          const family = source.style.fontFamily || source.dataset.platformFontFamily;
+          return !element.style.fontFamily || element.style.fontFamily === family ? source : element;
+        };
         return [
           {
             types: ['textStyle'],
             attributes: {
               fontAssetId: {
                 default: null,
-                parseHTML: (element: HTMLElement) => element.getAttribute('data-platform-font-id'),
+                parseHTML: (element: HTMLElement) => fontSource(element).getAttribute('data-platform-font-id'),
                 renderHTML: (attributes: Record<string, any>) => {
                   if (!attributes.fontAssetId) return {};
                   return { 'data-platform-font-id': attributes.fontAssetId };
@@ -1773,7 +1805,7 @@ const initEditor = async () => {
               },
               platformFontFamily: {
                 default: null,
-                parseHTML: (element: HTMLElement) => element.getAttribute('data-platform-font-family'),
+                parseHTML: (element: HTMLElement) => fontSource(element).getAttribute('data-platform-font-family'),
                 renderHTML: (attributes: Record<string, any>) => {
                   if (!attributes.platformFontFamily) return {};
                   return { 'data-platform-font-family': attributes.platformFontFamily };
@@ -1781,7 +1813,10 @@ const initEditor = async () => {
               },
               fontFamily: {
                 default: null,
-                parseHTML: (element: HTMLElement) => element.style.fontFamily || element.getAttribute('data-platform-font-family'),
+                parseHTML: (element: HTMLElement) => {
+                  const source = fontSource(element);
+                  return element.style.fontFamily || source.style.fontFamily || source.getAttribute('data-platform-font-family');
+                },
                 renderHTML: (attributes: Record<string, any>) => {
                   if (!attributes.fontFamily) return {};
                   return { style: `font-family: ${attributes.fontFamily}` };
@@ -1828,6 +1863,23 @@ const initEditor = async () => {
                 renderHTML: () => ({}),
               },
             },
+          },
+        ];
+      },
+    });
+
+    // 聊天渲染会把字体和高亮合到一个 mark，仍需由 Highlight 解析背景色。
+    const PlatformTextStyle = TextStyle.extend({
+      parseHTML() {
+        return [
+          ...(this.parent?.() ?? []),
+          {
+            tag: 'mark, span[data-platform-font-id]:not([style]):not([data-ruby-text])',
+            consuming: false,
+            getAttrs: (element: HTMLElement) => (
+              element.style.fontFamily || element.style.fontSize
+              || element.matches('[data-platform-font-id],[data-platform-font-family],[data-font-size]')
+            ) ? {} : false,
           },
         ];
       },
@@ -1931,7 +1983,7 @@ const initEditor = async () => {
             },
           },
         }),
-        TextStyle,
+        PlatformTextStyle,
         TableKit.configure({ table: { resizable: true, cellMinWidth: 80 } }),
         PlatformFontTextStyle,
         Color,
@@ -1940,7 +1992,9 @@ const initEditor = async () => {
         }),
         Spoiler,
         Ruby,
-        Performance,
+        Performance.extend({
+          addProseMirrorPlugins: () => [createTextEffectPreviewPlugin(performanceTemplateWorld?.value)],
+        }),
         PerformanceCommand,
         MessageAction,
         TextAlign.configure({
@@ -2014,7 +2068,8 @@ const initEditor = async () => {
           return false;
         },
       },
-      onUpdate: ({ editor: ed }) => {
+      onUpdate: ({ editor: ed, transaction }) => {
+        if (transaction.getMeta('paste')) loadDocumentFonts();
         const json = ed.getJSON();
         const serializedJson = serializeMentionNodesToTokens(json);
         const jsonString = JSON.stringify(serializedJson);
@@ -2056,6 +2111,7 @@ const initEditor = async () => {
           return;
         }
         ed.commands.setContent(parseIncomingRichContent(props.modelValue), SILENT_SET_CONTENT_OPTIONS);
+        loadDocumentFonts();
         bumpEditorStateVersion();
       },
     }) as unknown as Editor;
@@ -2088,6 +2144,7 @@ watch(() => props.modelValue, (newValue) => {
     }
 
     editor.value.commands.setContent(normalizedIncoming, SILENT_SET_CONTENT_OPTIONS);
+    loadDocumentFonts();
     bumpEditorStateVersion();
   } catch {
     // ignore
@@ -2585,10 +2642,43 @@ const setTextColor = (color: string) => {
   textColorPopoverShow.value = false;
 };
 
+// 打开或粘贴内容时，工具栏只会预载光标处的字体。其余字体也需注册，但不改写文档。
+const loadDocumentFonts = () => {
+  const ed = editor.value;
+  if (!ed || ed.isDestroyed || !platformFonts.value.length) return;
+  const names = uniquePlatformFontIds(platformFonts.value);
+  const explicit = new Set<string>();
+  const legacy = new Set<string>();
+  const add = (assetId: string | null, family: string | null) => {
+    if (assetId) explicit.add(assetId);
+    else {
+      const id = names.get(singleFontFamily(String(family || '')));
+      if (id) legacy.add(id);
+    }
+  };
+  ed.state.doc.descendants(node => {
+    for (const mark of node.marks) {
+      const attrs = mark.attrs;
+      if (mark.type.name === 'textStyle') {
+        add(attrs.fontAssetId, attrs.fontFamily);
+      } else if (mark.type.name === 'ruby') {
+        add(attrs.rubyFontAssetId, attrs.rubyFontFamily);
+        add(attrs.rubyBaseFontAssetId, attrs.rubyBaseFontFamily);
+        add(attrs.rubyRtFontAssetId, attrs.rubyRtFontFamily);
+      }
+    }
+  });
+  for (const font of platformFonts.value) {
+    if (explicit.has(font.id)) void ensureEditorPlatformFont(font).catch(() => undefined);
+    else if (legacy.has(font.id)) void ensurePlatformFontAssetLoaded(font).catch(() => undefined);
+  }
+};
+
 const refreshPlatformFonts = async () => {
   platformFontLoading.value = true;
   try {
     platformFonts.value = await listPlatformFonts();
+    loadDocumentFonts();
     primePlatformFontPreview(selectedPlatformFontId.value);
   } catch (error) {
     console.warn('加载平台字体失败', error);
@@ -2620,7 +2710,8 @@ const applyPlatformFont = async (fontId: string | null) => {
     message.warning('平台字体不存在或尚未加载');
     return;
   }
-  const family = await ensurePlatformFontLoaded(target.id, target.family);
+  await ensureEditorPlatformFont(target);
+  const family = target.family;
   runEditorCommandWithSelection((chain) => {
     chain.setMark('textStyle', {
       fontAssetId: target.id,
@@ -3113,6 +3204,7 @@ const confirmRuby = () => {
       from: insertFrom,
       to: insertFrom + baseText.length,
     }).setMark('ruby', buildRubyMarkAttrs(normalizedRubyText)).run();
+    loadDocumentFonts();
     rememberEditorSelection();
     bumpEditorStateVersion();
     closeRubyModal();
@@ -3130,6 +3222,7 @@ const confirmRuby = () => {
     return;
   }
 
+  if (normalizedRubyText) loadDocumentFonts();
   rememberEditorSelection();
   bumpEditorStateVersion();
   closeRubyModal();
@@ -3661,6 +3754,23 @@ defineExpose({
                     @click="performanceEffect = option.value"
                   >{{ option.label }}</button>
                 </div>
+                <template v-for="group in performanceTemplateGroups" :key="group.label">
+                  <div class="tiptap-performance-panel__label">{{ group.label }}</div>
+                  <div class="tiptap-performance-panel__chips">
+                    <button
+                      v-for="template in group.templates"
+                      :key="template.id"
+                      type="button"
+                      class="tiptap-performance-chip tiptap-performance-chip--template"
+                      :class="{ 'is-active': performanceCustomEffect === template.id }"
+                      :aria-pressed="performanceCustomEffect === template.id"
+                      :title="template.name"
+                      @pointerenter="setPerformancePreviewHover('custom', template.id)"
+                      @pointerleave="clearPerformancePreviewHover"
+                      @click="performanceCustomEffect = performanceCustomEffect === template.id ? null : template.id"
+                    >{{ template.name }}</button>
+                  </div>
+                </template>
                 <n-space size="small">
                   <n-button size="tiny" type="primary" @click="applyPerformanceEffectToSelection">应用文字效果到选区</n-button>
                   <n-button size="tiny" secondary @click="clearPerformanceEffectFromSelection">清除选区文字效果</n-button>
@@ -4325,6 +4435,23 @@ defineExpose({
                       @click="performanceEffect = option.value"
                     >{{ option.label }}</button>
                   </div>
+                  <template v-for="group in performanceTemplateGroups" :key="group.label">
+                    <div class="tiptap-performance-panel__label">{{ group.label }}</div>
+                    <div class="tiptap-performance-panel__chips">
+                      <button
+                        v-for="template in group.templates"
+                        :key="template.id"
+                        type="button"
+                        class="tiptap-performance-chip tiptap-performance-chip--template"
+                        :class="{ 'is-active': performanceCustomEffect === template.id }"
+                        :aria-pressed="performanceCustomEffect === template.id"
+                        :title="template.name"
+                        @pointerenter="setPerformancePreviewHover('custom', template.id)"
+                        @pointerleave="clearPerformancePreviewHover"
+                        @click="performanceCustomEffect = performanceCustomEffect === template.id ? null : template.id"
+                      >{{ template.name }}</button>
+                    </div>
+                  </template>
                   <n-space size="small">
                     <n-button size="tiny" type="primary" @click="applyPerformanceEffectToSelection">应用文字效果到选区</n-button>
                     <n-button size="tiny" secondary @click="clearPerformanceEffectFromSelection">清除选区文字效果</n-button>
@@ -5143,6 +5270,13 @@ defineExpose({
   padding: 0.35rem 0.65rem;
   font-size: 0.75rem;
   cursor: pointer;
+}
+
+.tiptap-performance-chip--template {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tiptap-performance-chip.is-active {

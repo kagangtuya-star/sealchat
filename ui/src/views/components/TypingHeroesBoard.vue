@@ -58,6 +58,11 @@ const calendarOpen = ref(false)
 const calendarRoot = ref<HTMLElement | null>(null)
 const timezone = computed(() => typingHeroesTimezone(now.value))
 const timezoneKey = computed(() => JSON.stringify(timezone.value))
+let calendarRequests = new AbortController()
+watch([calendarOpen, scope, timezoneKey], () => {
+  calendarRequests.abort()
+  calendarRequests = new AbortController()
+})
 const { failed: activeDaysFailed, refresh: refreshActiveDays } = useCalendarActiveDays({
   root: calendarRoot,
   enabled: () => calendarOpen.value && period.value === 'day',
@@ -66,7 +71,7 @@ const { failed: activeDaysFailed, refresh: refreshActiveDays } = useCalendarActi
   canLoad: month => month >= '0001-01' && month <= today.value.slice(0, 7),
   load: (month, context) => {
     const query: TypingHeroesTimezone & { scope: TypingHeroesScope } = JSON.parse(context)
-    return fetchTypingHeroesActiveDays(month, query.scope, query)
+    return fetchTypingHeroesActiveDays(month, query.scope, query, calendarRequests.signal)
   },
 })
 const calendarId = useId()
@@ -78,7 +83,7 @@ const loading = ref(true)
 const loadError = ref('')
 const publicSaving = ref(false)
 
-let boardSeq = 0
+let boardRequest: AbortController | undefined
 
 function savePrefs() {
   try {
@@ -91,7 +96,9 @@ function savePrefs() {
 }
 
 async function loadBoard() {
-  const seq = ++boardSeq
+  boardRequest?.abort()
+  boardRequest = new AbortController()
+  const { signal } = boardRequest
   loading.value = true
   loadError.value = ''
   try {
@@ -100,15 +107,15 @@ async function loadBoard() {
       anchor: selectedDate.value,
       metric: metric.value,
       scope: scope.value,
-    }, timezone.value)
-    if (seq !== boardSeq) return
+    }, timezone.value, signal)
+    if (signal.aborted) return
     board.value = data
   } catch {
-    if (seq !== boardSeq) return
+    if (signal.aborted) return
     board.value = null
     loadError.value = t('inputStats.heroes.loadFailed')
   } finally {
-    if (seq === boardSeq) loading.value = false
+    if (!signal.aborted) loading.value = false
   }
 }
 
@@ -168,7 +175,10 @@ watch([period, periodStart, metric, scope, timezoneKey], () => {
 })
 
 onMounted(loadBoard)
-onBeforeUnmount(() => { boardSeq++ })
+onBeforeUnmount(() => {
+  boardRequest?.abort()
+  calendarRequests.abort()
+})
 
 // === 展示 ===
 const metricLabel = (m: TypingHeroesMetric) => t(`inputStats.heroes.metrics.${m}`)

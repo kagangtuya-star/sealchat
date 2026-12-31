@@ -10,7 +10,7 @@ export interface InternalSurfaceLinkParams {
   id: string;
   worldId: string;
   channelId: string;
-  /** 小剧场的局部展示选项，不参与资源身份。 */
+  /** 局部展示选项，不参与资源身份：页面外壳背景透明。小剧场总是写出该参数，其他类型仅在透明时写出。 */
   transparent?: boolean;
   full?: boolean;
   dialogueOnly?: boolean;
@@ -57,6 +57,8 @@ export function generateInternalSurfaceLink(
     search.set('transparent', mode.transparent ? '1' : '0');
     search.set('full', mode.full ? '1' : '0');
     if (mode.dialogueOnly) search.set('dialogueOnly', '1');
+  } else if (params.transparent) {
+    search.set('transparent', '1');
   }
   return `${prefix}/internal/${encodeURIComponent(params.type)}/${encodeURIComponent(params.id)}?${search.toString()}`;
 }
@@ -130,7 +132,7 @@ export function parseInternalSurfaceLink(value: string): InternalSurfaceLinkPara
         transparent: search.get('transparent') === '1',
         full: search.get('full') === '1',
         dialogueOnly: search.get('dialogueOnly') === '1',
-      }) : {}),
+      }) : search.get('transparent') === '1' ? { transparent: true } : {}),
     };
   } catch {
     return null;

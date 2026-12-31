@@ -1,7 +1,7 @@
 // 后台 PDF Render Surface：由服务端 Render Session 在回环地址提供，只读取本 chunk 的受控 payload 与资源。
 // 组装、模板、分页、字体规划全部复用正常 LOG 预览的实现（logRenderer / logFrameRuntime / logAssetLoader），
 // 本文件只负责把多个章节片段按顺序排进同一文档、续接页码并补全跨片段目录页码。
-import type { LogDesignMessage, LogDraft, LogElement, LogStylePackage } from '@/types/log';
+import type { LogDesignMessage, LogDraft, LogElement, LogFilteredAnchor, LogStylePackage } from '@/types/log';
 import type { PlatformFontAsset, PlatformFontSubsetManifest } from '@/services/font/platformFontTypes';
 import {
   buildFrameDocument,
@@ -26,11 +26,14 @@ export interface LogPdfPart {
   messages: LogDesignMessage[];
   /** 仅分段章节提供：整章消息顺序，用于计算整章目录。 */
   sectionMessageIds?: string[];
+  /** 整个来源片段中被过滤移除、但仍有元素锚定的消息。 */
+  filteredAnchors?: LogFilteredAnchor[];
 }
 
 export interface LogPdfChapterSection {
   sectionId: string;
   messageIds: string[];
+  filteredAnchors?: LogFilteredAnchor[];
 }
 
 export interface LogPdfPayload {
@@ -44,11 +47,15 @@ export interface LogPdfPayload {
   /** 服务端汇总的跨 chunk 目录页码（全局页码）。 */
   tocPages?: Record<string, number>;
   font?: { id: string; meta?: PlatformFontAsset; manifest?: PlatformFontSubsetManifest } | null;
+  bodyFonts?: Array<{ id: string; meta: PlatformFontAsset; manifest?: PlatformFontSubsetManifest }>;
 }
 
 export interface LogPdfReport {
   status: 'ready';
   pageCount: number;
+  prepareMs: number;
+  fontWaitMs: number;
+  layoutMs: number;
   /** 本 chunk 中可能被目录引用的节点（元素节点与各片段首节点）的全局起始页。 */
   nodePages: Record<string, number>;
   /** 本 chunk 目录中仍无法确定页码的目标。 */
@@ -76,6 +83,8 @@ export const partElements = (part: LogPdfPart, elements: LogElement[]): LogEleme
   const ids = new Set(part.messages.map((m) => m.message.id));
   const first = part.slice === 0;
   const last = part.slice === part.sliceCount - 1;
+  // 锚定消息被过滤时，元素归属其前一条可见消息所在的切段。
+  for (const a of part.filteredAnchors || []) if (a.prevId ? ids.has(a.prevId) : first) ids.add(a.messageId);
   return elements.filter((e) => {
     if (e.anchor.sectionId !== part.sectionId) return false;
     const anchor = e.anchor;
@@ -102,7 +111,7 @@ export const buildPartDocuments = (payload: LogPdfPayload): LogPdfPartBuild[] =>
   const views = chapterViews(draft);
   const chapterKeys = new Map(views.flatMap((v) => v.sections.map((s) => [s.id, v.key] as const)));
   const viewsByKey = new Map(views.map((v) => [v.key, v] as const));
-  const chapterMessageIds = new Map((payload.chapterSections || []).map((s) => [s.sectionId, s.messageIds] as const));
+  const chapterMessages = new Map((payload.chapterSections || []).map((s) => [s.sectionId, s] as const));
   // 频道标识：名称取自消息携带的频道协议数据，颜色与自定义名称来自 channelMarks。
   const multiSections = new Set(draft.sections.filter((s) => isMultiChannel(s.source)).map((s) => s.id));
   const channelNames = new Map<string, string>();
@@ -124,16 +133,16 @@ export const buildPartDocuments = (payload: LogPdfPayload): LogPdfPartBuild[] =>
     const title = titles.get(parts[0].sectionId) || '';
     const compositions = parts.map((part) => {
       const elements = partElements(part, draft.elements);
-      const comp = composeDesignSection(part.sectionId, title, part.messages, elements, part.slice === part.sliceCount - 1, new Map(), draft.messageContentOverrides, multiSections.has(part.sectionId));
+      const comp = composeDesignSection(part.sectionId, title, part.messages, elements, part.slice === part.sliceCount - 1, new Map(), draft.messageContentOverrides, multiSections.has(part.sectionId), part.filteredAnchors);
       const toc = part.sliceCount > 1 && part.sectionMessageIds
-        ? designSectionToc(part.sectionId, title, part.sectionMessageIds, draft.elements)
+        ? designSectionToc(part.sectionId, title, part.sectionMessageIds, draft.elements, part.filteredAnchors)
         : comp.toc;
       return { nodes: comp.nodes, toc };
     });
     const chapterKey = chapterKeys.get(parts[0].sectionId);
     const chapter = chapterKey ? viewsByKey.get(chapterKey) : undefined;
-    const fullChapterToc = chapter && chapter.sections.every((s) => chapterMessageIds.has(s.id))
-      ? chapter.sections.map((s) => designSectionToc(s.id, title, chapterMessageIds.get(s.id)!, draft.elements))
+    const fullChapterToc = chapter && chapter.sections.every((s) => chapterMessages.has(s.id))
+      ? chapter.sections.map((s) => designSectionToc(s.id, title, chapterMessages.get(s.id)!.messageIds, draft.elements, chapterMessages.get(s.id)!.filteredAnchors))
       : null;
     const tocSources = fullChapterToc || compositions.map((comp) => comp.toc);
     const chapterEntry = tocSources.find((toc) => toc.length)?.[0];
@@ -170,12 +179,15 @@ export const renderChunk = async (
   port: LogPdfLayoutPort,
   dom: LogPdfDom,
 ): Promise<LogPdfReport> => {
+  const started = performance.now();
   const built = buildPartDocuments(payload);
   if (!built.length) throw new Error('渲染内容为空');
   const merged: FrameDocument = { ...built[0].doc, blocks: built.flatMap((b) => b.doc.blocks) };
   const tokens = Array.from(new Set(built.flatMap((b) => b.assetTokens)));
   const prepared = await loader.prepare(merged, tokens, port.hasAsset);
   await port.provideAssets(prepared.assets);
+  const preparedAt = performance.now();
+  let fontWaitMs = 0;
   const css = prepared.doc.css;
 
   let pageStart = Math.max(1, Math.floor(payload.chunk.pageStart || 1));
@@ -186,10 +198,15 @@ export const renderChunk = async (
   const issues = Array.from(new Set(built.flatMap((b) => b.issues)));
   // 目录只会指向标题元素或章节首节点；只汇报这些节点，报告大小与消息数无关。
   const tocTargets = new Set(built.flatMap((b) => b.tocTargets));
+  let offset = 0;
   for (let i = 0; i < built.length; i++) {
-    const doc: FrameDocument = { ...built[i].doc, css, pageNumberStart: pageStart };
+    // prepare 也可能为旧正文恢复字体标记，按原片段边界取回处理后的块。
+    const blocks = prepared.doc.blocks.slice(offset, offset + built[i].doc.blocks.length);
+    offset += blocks.length;
+    const doc: FrameDocument = { ...built[i].doc, blocks, css, rootVars: prepared.doc.rootVars, pageNumberStart: pageStart };
     const result = await port.layout(doc, i + 1);
     if (!result) throw new Error('排版被中断');
+    fontWaitMs += result.fontWaitMs || 0;
     const count = dom.collectPages();
     if (count !== result.pageCount || count < 1) throw new Error('排版结果页数异常');
     for (const [id, pages] of Object.entries(result.map)) {
@@ -211,14 +228,20 @@ export const renderChunk = async (
     if (page && page > 0) cell.set(String(page));
     else if (!cell.current()) unresolved.add(cell.target);
   }
-  return { status: 'ready', pageCount: total, nodePages, unresolvedToc: Array.from(unresolved), warnings, missingAssets, issues };
+  return {
+    status: 'ready', pageCount: total, nodePages, unresolvedToc: Array.from(unresolved), warnings, missingAssets, issues,
+    prepareMs: Math.round(preparedAt - started), fontWaitMs,
+    layoutMs: Math.max(0, Math.round(performance.now() - preparedAt) - fontWaitMs),
+  };
 };
 
 /** Render Session 的受控取数端：所有字节都经由同源 asset 端点，服务端按白名单与 LOG 权限解析。 */
 export const createSessionAssetLoader = (payload: LogPdfPayload, base = '') => {
   const font = payload.font || null;
+  const bodyFonts = new Map((payload.bodyFonts || []).map(item => [item.id, item]));
   return createLogAssetLoader({
-    fontInfo: async (id) => (font && font.id === id ? { meta: font.meta, manifest: font.manifest } : {}),
+    listFonts: async () => Array.from(bodyFonts.values(), item => item.meta),
+    fontInfo: async (id) => (font?.id === id ? font : bodyFonts.get(id) || {}),
     fetchFont: async (token, _fontId, _chunk, signal) => {
       const r = await fetch(`${base}asset?t=${encodeURIComponent(token)}`, { signal, credentials: 'omit' });
       if (!r.ok) return null;

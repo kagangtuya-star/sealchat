@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import DOMPurify from 'dompurify';
 import { tiptapJsonToHtml } from '@/utils/tiptap-render';
 import { hasPerformanceContent, parsePerformanceInstructions } from '@/utils/tiptap-performance-parser';
 import { isAnimatedPerformanceEnterMode, resolvePerformanceEnterClassNames } from '@/utils/tiptap-performance-mark';
+import { textEffectTemplates, textEffectWorldKey } from '@/features/text-effect-template';
+import { createTextEffectChars, createTextEffectRoot, markTextEffect, prefersReducedMotion, prepareInlineTextEffects } from '@/features/text-effect-template/dom';
 import { createTwinLayerPlayback } from './twinLayerPlayback';
 import type { TwinLayerPlaybackChar } from './twinLayerPlayback';
+import '@/assets/performance-keyframes.css';
 
 const props = withDefaults(defineProps<{
   content: string
@@ -45,6 +48,15 @@ const overlayTextRef = ref<HTMLElement | null>(null);
 const mounted = ref(false);
 let trackingSegmentIndex = 0;
 
+// 自定义模板：底层文本是稳定实例，叠加层只在逐字播放期间承接已出现完的片段。
+type TemplateHandle = ReturnType<typeof textEffectTemplates.attach>;
+type TemplateRun = { id: string; last: number; count: number; final: boolean };
+const templateWorld = inject(textEffectWorldKey, null);
+let baseTemplates: Array<{ root: HTMLElement; handle: TemplateHandle }> = [];
+let overlayTemplates: TemplateHandle[] = [];
+let overlayRun: { run: TemplateRun; text: HTMLElement; chars: HTMLElement[]; handle: TemplateHandle } | null = null;
+let reducedMotion = false;
+
 const debug = (event: string, detail?: Record<string, unknown>) => {
   if (!props.debugPlayback) return;
   console.info(`[theater-dialogue] player.${event}`, detail || {});
@@ -68,6 +80,26 @@ const instructions = computed(() => {
     return [];
   }
   return parsePerformanceInstructions(doc);
+});
+
+const templateRuns = computed(() => {
+  const runs = new Map<number, TemplateRun>();
+  let current: TemplateRun | null = null;
+  instructions.value.forEach((entry) => {
+    if (current) current.final = false;
+    if (entry.type === 'command') return;
+    const id = entry.type === 'char' ? entry.effects.customEffectId : undefined;
+    if (entry.type !== 'char' || !id) {
+      current = null;
+      return;
+    }
+    if (current?.id !== id) current = { id, last: entry.index, count: 0, final: true };
+    current.last = entry.index;
+    current.final = true;
+    if (entry.char.trim()) current.count += 1;
+    runs.set(entry.index, current);
+  });
+  return runs;
 });
 
 const hasBlurBackdrop = computed(() => instructions.value.some((entry) => (
@@ -101,11 +133,20 @@ const syncDom = () => {
   root.classList.toggle('is-completed', visualCompleted);
   root.classList.toggle('has-blur-backdrop', hasBlurBackdrop.value);
   root.classList.toggle('has-hidden-backdrop', hasHiddenBackdrop.value);
+  if (visualCompleted) stopOverlayTemplates();
+  baseTemplates.forEach(({ handle }) => handle.play(visualCompleted && !reducedMotion));
+};
+
+const stopOverlayTemplates = () => {
+  overlayTemplates.forEach((handle) => handle.stop());
+  overlayTemplates = [];
 };
 
 const clearOverlayDom = () => {
   visibleText.value = '';
   trackingSegmentIndex = 0;
+  stopOverlayTemplates();
+  overlayRun = null;
   if (overlayTextRef.value) {
     overlayTextRef.value.textContent = '';
   }
@@ -149,6 +190,30 @@ const prepareBasePerformanceDom = () => {
     });
     renderedChars[renderedChars.length - 1]?.classList.add('twin-layer-message__base-char--tail');
   });
+  // v-html 只在内容变化时重建节点，旧实例随之失效。
+  baseTemplates = baseTemplates.filter(({ root: element, handle }) => {
+    if (element.isConnected) return true;
+    handle.stop();
+    return false;
+  });
+  prepareInlineTextEffects(root).forEach((instance) => {
+    baseTemplates.push({
+      root: instance.root,
+      handle: textEffectTemplates.attach({ ...instance, worldId: templateWorld?.value, still: true }),
+    });
+  });
+};
+
+/** 片段首字出现时建立实例，末字出现后才交给脚本；若播放随即结束则由底层实例接手。 */
+const beginTemplateRun = (host: HTMLElement, run: TemplateRun) => {
+  if (overlayRun?.run === run) return overlayRun;
+  const { root, text } = createTextEffectRoot();
+  const instance = markTextEffect({ kind: 'inline', id: run.id }, root, text, run.count);
+  const handle = textEffectTemplates.attach({ ...instance, worldId: templateWorld?.value, still: true });
+  overlayTemplates.push(handle);
+  host.appendChild(root);
+  overlayRun = { run, text, chars: instance.chars, handle };
+  return overlayRun;
 };
 
 const appendTextDecoration = (span: HTMLElement, value: string) => {
@@ -266,10 +331,13 @@ const applyVisualMarks = (span: HTMLElement, marks: TwinLayerPlaybackChar['marks
 
 const appendChar = (entry: TwinLayerPlaybackChar) => {
   visibleText.value += entry.char;
-  const host = overlayTextRef.value;
-  if (!host) {
+  const overlay = overlayTextRef.value;
+  if (!overlay) {
     return;
   }
+  const run = playback.value ? templateRuns.value.get(entry.index) : undefined;
+  const template = run && beginTemplateRun(overlay, run);
+  const host = template?.text ?? overlay;
   const span = document.createElement('span');
   span.className = 'twin-layer-message__char';
   applyVisualMarks(span, entry.marks);
@@ -293,9 +361,22 @@ const appendChar = (entry: TwinLayerPlaybackChar) => {
   if (Number.isFinite(Number(entry.effects.toneIntensity))) {
     span.style.setProperty('--performance-tone-intensity', String(Number(entry.effects.toneIntensity)));
   }
-  glyph.textContent = entry.char;
+  if (template) {
+    glyph.appendChild(createTextEffectChars(entry.char, [{ kind: 'inline', id: template.run.id }]));
+    const char = glyph.firstElementChild;
+    if (char instanceof HTMLElement) {
+      char.style.setProperty('--i', String(template.chars.length));
+      char.style.textDecoration = span.style.textDecoration;
+      template.chars.push(char);
+    }
+  } else {
+    glyph.textContent = entry.char;
+  }
   span.appendChild(glyph);
   host.appendChild(span);
+  if (template && entry.index === template.run.last && !template.run.final && !reducedMotion) {
+    template.handle.play(true);
+  }
 };
 
 const appendBreak = () => {
@@ -457,11 +538,16 @@ watch(() => props.charactersPerSecond, (charactersPerSecond) => {
 
 onMounted(() => {
   mounted.value = true;
+  reducedMotion = prefersReducedMotion();
+  hostRef.value?.classList.toggle('sc-fx-still', reducedMotion);
   void nextTick(renderCurrentContent);
 });
 
 onBeforeUnmount(() => {
   disposePlayback();
+  stopOverlayTemplates();
+  baseTemplates.forEach(({ handle }) => handle.stop());
+  baseTemplates = [];
 });
 </script>
 
@@ -712,237 +798,5 @@ onBeforeUnmount(() => {
   display: inline !important;
   animation: none !important;
   transform: none !important;
-}
-
-@keyframes sc-performance-wave {
-  0%, 100% { transform: var(--performance-scale) translateY(0.04em) skewX(0deg) scaleY(1); }
-  18% { transform: var(--performance-scale) translateY(-0.06em) skewX(calc(var(--performance-tone-skew) * 0.04)) scaleY(1.01); }
-  38% { transform: var(--performance-scale) translateY(-0.22em) skewX(calc(var(--performance-tone-skew) * 0.1)) scaleY(1.04); }
-  58% { transform: var(--performance-scale) translateY(-0.12em) skewX(calc(var(--performance-tone-skew) * 0.05)) scaleY(1.02); }
-  78% { transform: var(--performance-scale) translateY(0.12em) skewX(calc(var(--performance-tone-skew) * -0.09)) scaleY(0.97); }
-}
-
-@keyframes sc-performance-shake {
-  0%, 100% { transform: var(--performance-scale) translateX(0); }
-  25% { transform: var(--performance-scale) translateX(-0.04em); }
-  75% { transform: var(--performance-scale) translateX(0.04em); }
-}
-
-@keyframes sc-performance-rainbow {
-  0% { color: #ef4444; }
-  25% { color: #f59e0b; }
-  50% { color: #10b981; }
-  75% { color: #3b82f6; }
-  100% { color: #ef4444; }
-}
-
-@keyframes sc-performance-glitch {
-  0%, 100% {
-    transform: var(--performance-scale) translate(0) skewX(0deg);
-    text-shadow: none;
-    filter: brightness(var(--performance-tone-brightness));
-  }
-  16% {
-    transform: var(--performance-scale) translate(-0.05em, 0.01em) skewX(-6deg);
-    text-shadow:
-      0.05em 0 0 rgba(255, 59, 59, 0.72),
-      -0.03em 0 0 rgba(80, 180, 255, 0.72);
-  }
-  32% {
-    transform: var(--performance-scale) translate(0.04em, -0.02em) skewX(4deg);
-    text-shadow:
-      -0.06em 0 0 rgba(255, 59, 59, 0.78),
-      0.04em 0 0 rgba(80, 180, 255, 0.78);
-    filter: brightness(1.28) contrast(1.18);
-  }
-  48% {
-    transform: var(--performance-scale) translate(-0.02em, 0.03em) skewX(-3deg);
-    text-shadow:
-      0.02em -0.01em 0 rgba(255, 255, 255, 0.3),
-      -0.04em 0 0 rgba(255, 59, 59, 0.62);
-  }
-  64% {
-    transform: var(--performance-scale) translate(0.06em, 0) skewX(7deg);
-    text-shadow:
-      -0.07em 0 0 rgba(255, 59, 59, 0.86),
-      0.06em 0 0 rgba(80, 180, 255, 0.86),
-      0 0 0.24em rgba(255, 255, 255, 0.22);
-    filter: brightness(1.34) contrast(1.24);
-  }
-  82% {
-    transform: var(--performance-scale) translate(-0.03em, -0.01em) skewX(-5deg);
-    text-shadow:
-      0.04em 0 0 rgba(255, 59, 59, 0.74),
-      -0.05em 0 0 rgba(80, 180, 255, 0.74);
-  }
-}
-
-@keyframes sc-performance-blink {
-  0%, 14%, 32%, 100% { opacity: 1; filter: brightness(var(--performance-tone-brightness)); }
-  18% { opacity: 0.62; filter: brightness(calc(var(--performance-tone-brightness) * 0.9)); }
-  24% { opacity: 0.96; filter: brightness(calc(var(--performance-tone-brightness) * 1.04)); }
-  40%, 74% { opacity: 0.28; filter: brightness(calc(var(--performance-tone-brightness) * 0.82)); }
-  82% { opacity: 0.88; filter: brightness(calc(var(--performance-tone-brightness) * 1.06)); }
-}
-
-@keyframes sc-performance-enter-blur {
-  from { opacity: 0; filter: blur(8px); }
-  to { opacity: 1; filter: blur(0); }
-}
-
-@keyframes sc-performance-enter-typewriter {
-  0% {
-    opacity: 0;
-    transform: var(--performance-scale);
-    filter: brightness(var(--performance-tone-brightness));
-  }
-  100% {
-    opacity: 1;
-    transform: var(--performance-scale);
-    filter: brightness(var(--performance-tone-brightness));
-  }
-}
-
-@keyframes sc-performance-glow {
-  0%, 100% {
-    text-shadow: 0 0 0.1em color-mix(in srgb, currentColor 30%, transparent);
-  }
-  50% {
-    text-shadow:
-      0 0 0.16em color-mix(in srgb, currentColor 65%, transparent),
-      0 0 0.42em color-mix(in srgb, currentColor 35%, transparent);
-  }
-}
-
-@keyframes sc-performance-pulse {
-  0%, 100% { opacity: 1; transform: var(--performance-scale) scale(1); }
-  50% { opacity: 0.8; transform: var(--performance-scale) scale(1.06); }
-}
-
-@keyframes sc-performance-float {
-  0%, 100% { transform: var(--performance-scale) translate(0, 0); }
-  25% { transform: var(--performance-scale) translate(0.02em, -0.06em); }
-  50% { transform: var(--performance-scale) translate(0, -0.12em); }
-  75% { transform: var(--performance-scale) translate(-0.02em, -0.06em); }
-}
-
-@keyframes sc-performance-sway {
-  0%, 100% { transform: var(--performance-scale) translateX(0) rotate(0deg); }
-  25% { transform: var(--performance-scale) translate(0.015em, -0.02em) rotate(2deg); }
-  50% { transform: var(--performance-scale) translateX(0) rotate(0deg); }
-  75% { transform: var(--performance-scale) translate(-0.015em, -0.02em) rotate(-2deg); }
-}
-
-@keyframes sc-performance-heartbeat {
-  0%, 55%, 100% { transform: var(--performance-scale) scale(1); }
-  8% { transform: var(--performance-scale) scale(1.12); }
-  14% { transform: var(--performance-scale) scale(1); }
-  22% { transform: var(--performance-scale) scale(1.07); }
-  30% { transform: var(--performance-scale) scale(1); }
-}
-
-@keyframes sc-performance-wobble {
-  0%, 100% { transform: var(--performance-scale) rotate(0deg) scale(1, 1); }
-  20% { transform: var(--performance-scale) translateX(0.01em) rotate(-1.5deg) scale(1.04, 0.96); }
-  40% { transform: var(--performance-scale) translateY(-0.01em) rotate(1deg) scale(0.97, 1.05); }
-  60% { transform: var(--performance-scale) rotate(0deg) scale(1, 1); }
-  80% { transform: var(--performance-scale) translateX(-0.01em) rotate(1.5deg) scale(0.96, 1.04); }
-}
-
-@keyframes sc-performance-wobble-tail {
-  0%, 100% { transform: var(--performance-scale) rotate(0deg); }
-  20% { transform: var(--performance-scale) translateX(0.005em) rotate(-0.45deg); }
-  40% { transform: var(--performance-scale) translateY(-0.005em) rotate(0.35deg); }
-  60% { transform: var(--performance-scale) rotate(0deg); }
-  80% { transform: var(--performance-scale) translateX(-0.005em) rotate(0.45deg); }
-}
-
-@keyframes sc-performance-enter-fade {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-@keyframes sc-performance-enter-rise {
-  from { opacity: 0; transform: var(--performance-scale) translateY(0.5em); }
-  to { opacity: 1; transform: var(--performance-scale); }
-}
-
-@keyframes sc-performance-enter-drop {
-  0% { opacity: 0; transform: var(--performance-scale) translateY(-0.7em); }
-  65% { opacity: 1; transform: var(--performance-scale) translateY(0.06em); }
-  100% { opacity: 1; transform: var(--performance-scale); }
-}
-
-@keyframes sc-performance-enter-zoom {
-  0% { opacity: 0; transform: var(--performance-scale) scale(0.35); }
-  70% { opacity: 1; transform: var(--performance-scale) scale(1.08); }
-  100% { opacity: 1; transform: var(--performance-scale); }
-}
-
-/* 只位移字符本身，不改真实 letter-spacing，避免播放中整行重排。 */
-@keyframes sc-performance-enter-tracking {
-  from {
-    opacity: 0;
-    transform: var(--performance-scale) translateX(var(--performance-tracking-offset, 0.2em));
-  }
-  to { opacity: 1; transform: var(--performance-scale); }
-}
-
-@keyframes sc-performance-enter-flash {
-  0% { opacity: 0; }
-  18% { opacity: 1; text-shadow: 0 0 0.32em currentColor; }
-  36% { opacity: 0.25; }
-  56% { opacity: 1; }
-  74% { opacity: 0.7; }
-  100% { opacity: 1; }
-}
-
-@keyframes sc-performance-enter-glitch {
-  0% {
-    opacity: 0;
-    transform: var(--performance-scale) translateX(-0.14em) skewX(-14deg);
-  }
-  12% {
-    opacity: 1;
-    transform: var(--performance-scale) translateX(0.1em) skewX(10deg);
-    text-shadow:
-      -0.06em 0 0 rgba(255, 59, 59, 0.8),
-      0.06em 0 0 rgba(80, 180, 255, 0.8);
-  }
-  28% {
-    opacity: 0.35;
-    transform: var(--performance-scale) translate(-0.06em, 0.03em) skewX(-6deg);
-    text-shadow:
-      0.05em 0 0 rgba(255, 59, 59, 0.7),
-      -0.04em 0 0 rgba(80, 180, 255, 0.7);
-  }
-  44% {
-    opacity: 1;
-    transform: var(--performance-scale) translateX(0.05em);
-    text-shadow: 0 0 0 transparent;
-  }
-  62% {
-    opacity: 0.6;
-    transform: var(--performance-scale) translateX(-0.03em) skewX(4deg);
-  }
-  80%, 100% {
-    opacity: 1;
-    transform: var(--performance-scale);
-  }
-}
-
-@keyframes sc-performance-enter-slam {
-  0% {
-    opacity: 0;
-    transform: var(--performance-scale) scale(2.4);
-    animation-timing-function: cubic-bezier(.55, 0, 1, .45);
-  }
-  45% {
-    opacity: 1;
-    transform: var(--performance-scale) scale(0.9);
-    animation-timing-function: cubic-bezier(.2, .7, .4, 1);
-  }
-  70% { transform: var(--performance-scale) scale(1.05); }
-  100% { opacity: 1; transform: var(--performance-scale); }
 }
 </style>

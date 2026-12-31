@@ -63,18 +63,14 @@ const planVisualStep = (order: readonly string[], selected: ReadonlySet<string>,
   if (!step) return null;
   const next = applyBatchMovePlan(ids, step);
   const messageSet = new Set(messages);
-  const nextMessages = next.filter(id => messageSet.has(id));
-  // 空目标表示该组只跨越元素，不写消息排名；允许与真正重排的组一次提交。
-  const neighbor = new Map<string, string>();
-  let target = '';
-  for (const id of dir < 0 ? messages.slice().reverse() : messages) {
-    if (selected.has(id)) neighbor.set(id, target);
-    else target = id;
-  }
-  const groups = selectionRuns(nextMessages, selected).map(run => {
-    const targetMessageId = nextMessages[dir < 0 ? run.end + 1 : run.start - 1] || '';
-    return { messageIds: run.ids, targetMessageId: run.ids.every(id => neighbor.get(id) === targetMessageId) ? '' : targetMessageId };
-  });
+  const crossed = new Set(step.groups.map(g => g.targetMessageId));
+  // 能出现在可见节点中、但锚点消息不在窗口中的元素，来自被过滤的消息。
+  const filtered = (e: LogElement) => e.anchor.kind === 'message' && !messageSet.has(e.anchor.messageId);
+  const pinned = (e: LogElement) => filtered(e) && !crossed.has(`el-${e.id}`);
+  // 保留原可见分组。只跨元素的组不写消息排名，不能和相邻组一起跨过隐藏消息。
+  const groups = step.groups.map(({ messageIds, targetMessageId }) => ({
+    messageIds, targetMessageId: messageSet.has(targetMessageId) ? targetMessageId : '',
+  }));
   const byId = new Map(elements.filter(e => e.anchor.sectionId === sectionId).map(e => [`el-${e.id}`, e]));
   const positions = new Map(elements.map((e, i) => [e.id, i]));
   const placements: LogElementPlacement[] = [];
@@ -86,16 +82,22 @@ const planVisualStep = (order: readonly string[], selected: ReadonlySet<string>,
     const following = next[end];
     const bucket = next.slice(start, end).map(id => byId.get(id));
     if (bucket.some(e => !e)) return null;
-    const entries = bucket.filter((e): e is LogElement => !!e);
+    const all = bucket.filter((e): e is LogElement => !!e);
+    const firstPinned = all.findIndex(pinned);
+    const entries = firstPinned < 0 ? all : all.filter(e => !pinned(e));
+    if (!entries.length) { start = end; continue; }
     const left = (e: LogElement) => previous ? e.anchor.kind === 'message' && e.anchor.messageId === previous && e.anchor.side === 'after'
       : e.anchor.kind === 'sectionStart';
     const right = (e: LogElement) => following ? e.anchor.kind === 'message' && e.anchor.messageId === following && e.anchor.side === 'before'
       : e.anchor.kind === 'sectionEnd';
-    // 左邻的 after 桶始终先于右邻的 before 桶；选改锚最少的切分点。
+    // 左邻 after、未跨过的过滤锚点、右邻 before 依次排列。没有固定锚点时，
+    // 被跨过的过滤元素跟随移动段的边界，其余元素选改锚最少的切分点。
+    const minCut = firstPinned >= 0 ? firstPinned : Number(dir < 0 && filtered(entries[0]));
+    const maxCut = firstPinned >= 0 ? firstPinned : entries.length - Number(dir > 0 && filtered(entries[entries.length - 1]));
     let leftInvalid = 0, rightInvalid = entries.filter(e => !right(e)).length;
     let best = Infinity, cut = 0;
-    for (let i = 0; i <= entries.length; i++) {
-      if ((previous || !leftInvalid) && (following || !rightInvalid) && leftInvalid + rightInvalid < best) {
+    for (let i = 0; i <= maxCut; i++) {
+      if (i >= minCut && (previous || !leftInvalid) && (following || !rightInvalid) && leftInvalid + rightInvalid < best) {
         best = leftInvalid + rightInvalid;
         cut = i;
       }

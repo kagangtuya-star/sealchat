@@ -35,6 +35,98 @@
     throw new Error("INVALID_PARAMS");
   }
 
+  // ui/channel-sdk/src/viewport.ts
+  var EMBED_VIEWPORT_SUBSCRIBE = "sealchat.embed.viewport.subscribe";
+  var EMBED_VIEWPORT_STATE = "sealchat.embed.viewport.state";
+  var DEFAULT_HOST = { insets: { left: 0, top: 0, right: 0, bottom: 0 }, bleed: 0, transparent: false, interactive: true, hosted: false };
+  var round = (value) => Math.round(value * 100) / 100;
+  var fraction = (value) => typeof value === "number" && Number.isFinite(value) ? Math.min(0.49, Math.max(0, value)) : 0;
+  var computeEmbedViewport = (width, height, host = {}) => {
+    const { insets, bleed, transparent, interactive, hosted } = { ...DEFAULT_HOST, ...host };
+    const x = round(width * insets.left);
+    const y = round(height * insets.top);
+    return {
+      width,
+      height,
+      safeArea: { x, y, width: round(width - x - width * insets.right), height: round(height - y - height * insets.bottom) },
+      bleed,
+      transparent,
+      interactive,
+      hosted
+    };
+  };
+  var parseEmbedViewportState = (value) => {
+    if (!value || typeof value !== "object") return null;
+    const data = value;
+    if (data.type !== EMBED_VIEWPORT_STATE || data.version !== 1 || !data.insets || typeof data.insets !== "object") return null;
+    return {
+      insets: { left: fraction(data.insets.left), top: fraction(data.insets.top), right: fraction(data.insets.right), bottom: fraction(data.insets.bottom) },
+      bleed: typeof data.bleed === "number" && Number.isFinite(data.bleed) ? Math.min(1, Math.max(0, data.bleed)) : 0,
+      transparent: data.transparent === true,
+      interactive: data.interactive !== false,
+      hosted: true
+    };
+  };
+  var createEmbedViewport = () => {
+    const handlers = /* @__PURE__ */ new Set();
+    let host = DEFAULT_HOST;
+    let started = false;
+    let signature = "";
+    let current = null;
+    const refresh = () => {
+      const next = computeEmbedViewport(window.innerWidth, window.innerHeight, host);
+      const nextSignature = JSON.stringify(next);
+      if (nextSignature === signature) return;
+      signature = nextSignature;
+      current = next;
+      const style = document.documentElement?.style;
+      if (style) {
+        style.setProperty("--sc-safe-left", `${next.safeArea.x}px`);
+        style.setProperty("--sc-safe-top", `${next.safeArea.y}px`);
+        style.setProperty("--sc-safe-width", `${next.safeArea.width}px`);
+        style.setProperty("--sc-safe-height", `${next.safeArea.height}px`);
+      }
+      for (const handler of [...handlers]) handler(next);
+    };
+    const start = () => {
+      if (started || typeof window === "undefined" || typeof document === "undefined") return;
+      started = true;
+      window.addEventListener("resize", refresh);
+      if (window.parent !== window) {
+        window.addEventListener("message", (event) => {
+          if (event.source !== window.parent) return;
+          const next = parseEmbedViewportState(event.data);
+          if (!next) return;
+          host = next;
+          refresh();
+        });
+        const subscribe = () => window.parent.postMessage({ type: EMBED_VIEWPORT_SUBSCRIBE, version: 1 }, "*");
+        subscribe();
+        if (document.readyState !== "complete") window.addEventListener("load", () => {
+          if (!host.hosted) subscribe();
+        }, { once: true });
+      }
+      refresh();
+    };
+    return {
+      /** Current viewport. Older SealChat hosts never answer: the safe area is then the whole page. */
+      get() {
+        start();
+        return current ? { ...current, safeArea: { ...current.safeArea } } : computeEmbedViewport(0, 0);
+      },
+      /** Calls handler now and after every real change; returns the unsubscribe function. */
+      onChanged(handler) {
+        start();
+        handlers.add(handler);
+        handler(this.get());
+        return () => {
+          handlers.delete(handler);
+        };
+      }
+    };
+  };
+  var embedViewport = createEmbedViewport();
+
   // ui/channel-sdk/src/frontend.ts
   var SealChatEmbedError = class extends Error {
     constructor(error) {
@@ -546,8 +638,11 @@
     }
   };
   var SealChatEmbed = {
+    /** Rendered size, safe area and transparency of this page; needs no session. */
+    viewport: embedViewport,
     connect(options) {
       if (typeof window === "undefined" || window.parent === window) return Promise.reject(new SealChatEmbedError({ code: "HANDSHAKE_FAILED", message: "Embed must run inside iframe" }));
+      embedViewport.get();
       const nonce = randomEmbedId("nonce");
       const targetOrigin = options?.targetOrigin || "*";
       const timeoutMs = Math.max(1, options?.timeoutMs || 1e4);

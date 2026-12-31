@@ -238,10 +238,6 @@ func main() {
 		Retention: 7 * 24 * time.Hour,
 		OnlineTTL: 2 * time.Minute,
 	})
-	if collector != nil {
-		collector.Start(ctx)
-	}
-
 	profiler := perfprofiler.Init(perfprofiler.ConfigFromApp(config.PerformanceProfiler))
 	if profiler != nil {
 		profiler.Start(ctx)
@@ -302,6 +298,7 @@ func main() {
 		log.Fatalf("UI builtin customizations: %v", err)
 	}
 	service.StartLogWorker(ctx, api.BroadcastMessageMutation)
+	service.StartChannelDiscussionAutoArchiveWorker(ctx, api.BroadcastChannelDiscussionState)
 	go service.TTSPrimeMPSCatalogs()
 
 	// 未读提醒取代旧未读邮件提醒主链路；旧代码保留但不再默认启动。
@@ -326,9 +323,9 @@ func main() {
 	}
 
 	autoSave := func() {
-		walTicker := time.NewTicker(3 * 60 * time.Second)
+		walTimer := time.NewTimer(3 * time.Minute)
 		vacuumTicker := time.NewTicker(15 * time.Minute)
-		defer walTicker.Stop()
+		defer walTimer.Stop()
 		defer vacuumTicker.Stop()
 
 		idleSince := time.Now()
@@ -340,8 +337,9 @@ func main() {
 			select {
 			case <-ctx.Done():
 				return
-			case <-walTicker.C:
-				model.FlushWAL()
+			case <-walTimer.C:
+				model.CheckpointSQLite(ctx)
+				walTimer.Reset(3 * time.Minute)
 			case <-vacuumTicker.C:
 				if !model.IsSQLite() {
 					continue
@@ -396,6 +394,7 @@ func main() {
 
 	service.SyncUpdateCurrentVersion(utils.BuildVersion)
 	api.SetAgentCrawlGuide(embeddedAgentCrawlGuide)
+	collector.Start(ctx)
 	if err := api.Init(config, embedDirStatic); err != nil {
 		fatalWithStartupLock("启动 HTTP 服务失败: %v", err)
 	}

@@ -26,7 +26,12 @@ const ID_PATTERN = /^[A-Za-z0-9._-]{1,100}$/
 const CONFIG_KEY_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/
 const TOPIC_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/
 const TOP_LEVEL = ['schemaVersion', 'kind', 'id', 'name', 'version', 'frontend', 'backend', 'configSchema', 'network', 'builtins', 'interop']
-const FRONTEND_KEYS = ['entry', 'capabilities']
+const FRONTEND_KEYS = ['entry', 'capabilities', 'presentation']
+const PRESENTATION_VALUES: Record<string, string[]> = {
+  background: ['default', 'transparent'],
+  chrome: ['default', 'minimal', 'frameless'],
+  interaction: ['interactive', 'display'],
+}
 const BACKEND_KEYS = ['entry', 'defaultScope', 'activation', 'subscriptions', 'capabilities']
 const CONFIG_FIELD_KEYS = ['type', 'default', 'required', 'secret']
 
@@ -78,6 +83,16 @@ export function validateManifest(input: unknown): ChannelAppManifestV1 {
   onlyKeys(manifest.frontend, FRONTEND_KEYS, 'frontend')
   if (!manifest.frontend.entry.startsWith('frontend/') || !/\.html?$/i.test(manifest.frontend.entry)) fail('frontend.entry must be an HTML file under frontend/')
   capabilityList(manifest.frontend.capabilities, CHANNEL_APP_FRONTEND_CAPABILITIES, 'frontend')
+  if (manifest.frontend.presentation !== undefined && manifest.frontend.presentation !== null) {
+    const presentation = manifest.frontend.presentation
+    if (!isObject(presentation)) fail('frontend.presentation must be an object')
+    onlyKeys(presentation, [...Object.keys(PRESENTATION_VALUES), 'bleedPercent'], 'frontend.presentation')
+    for (const [key, allowed] of Object.entries(PRESENTATION_VALUES)) {
+      if (presentation[key] !== undefined && !allowed.includes(presentation[key])) fail(`frontend.presentation.${key} must be ${allowed.join(' or ')}`)
+    }
+    const bleed = presentation.bleedPercent
+    if (bleed !== undefined && (typeof bleed !== 'number' || !Number.isFinite(bleed) || bleed < 0 || bleed > 100)) fail('frontend.presentation.bleedPercent must be 0-100')
+  }
   if (manifest.backend !== undefined && manifest.backend !== null) {
     const backend = manifest.backend
     if (!isObject(backend)) fail('backend must be an object')

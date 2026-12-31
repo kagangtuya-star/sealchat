@@ -421,7 +421,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	service.SetChannelAppForegroundActionPort(channelAppForegroundPort{})
 	service.SetChannelAppNotifier(channelAppNotifier{})
 	corsConfig := cors.New(cors.Config{
-		AllowMethods:     "GET, POST, PUT, DELETE, OPTIONS",
+		AllowMethods:     "GET, POST, PUT, PATCH, DELETE, OPTIONS",
 		AllowHeaders:     "Origin, Content-Type, Accept, Authorization, ObjectId, X-SealChat-Device-ID, Last-Event-ID",
 		ExposeHeaders:    "Content-Length, X-Access-Token-Refresh",
 		MaxAge:           3600,
@@ -511,6 +511,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 
 	v1.Get("/config", OptionalSignCheckMiddleware, ConfigGetHandler)
 	v1.Get("/ui-customizations/runtime", OptionalSignCheckMiddleware, uiCustomizationRuntime)
+	v1.Get("/text-effect-templates/runtime", OptionalSignCheckMiddleware, textEffectTemplateRuntime)
 	BindTTSPublicRoutes(v1)
 	v1.Get("/public/worlds/:worldId", WorldPublicDetail)
 	v1.Get("/public/ob/:slug", WorldPublicObserverResolveHandler)
@@ -585,6 +586,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1Auth := v1.Group("")
 	v1Auth.Use(SignCheckMiddleware)
 	bindUICustomizationRoutes(v1Auth)
+	bindTextEffectTemplateRoutes(v1Auth)
 	bindPersonalAPIKeyRoutes(v1Auth)
 	bindMCPOAuthConsentRoutes(v1Auth)
 	bindExternalAuthUserRoutes(v1Auth)
@@ -773,7 +775,13 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	if uploadRoot == "" {
 		uploadRoot = "./data/upload"
 	}
-	v1Auth.Use("/attachments", qos.assetMiddleware)
+	v1Auth.Use("/attachments", qos.assetMiddleware, func(c *fiber.Ctx) error {
+		_, token, _ := strings.Cut(string(c.Request().URI().Path()), "/attachments/")
+		if token == "" || !legacyAttachmentAllowed(c, token) {
+			return c.SendStatus(fiber.StatusNotFound)
+		}
+		return c.Next()
+	})
 	v1Auth.Static("/attachments", uploadRoot)
 	v1Auth.Get("/gallery/thumbs/:filename", qos.assetMiddleware, GalleryThumbServe)
 
@@ -852,6 +860,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 	v1Auth.Post("/channel-discussions", ChannelDiscussionCreate)
 	v1Auth.Get("/channel-discussions/:id", ChannelDiscussionGet)
 	v1Auth.Patch("/channel-discussions/:id", ChannelDiscussionUpdate)
+	v1Auth.Delete("/channel-discussions/:id", ChannelDiscussionDelete)
 	v1Auth.Put("/channel-discussions/:id/follow", ChannelDiscussionFollow)
 	v1Auth.Put("/channel-discussions/:id/read", ChannelDiscussionMarkRead)
 	v1Auth.Put("/channel-discussions/:id/config", ChannelDiscussionConfigUpdate)

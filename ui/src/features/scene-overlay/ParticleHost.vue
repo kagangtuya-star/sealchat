@@ -14,7 +14,7 @@ import { supportsAlpha } from './ForegroundMedia.vue';
 
 registerBuiltInSceneOverlayEffects();
 registerBuiltInSceneOverlayRenderers();
-const props = defineProps<{ preview?: Particle[]; viewer?: Viewer }>();
+const props = defineProps<{ preview?: Particle[]; viewer?: Viewer; loadMedia?: (id: string, signal: AbortSignal) => Promise<Blob> }>();
 const visibleParticles = computed(() => props.preview ?? liveParticles.value);
 const surface = ref<HTMLElement>();
 const preference = usePreferredReducedMotion();
@@ -51,7 +51,8 @@ async function load(id: string) {
   const controller = new AbortController();
   requests.set(id, controller);
   try {
-    const blob = props.viewer ? await readViewerAsset(props.viewer, 'particles', id, controller.signal) :
+    const blob = props.loadMedia ? await props.loadMedia(id, controller.signal) :
+      props.viewer ? await readViewerAsset(props.viewer, 'particles', id, controller.signal) :
       (await api.get<Blob>(`api/v1/scene-overlay/media/${encodeURIComponent(id)}`, {
       responseType: 'blob', signal: controller.signal,
     })).data;

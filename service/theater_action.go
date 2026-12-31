@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 
 	"sealchat/model"
 )
@@ -37,10 +38,11 @@ type theaterStoredActionSchedule struct {
 }
 
 type theaterStoredSequenceStep struct {
-	ID      string              `json:"id"`
-	SceneID *string             `json:"sceneId"`
-	Timing  json.RawMessage     `json:"timing"`
-	Action  theaterStoredAction `json:"action"`
+	Disabled bool                `json:"disabled,omitempty"`
+	ID       string              `json:"id"`
+	SceneID  *string             `json:"sceneId"`
+	Timing   json.RawMessage     `json:"timing"`
+	Action   theaterStoredAction `json:"action"`
 }
 
 type theaterStoredSequencePayload struct {
@@ -53,6 +55,29 @@ func isTheaterActionTargetKind(kind string) bool {
 	return kind == "drawing" || kind == "text" || kind == "image" || kind == "button"
 }
 
+// Several editors can observe the same live dialogue. Claim its deterministic
+// step ID once, before both replay recording and WebSocket fan-out.
+var stageTextRequests = struct {
+	sync.Mutex
+	keys map[[2]string]bool
+	ring [4096][2]string
+	next int
+}{keys: make(map[[2]string]bool)}
+
+func claimStageTextRequest(roomID, requestID string) bool {
+	c := &stageTextRequests
+	c.Lock()
+	defer c.Unlock()
+	key := [2]string{roomID, requestID}
+	if c.keys[key] {
+		return false
+	}
+	delete(c.keys, c.ring[c.next])
+	c.keys[key], c.ring[c.next] = true, key
+	c.next = (c.next + 1) % len(c.ring)
+	return true
+}
+
 func TriggerTheaterAction(ctx context.Context, actorID string, command TheaterActionCommand, meta TheaterRequestMeta) (result *TheaterActionResult, resultErr error) {
 	if _, _, err := requireTheaterPermission(actorID, command.WorldID, command.ChannelID, TheaterPermissionActionTrigger); err != nil {
 		return nil, err
@@ -60,6 +85,31 @@ func TriggerTheaterAction(ctx context.Context, actorID string, command TheaterAc
 	room, err := model.TheaterRoomCreateIfMissing(command.WorldID, command.ChannelID, actorID)
 	if err != nil {
 		return nil, err
+	}
+	if live := command.LiveEffect; live != nil {
+		if _, _, err := requireTheaterPermission(actorID, command.WorldID, command.ChannelID, TheaterPermissionObjectEdit); err != nil {
+			return nil, err
+		}
+		if command.SceneSequence != nil || command.EmbedEvent != nil || command.ObjectID != "" || command.ActionID != "" || command.StepID != "" || command.EntryID != "" ||
+			validateTheaterID(command.ActionRequestID, "actionRequestId") != nil || validateTheaterID(live.EffectID, "effectId") != nil {
+			return nil, theaterPayloadError("现场特效参数无效")
+		}
+		if command.ExpectedRevision != room.Revision {
+			return nil, newTheaterError(TheaterErrorRevisionConflict, "现场已变化", 409, nil)
+		}
+		target, err := loadTheaterObject(model.GetDB(), room.ID, live.EffectID)
+		if err != nil {
+			return nil, err
+		}
+		if target.Kind != "effect" || theaterEffectContentKind([]byte(target.ContentJSON)) != "text" || (!target.Visible && !live.Stop) || (target.SceneID != "" && target.SceneID != room.ActiveSceneID) {
+			return nil, theaterPayloadError("文字特效不存在、已停用或不属于当前场景")
+		}
+		if !claimStageTextRequest(room.ID, command.ActionRequestID) {
+			return &TheaterActionResult{Kind: "effect"}, nil
+		}
+		fx := &TheaterEffectActionResult{TriggerID: command.ActionRequestID, EffectID: target.ID, SceneID: target.SceneID, RoomID: room.ID, Revision: room.Revision, Stop: live.Stop}
+		RecordTheaterReplayFX(command.WorldID, command.ChannelID, fx)
+		return &TheaterActionResult{Kind: "effect", Effect: fx}, nil
 	}
 	if command.SceneSequence != nil {
 		return triggerTheaterSequenceScene(ctx, actorID, room, command, meta)
@@ -117,7 +167,7 @@ func TriggerTheaterAction(ctx context.Context, actorID string, command TheaterAc
 		}
 		selected = nil
 		for index := range sequence.Steps {
-			if sequence.Steps[index].ID == stepID {
+			if sequence.Steps[index].ID == stepID && !sequence.Steps[index].Disabled {
 				selected = &sequence.Steps[index].Action
 				selectedSceneID = sequence.Steps[index].SceneID
 				break
@@ -173,6 +223,7 @@ func TriggerTheaterAction(ctx context.Context, actorID string, command TheaterAc
 			return nil, newTheaterError(TheaterErrorNotFound, "特效未启用", 404, nil)
 		}
 		fx := &TheaterEffectActionResult{
+			Stop:      payload.Stop,
 			TriggerID: mutationID, EffectID: target.ID, SceneID: target.SceneID, RoomID: room.ID, Revision: room.Revision,
 		}
 		RecordTheaterReplayFX(command.WorldID, command.ChannelID, fx)

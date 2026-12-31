@@ -3,13 +3,16 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/samber/lo"
+	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"sealchat/model"
 	"sealchat/pm"
@@ -33,6 +36,8 @@ var (
 	ErrChannelDiscussionParentClosed  = errors.New("父频道已归档或解散，讨论区只读")
 	ErrChannelDiscussionInvalidInput  = errors.New("讨论区参数无效")
 	ErrChannelDiscussionManageDenied  = errors.New("没有管理该讨论区的权限")
+	ErrChannelDiscussionDeleteDenied  = errors.New("已有其他成员参与，仅管理员可以删除该讨论区")
+	ErrChannelDiscussionConflict      = errors.New("讨论区状态刚刚发生变化，请重试")
 )
 
 const (
@@ -62,11 +67,17 @@ type ChannelDiscussionSourceRef struct {
 	CreatedAt  int64  `json:"createdAt,omitempty"`
 }
 
+// ChannelDiscussionPermissions 是服务端对当前用户与当前状态给出的操作能力。
+//   - CanManage：重命名、归档（活跃时）、调整自动归档时间；创建者在锁定或管理员归档期间不具备。
+//   - CanModerate：锁定与解锁。
+//   - CanUnarchive：当前归档可由该用户恢复；活跃讨论区恒为 false。
 type ChannelDiscussionPermissions struct {
 	CanSend      bool `json:"canSend"`
 	CanManage    bool `json:"canManage"`
 	CanModerate  bool `json:"canModerate"`
 	CanConfigure bool `json:"canConfigure"`
+	CanUnarchive bool `json:"canUnarchive"`
+	CanDelete    bool `json:"canDelete"`
 }
 
 type ChannelDiscussionDiceConfig struct {
@@ -93,10 +104,14 @@ type ChannelDiscussionView struct {
 	ParentChannelName string                        `json:"parentChannelName,omitempty"`
 	SourceMessageID   string                        `json:"sourceMessageId"`
 	CreatorID         string                        `json:"creatorId"`
+	CreatorName       string                        `json:"creatorName,omitempty"` // 仅详情返回
 	Title             string                        `json:"title"`
 	TitleCustom       bool                          `json:"titleCustom"`
 	AudienceMode      string                        `json:"audienceMode"`
 	IsArchived        bool                          `json:"isArchived"`
+	ArchiveReason     string                        `json:"archiveReason,omitempty"` // auto / creator / admin
+	ArchivedAt        int64                         `json:"archivedAt,omitempty"`
+	AutoArchiveMins   int                           `json:"autoArchiveMinutes"` // 0 表示永不
 	IsLocked          bool                          `json:"isLocked"`
 	ReplyCount        int64                         `json:"replyCount"`
 	LastMessageAt     int64                         `json:"lastMessageAt,omitempty"`
@@ -188,27 +203,87 @@ func channelDiscussionCanConfigure(userID string, parent *model.ChannelModel) bo
 	return pm.CanWithChannelRole(userID, parent.ID, pm.PermFuncChannelManageInfo, pm.PermFuncChannelRoleLink)
 }
 
-func channelDiscussionPermissions(userID string, discussion *model.ChannelDiscussionModel, parent *model.ChannelModel) *ChannelDiscussionPermissions {
-	moderate := channelDiscussionCanModerate(userID, parent)
-	perms := &ChannelDiscussionPermissions{
-		CanModerate:  moderate,
-		CanManage:    moderate || (discussion != nil && discussion.CreatorID == userID),
-		CanConfigure: channelDiscussionCanConfigure(userID, parent),
+// channelDiscussionActor 汇总用户在父频道上的能力；同一父频道下的讨论区可以共用，避免列表逐项查询。
+type channelDiscussionActor struct {
+	userID    string
+	moderate  bool
+	configure bool
+	speak     bool // 父频道活跃且具备基础发言权（不含讨论区自身的归档与锁定）
+}
+
+func newChannelDiscussionActor(userID string, parent *model.ChannelModel) channelDiscussionActor {
+	return channelDiscussionActor{
+		userID:    userID,
+		moderate:  channelDiscussionCanModerate(userID, parent),
+		configure: channelDiscussionCanConfigure(userID, parent),
+		speak: channelDiscussionParentActive(parent) &&
+			pm.CanWithChannelRole(userID, parent.ID, pm.PermFuncChannelTextSend, pm.PermFuncChannelTextSendAll),
 	}
-	perms.CanSend = channelDiscussionSendError(userID, discussion, parent, moderate) == nil
+}
+
+func channelDiscussionParentActive(parent *model.ChannelModel) bool {
+	status := strings.TrimSpace(parent.Status)
+	return status == "" || strings.EqualFold(status, model.ChannelStatusActive)
+}
+
+// permissions 是状态与权限矩阵的唯一实现，调用方须已确认用户可读该讨论区。
+func (a channelDiscussionActor) permissions(d *model.ChannelDiscussionModel, othersParticipated bool) *ChannelDiscussionPermissions {
+	reason := d.EffectiveArchiveReason()
+	manage := a.moderate || a.managesOwn(d)
+	perms := &ChannelDiscussionPermissions{
+		CanSend:      a.speak && !d.IsArchived && (!d.IsLocked || a.moderate),
+		CanManage:    manage,
+		CanModerate:  a.moderate,
+		CanConfigure: a.configure && (a.moderate || reason != model.ChannelDiscussionArchivedByAdmin),
+		CanDelete:    a.moderate || (a.managesOwn(d) && !othersParticipated),
+	}
+	switch reason {
+	case model.ChannelDiscussionArchivedAuto:
+		perms.CanUnarchive = a.moderate || (a.speak && !d.IsLocked)
+	case model.ChannelDiscussionArchivedByCreator:
+		perms.CanUnarchive = manage
+	case model.ChannelDiscussionArchivedByAdmin:
+		perms.CanUnarchive = a.moderate
+	}
 	return perms
 }
 
-func channelDiscussionSendError(userID string, discussion *model.ChannelDiscussionModel, parent *model.ChannelModel, moderate bool) error {
-	if discussion == nil || parent == nil {
-		return ErrChannelDiscussionNotFound
+// managesOwn：普通创建者只在讨论区未锁定、且未被管理员归档时管理自己的讨论区。
+func (a channelDiscussionActor) managesOwn(d *model.ChannelDiscussionModel) bool {
+	return a.userID != "" && d.CreatorID == a.userID && !d.IsLocked &&
+		d.EffectiveArchiveReason() != model.ChannelDiscussionArchivedByAdmin
+}
+
+// attachChannelDiscussionPermissions 批量填充操作能力：每个父频道只判定一次权限，参与情况一次查询。
+func attachChannelDiscussionPermissions(userID string, items []*model.ChannelDiscussionModel, views []*ChannelDiscussionView, parents map[string]discussionListParent) error {
+	var ownIDs []string
+	for _, item := range items {
+		if actor := parents[item.ParentChannelID].actor; !actor.moderate && actor.managesOwn(item) {
+			ownIDs = append(ownIDs, item.ID)
+		}
 	}
-	if !strings.EqualFold(strings.TrimSpace(parent.Status), model.ChannelStatusActive) && strings.TrimSpace(parent.Status) != "" {
+	others, err := channelDiscussionOthersParticipated(model.GetDB(), userID, ownIDs)
+	if err != nil {
+		return err
+	}
+	for i, item := range items {
+		views[i].Permissions = parents[item.ParentChannelID].actor.permissions(item, others[item.ID])
+	}
+	return nil
+}
+
+func channelDiscussionSendError(userID string, discussion *model.ChannelDiscussionModel, parent *model.ChannelModel, moderate bool) error {
+	if !channelDiscussionParentActive(parent) {
 		return ErrChannelDiscussionParentClosed
 	}
 	if !pm.CanWithChannelRole(userID, discussion.ID, pm.PermFuncChannelTextSend, pm.PermFuncChannelTextSendAll) {
 		return ErrChannelDiscussionForbidden
 	}
+	return channelDiscussionStateSendError(discussion, moderate)
+}
+
+// channelDiscussionStateSendError 只判断讨论区自身状态；归档优先于锁定。
+func channelDiscussionStateSendError(discussion *model.ChannelDiscussionModel, moderate bool) error {
 	if discussion.IsArchived {
 		return ErrChannelDiscussionArchived
 	}
@@ -216,20 +291,6 @@ func channelDiscussionSendError(userID string, discussion *model.ChannelDiscussi
 		return ErrChannelDiscussionLocked
 	}
 	return nil
-}
-
-// ChannelDiscussionCheckSend 在消息写入前校验讨论区状态；普通频道直接返回 nil。
-// 机器人回复同样受归档约束，但锁定只限制普通成员，机器人视为系统参与者。
-func ChannelDiscussionCheckSend(userID, channelID string, isBot bool) error {
-	if ChannelDiscussionParentID(channelID) == "" {
-		return nil
-	}
-	discussion, parent, err := channelDiscussionLoad(channelID)
-	if err != nil {
-		return err
-	}
-	moderate := isBot || channelDiscussionCanModerate(userID, parent)
-	return channelDiscussionSendError(userID, discussion, parent, moderate)
 }
 
 func channelDiscussionCanViewMessage(userID string, msg *model.MessageModel) bool {
@@ -248,13 +309,16 @@ func channelDiscussionCanViewMessage(userID string, msg *model.MessageModel) boo
 	return CanUserReadAllWhispersInChannel(userID, msg.ChannelID)
 }
 
-func channelDiscussionMessageParticipants(msg *model.MessageModel) []string {
+func channelDiscussionMessageParticipants(tx *gorm.DB, msg *model.MessageModel) ([]string, error) {
 	ids := []string{msg.UserID}
 	if strings.TrimSpace(msg.WhisperTo) != "" {
 		ids = append(ids, strings.TrimSpace(msg.WhisperTo))
 	}
-	ids = append(ids, model.GetWhisperRecipientIDs(msg.ID)...)
-	return lo.Uniq(lo.Filter(ids, func(id string, _ int) bool { return strings.TrimSpace(id) != "" }))
+	var recipients []string
+	if err := tx.Model(&model.MessageWhisperRecipientModel{}).Where("message_id = ?", msg.ID).Pluck("user_id", &recipients).Error; err != nil {
+		return nil, err
+	}
+	return lo.Uniq(lo.Filter(append(ids, recipients...), func(id string, _ int) bool { return strings.TrimSpace(id) != "" })), nil
 }
 
 func discussionTruncateRunes(text string, limit int) string {
@@ -319,16 +383,51 @@ func buildChannelDiscussionSourceRef(userID string, discussion *model.ChannelDis
 	return ref
 }
 
-func channelDiscussionTitle(discussion *model.ChannelDiscussionModel, source *ChannelDiscussionSourceRef) string {
+func channelDiscussionTitle(discussion *model.ChannelDiscussionModel, sourcePreview string) string {
 	if title := strings.TrimSpace(discussion.CustomTitle); title != "" {
 		return title
 	}
-	if source != nil && source.Status == ChannelDiscussionSourceAvailable {
-		if preview := discussionTruncateRunes(strings.ReplaceAll(source.Preview, "\n", " "), 32); preview != "" {
-			return preview
-		}
+	if preview := discussionTruncateRunes(strings.ReplaceAll(sourcePreview, "\n", " "), 32); preview != "" {
+		return preview
 	}
 	return "讨论区"
+}
+
+// 列表只需要默认标题，不加载完整来源引用。受众快照不能替代来源消息当前的可见性。
+func discussionTitlePreviews(userID string, items []*model.ChannelDiscussionModel, parents map[string]discussionListParent) (map[string]string, error) {
+	wanted := make(map[string]string)
+	for _, d := range items {
+		if strings.TrimSpace(d.CustomTitle) == "" {
+			wanted[d.SourceMessageID] = d.ParentChannelID
+		}
+	}
+	if len(wanted) == 0 {
+		return nil, nil
+	}
+	var readAll []string
+	for id, parent := range parents {
+		if parent.readWhispers {
+			readAll = append(readAll, id)
+		}
+	}
+	db := model.GetDB()
+	visible := db.Where(whisperVisibilitySQL, whisperVisibilityArgs(userID)...)
+	if len(readAll) > 0 {
+		visible = visible.Or("channel_id IN ?", readAll)
+	}
+	var rows []model.MessageModel
+	if err := db.Select("id, channel_id, content").Where("id IN ?", lo.Keys(wanted)).
+		Where("is_deleted = ? AND (is_revoked = ? OR is_revoked IS NULL)", false, false).
+		Where(visible).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	previews := make(map[string]string, len(rows))
+	for _, row := range rows {
+		if row.ChannelID == wanted[row.ID] {
+			previews[row.ID] = discussionTruncateRunes(NormalizeMessageContentToPlainText(row.Content), channelDiscussionPreviewMaxRunes)
+		}
+	}
+	return previews, nil
 }
 
 type channelDiscussionStats struct {
@@ -337,40 +436,33 @@ type channelDiscussionStats struct {
 	LastSpeakerName string
 }
 
+var discussionStatsFlight singleflight.Group
+
 // loadChannelDiscussionStats 只统计讨论区内的公开消息（非悄悄话、未删除、未撤回），
 // 保证回复数与最近活动对所有可访问者一致，不泄露讨论区内的悄悄话。
-func loadChannelDiscussionStats(ids []string) map[string]channelDiscussionStats {
+func loadChannelDiscussionStats(ids []string) (map[string]channelDiscussionStats, error) {
 	out := make(map[string]channelDiscussionStats, len(ids))
 	if len(ids) == 0 {
-		return out
+		return out, nil
 	}
-	db := model.GetDB()
-	visible := func(q *gorm.DB) *gorm.DB {
-		return q.Where("is_deleted = ? AND (is_revoked = ? OR is_revoked IS NULL) AND is_whisper = ?", false, false, false)
+	// 只合并同时在途的公开统计，不复用权限、来源预览或未读状态。
+	ids = slices.Clone(ids)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	key, _ := json.Marshal(ids)
+	value, err, _ := discussionStatsFlight.Do(string(key), func() (any, error) {
+		return model.CountDiscussionMessages(ids)
+	})
+	if err != nil {
+		return nil, err
 	}
-	var counts []struct {
-		ChannelID string
-		Total     int64
-	}
-	visible(db.Model(&model.MessageModel{}).Select("channel_id, COUNT(*) AS total").Where("channel_id IN ?", ids)).
-		Group("channel_id").Scan(&counts)
-	for _, row := range counts {
-		out[row.ChannelID] = channelDiscussionStats{ReplyCount: row.Total}
-	}
-	for _, id := range ids {
-		stats, ok := out[id]
-		if !ok || stats.ReplyCount == 0 {
-			continue
+	for _, row := range value.([]model.DiscussionMessageStats) {
+		out[row.ChannelID] = channelDiscussionStats{
+			ReplyCount: row.Total, LastMessageAt: row.CreatedAt.UnixMilli(),
+			LastSpeakerName: strings.TrimSpace(firstNonEmpty(row.SenderIdentityName, row.SenderMemberName, row.Nickname, row.Username)),
 		}
-		var last model.MessageModel
-		if err := visible(db.Select("id, user_id, sender_identity_name, sender_member_name, created_at").Where("channel_id = ?", id)).
-			Order("created_at DESC").Order("id DESC").Limit(1).Find(&last).Error; err == nil && last.ID != "" {
-			stats.LastMessageAt = last.CreatedAt.UnixMilli()
-			stats.LastSpeakerName = channelDiscussionMessageSpeaker(&last)
-		}
-		out[id] = stats
 	}
-	return out
+	return out, nil
 }
 
 func loadChannelDiscussionFollowSet(userID string, ids []string) map[string]bool {
@@ -386,12 +478,15 @@ func loadChannelDiscussionFollowSet(userID string, ids []string) map[string]bool
 	return out
 }
 
-func buildChannelDiscussionViews(userID string, items []*model.ChannelDiscussionModel, parentNames map[string]string) []*ChannelDiscussionView {
+func buildChannelDiscussionViews(userID string, items []*model.ChannelDiscussionModel, parents map[string]discussionListParent, previews map[string]string) ([]*ChannelDiscussionView, error) {
 	ids := make([]string, 0, len(items))
 	for _, item := range items {
 		ids = append(ids, item.ID)
 	}
-	stats := loadChannelDiscussionStats(ids)
+	stats, err := loadChannelDiscussionStats(ids)
+	if err != nil {
+		return nil, err
+	}
 	follows := loadChannelDiscussionFollowSet(userID, ids)
 	followedIDs := make([]string, 0, len(follows))
 	for id := range follows {
@@ -405,19 +500,25 @@ func buildChannelDiscussionViews(userID string, items []*model.ChannelDiscussion
 	}
 	views := make([]*ChannelDiscussionView, 0, len(items))
 	for _, item := range items {
-		source := buildChannelDiscussionSourceRef(userID, item)
 		st := stats[item.ID]
+		archivedAt := int64(0)
+		if item.IsArchived && item.ArchivedAt != nil {
+			archivedAt = item.ArchivedAt.UnixMilli()
+		}
 		views = append(views, &ChannelDiscussionView{
 			ID:                item.ID,
 			WorldID:           item.WorldID,
 			ParentChannelID:   item.ParentChannelID,
-			ParentChannelName: parentNames[item.ParentChannelID],
+			ParentChannelName: parents[item.ParentChannelID].name,
 			SourceMessageID:   item.SourceMessageID,
 			CreatorID:         item.CreatorID,
-			Title:             channelDiscussionTitle(item, source),
+			Title:             channelDiscussionTitle(item, previews[item.SourceMessageID]),
 			TitleCustom:       strings.TrimSpace(item.CustomTitle) != "",
 			AudienceMode:      item.AudienceMode,
 			IsArchived:        item.IsArchived,
+			ArchiveReason:     item.EffectiveArchiveReason(),
+			ArchivedAt:        archivedAt,
+			AutoArchiveMins:   item.AutoArchiveMinutes,
 			IsLocked:          item.IsLocked,
 			ReplyCount:        st.ReplyCount,
 			LastMessageAt:     st.LastMessageAt,
@@ -427,7 +528,7 @@ func buildChannelDiscussionViews(userID string, items []*model.ChannelDiscussion
 			CreatedAt:         item.CreatedAt.UnixMilli(),
 		})
 	}
-	return views
+	return views, nil
 }
 
 func channelDiscussionDiceConfigOf(ch *model.ChannelModel) ChannelDiscussionDiceConfig {
@@ -477,11 +578,24 @@ func ChannelDiscussionDetail(userID, discussionID string) (*ChannelDiscussionVie
 	if !channelDiscussionUserCanRead(userID, discussion, parent) {
 		return nil, ErrChannelDiscussionForbidden
 	}
-	views := buildChannelDiscussionViews(userID, []*model.ChannelDiscussionModel{discussion}, map[string]string{parent.ID: parent.Name})
+	source := buildChannelDiscussionSourceRef(userID, discussion)
+	items := []*model.ChannelDiscussionModel{discussion}
+	parents := map[string]discussionListParent{parent.ID: {name: parent.Name, actor: newChannelDiscussionActor(userID, parent)}}
+	views, err := buildChannelDiscussionViews(userID, items, parents, map[string]string{source.MessageID: source.Preview})
+	if err != nil {
+		return nil, err
+	}
 	view := views[0]
-	view.Source = buildChannelDiscussionSourceRef(userID, discussion)
+	view.Source = source
 	view.Config = buildChannelDiscussionConfigView(discussion, parent)
-	view.Permissions = channelDiscussionPermissions(userID, discussion, parent)
+	if creator := model.UserGet(discussion.CreatorID); creator != nil {
+		if view.CreatorName = strings.TrimSpace(creator.Nickname); view.CreatorName == "" {
+			view.CreatorName = strings.TrimSpace(creator.Username)
+		}
+	}
+	if err := attachChannelDiscussionPermissions(userID, items, views, parents); err != nil {
+		return nil, err
+	}
 	return view, nil
 }
 
@@ -494,6 +608,22 @@ func channelDiscussionGetBySource(tx *gorm.DB, sourceMessageID string) (*model.C
 type ChannelDiscussionCreateResult struct {
 	Discussion *ChannelDiscussionView
 	Created    bool
+}
+
+// channelDiscussionExistingResult 返回来源消息已有的讨论区；没有，或在查询期间刚被删除时返回 nil。
+func channelDiscussionExistingResult(userID, sourceMessageID string) (*ChannelDiscussionCreateResult, error) {
+	existing, err := channelDiscussionGetBySource(model.GetDB(), sourceMessageID)
+	if err != nil || existing.ID == "" {
+		return nil, err
+	}
+	view, err := ChannelDiscussionDetail(userID, existing.ID)
+	if err != nil {
+		if current, lookupErr := model.ChannelDiscussionGet(existing.ID); lookupErr == nil && current.ID == "" {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &ChannelDiscussionCreateResult{Discussion: view}, nil
 }
 
 // ChannelDiscussionCreate 从消息创建讨论区；同一来源消息重复或并发创建时返回已有讨论区。
@@ -531,14 +661,8 @@ func ChannelDiscussionCreate(userID, sourceMessageID, title string) (*ChannelDis
 		return nil, ErrChannelDiscussionForbidden
 	}
 
-	if existing, err := channelDiscussionGetBySource(model.GetDB(), msg.ID); err != nil {
-		return nil, err
-	} else if existing.ID != "" {
-		view, err := ChannelDiscussionDetail(userID, existing.ID)
-		if err != nil {
-			return nil, err
-		}
-		return &ChannelDiscussionCreateResult{Discussion: view}, nil
+	if result, err := channelDiscussionExistingResult(userID, msg.ID); err != nil || result != nil {
+		return result, err
 	}
 
 	if msg.IsRevoked {
@@ -551,19 +675,7 @@ func ChannelDiscussionCreate(userID, sourceMessageID, title string) (*ChannelDis
 		return nil, ErrChannelDiscussionForbidden
 	}
 
-	audienceMode := model.ChannelDiscussionAudienceChannel
-	audienceJSON := ""
 	followers := []string{userID}
-	if msg.IsWhisper {
-		participants := channelDiscussionMessageParticipants(msg)
-		if !lo.Contains(participants, userID) {
-			// 仅凭“查看全部悄悄话”权限看到的悄悄话不能扩散为讨论区。
-			return nil, ErrChannelDiscussionForbidden
-		}
-		audienceMode = model.ChannelDiscussionAudienceWhisper
-		data, _ := json.Marshal(participants)
-		audienceJSON = string(data)
-	}
 	if author := model.UserGet(msg.UserID); author != nil && !author.IsBot && author.ID != userID {
 		followers = append(followers, author.ID)
 	}
@@ -593,15 +705,44 @@ func ChannelDiscussionCreate(userID, sourceMessageID, title string) (*ChannelDis
 		if err := tx.Create(channel).Error; err != nil {
 			return err
 		}
+		// 与来源编辑串行化，不能把预检时的公开状态或旧收件人写进新讨论区。
+		var current model.MessageModel
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", msg.ID).Limit(1).Find(&current).Error; err != nil {
+			return err
+		}
+		if current.ID == "" || current.IsDeleted || current.IsRevoked || current.ChannelID != parent.ID || current.UserID != msg.UserID {
+			return ErrChannelDiscussionInvalidSource
+		}
 		discussion := &model.ChannelDiscussionModel{
-			StringPKBaseModel:   model.StringPKBaseModel{ID: discussionID, CreatedAt: now, UpdatedAt: now},
-			WorldID:             parent.WorldID,
-			ParentChannelID:     parent.ID,
-			SourceMessageID:     msg.ID,
-			CreatorID:           userID,
-			CustomTitle:         title,
-			AudienceMode:        audienceMode,
-			AudienceUserIDsJSON: audienceJSON,
+			StringPKBaseModel:  model.StringPKBaseModel{ID: discussionID, CreatedAt: now, UpdatedAt: now},
+			WorldID:            parent.WorldID,
+			ParentChannelID:    parent.ID,
+			SourceMessageID:    msg.ID,
+			CreatorID:          userID,
+			CustomTitle:        title,
+			AudienceMode:       model.ChannelDiscussionAudienceChannel,
+			AutoArchiveMinutes: model.ChannelDiscussionAutoArchiveDefaultMinutes,
+			ActivityAnchorAt:   now.UnixMilli(),
+		}
+		if current.IsWhisper {
+			participants, err := channelDiscussionMessageParticipants(tx, &current)
+			if err != nil {
+				return err
+			}
+			// 仅凭“查看全部悄悄话”权限不能把悄悄话扩散为讨论区。
+			if !lo.Contains(participants, userID) {
+				return ErrChannelDiscussionForbidden
+			}
+			data, _ := json.Marshal(participants)
+			discussion.AudienceMode = model.ChannelDiscussionAudienceWhisper
+			discussion.AudienceUserIDsJSON = string(data)
+		}
+		actor, err := discussionActorTx(tx, discussion, userID)
+		if err != nil {
+			return err
+		}
+		if !actor.speak {
+			return ErrChannelDiscussionForbidden
 		}
 		if err := tx.Create(discussion).Error; err != nil {
 			return err
@@ -614,21 +755,21 @@ func ChannelDiscussionCreate(userID, sourceMessageID, title string) (*ChannelDis
 			}).Error; err != nil {
 				return err
 			}
+			if err := model.ChannelReadInitTx(tx, discussionID, follower); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
 	if err != nil {
-		if existing, lookupErr := channelDiscussionGetBySource(model.GetDB(), msg.ID); lookupErr == nil && existing.ID != "" {
-			view, detailErr := ChannelDiscussionDetail(userID, existing.ID)
-			if detailErr != nil {
-				return nil, detailErr
-			}
-			return &ChannelDiscussionCreateResult{Discussion: view}, nil
+		if result, lookupErr := channelDiscussionExistingResult(userID, msg.ID); lookupErr != nil || result != nil {
+			return result, lookupErr
+		}
+		if isUniqueConstraintErr(err) {
+			// 占用来源消息的讨论区刚被删除，重试即可创建新的讨论区。
+			return nil, ErrChannelDiscussionConflict
 		}
 		return nil, err
-	}
-	for _, follower := range lo.Uniq(followers) {
-		_ = model.ChannelReadInit(discussionID, follower)
 	}
 	view, err := ChannelDiscussionDetail(userID, discussionID)
 	if err != nil {
@@ -647,32 +788,114 @@ func ChannelDiscussionSummariesForMessages(userID, parentChannelID string, messa
 	if len(messageIDs) > 200 {
 		messageIDs = messageIDs[:200]
 	}
-	parent, err := model.ChannelGet(parentChannelID)
+	parents, err := loadDiscussionListParents(userID, []string{parentChannelID}, false)
 	if err != nil {
 		return nil, err
 	}
-	if parent == nil || parent.ID == "" || parent.DiscussionParentID != "" {
-		return []*ChannelDiscussionView{}, nil
-	}
-	if !pm.CanWithChannelRole(userID, parent.ID, pm.PermFuncChannelRead, pm.PermFuncChannelReadAll) {
-		return nil, ErrChannelDiscussionForbidden
-	}
 	var items []*model.ChannelDiscussionModel
-	if err := model.GetDB().Where("parent_channel_id = ? AND source_message_id IN ?", parent.ID, messageIDs).
+	if err := model.GetDB().Where("parent_channel_id = ? AND source_message_id IN ?", parentChannelID, messageIDs).
 		Order("created_at ASC").Find(&items).Error; err != nil {
 		return nil, err
 	}
-	return buildChannelDiscussionViews(userID, channelDiscussionFilterReadable(userID, items, parent), map[string]string{parent.ID: parent.Name}), nil
+	items = channelDiscussionFilterReadable(userID, items, parents)
+	previews, err := discussionTitlePreviews(userID, items, parents)
+	if err != nil {
+		return nil, err
+	}
+	return buildChannelDiscussionViews(userID, items, parents, previews)
 }
 
-func channelDiscussionFilterReadable(userID string, items []*model.ChannelDiscussionModel, parent *model.ChannelModel) []*model.ChannelDiscussionModel {
+type discussionListParent struct {
+	name, worldID          string
+	actor                  channelDiscussionActor
+	boundBot, readWhispers bool
+}
+
+// 角色只在本次请求内复用。和 pm.CanWithChannelRole 一样，公开频道附加 visitor，
+// 根频道仅继承 ReadAll / TextSendAll，不继承管理权限。
+func discussionChannelRoles(mapped []string, channelID, permType string) []string {
+	if channelID == "" {
+		return nil
+	}
+	prefix := "ch-" + channelID + "-"
+	var roles []string
+	for _, role := range mapped {
+		if strings.HasPrefix(role, prefix) {
+			roles = append(roles, role)
+		}
+	}
+	if permType == "public" {
+		roles = append(roles, prefix+"visitor")
+	}
+	return roles
+}
+
+// 关注列表可能跨频道、跨世界。单频道请求明确返回 403/404，关注列表跳过失权项。
+func loadDiscussionListParents(userID string, ids []string, followed bool) (map[string]discussionListParent, error) {
+	if strings.TrimSpace(userID) == "" {
+		return nil, ErrChannelDiscussionForbidden
+	}
+	var rows []struct {
+		model.ChannelModel
+		RootPerm, MemberID, WorldRole string
+		IsBot, AllowWhisperOverride   bool
+	}
+	db := model.GetDB()
+	err := db.Table("channels AS c").
+		Select(`c.id, c.name, c.world_id, c.status, c.perm_type, c.user_id,
+			r.id AS root_id, r.perm_type AS root_perm, m.id AS member_id, m.role AS world_role,
+			u.is_bot, w.id IS NOT NULL AS allow_whisper_override`).
+		Joins("LEFT JOIN channels r ON r.id = c.root_id AND COALESCE(r.discussion_parent_id, '') = ''").
+		Joins("LEFT JOIN world_members m ON m.world_id = c.world_id AND m.user_id = ?", userID).
+		Joins("LEFT JOIN users u ON u.id = ? AND u.deleted_at IS NULL", userID).
+		Joins("LEFT JOIN worlds w ON w.id = c.world_id AND w.status = ? AND w.strict_whisper_privacy = ?", "active", false).
+		Where("c.id IN ? AND COALESCE(c.discussion_parent_id, '') = ''", ids).Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	if !followed && (len(rows) == 0 || IsChannelDeletedForAccess(&rows[0].ChannelModel)) {
+		return nil, ErrChannelDiscussionNotFound
+	}
+	mapped, err := model.UserRoleMappingListByUserID(userID, "", "channel")
+	if err != nil {
+		return nil, err
+	}
+	admin := isSystemAdmin(userID)
+	parents := make(map[string]discussionListParent, len(rows))
+	for _, row := range rows {
+		parent := &row.ChannelModel
+		if IsChannelDeletedForAccess(parent) {
+			continue
+		}
+		roles := discussionChannelRoles(mapped, parent.ID, parent.PermType)
+		inherited := discussionChannelRoles(mapped, parent.RootId, row.RootPerm)
+		boundBot := row.IsBot && len(lo.Intersect(parent.BotBindingRoleIDs(), mapped)) != 0
+		if parent.WorldID != "" && row.MemberID == "" && !admin && !(followed && boundBot) {
+			continue
+		}
+		if !discussionParentReadable(roles, inherited) {
+			continue
+		}
+		parents[parent.ID] = discussionListParent{
+			name: parent.Name, worldID: parent.WorldID, boundBot: boundBot,
+			actor:        discussionActorFromRoles(userID, parent, row.WorldRole, admin, roles, inherited),
+			readWhispers: row.AllowWhisperOverride && len(parent.ID) < 30 && (admin || pm.RolesGrant(roles, pm.PermFuncChannelMessageReadWhisperAll)),
+		}
+	}
+	if !followed && len(parents) == 0 {
+		return nil, ErrChannelDiscussionForbidden
+	}
+	return parents, nil
+}
+
+func channelDiscussionFilterReadable(userID string, items []*model.ChannelDiscussionModel, parents map[string]discussionListParent) []*model.ChannelDiscussionModel {
 	out := make([]*model.ChannelDiscussionModel, 0, len(items))
 	for _, item := range items {
-		if parent == nil {
-			if !ChannelDiscussionCanRead(userID, item.ID) {
-				continue
-			}
-		} else if item.AudienceMode == model.ChannelDiscussionAudienceWhisper && !model.ChannelDiscussionAudienceAllows(item.ID, userID) {
+		parent, ok := parents[item.ParentChannelID]
+		if !ok || parent.worldID != item.WorldID {
+			continue
+		}
+		if item.AudienceMode == model.ChannelDiscussionAudienceWhisper && !parent.boundBot && !lo.Contains(item.AudienceUserIDs(), userID) {
 			continue
 		}
 		out = append(out, item)
@@ -680,98 +903,103 @@ func channelDiscussionFilterReadable(userID string, items []*model.ChannelDiscus
 	return out
 }
 
-func listReadableDiscussions(q *gorm.DB, userID string, parent *model.ChannelModel) ([]*model.ChannelDiscussionModel, error) {
+// ChannelDiscussionListResult 的 Truncated 表示还有更多讨论区未返回，客户端据此说明标题搜索的范围。
+type ChannelDiscussionListResult struct {
+	Items     []*ChannelDiscussionView
+	Truncated bool
+}
+
+func listReadableDiscussions(q *gorm.DB, userID string, parents map[string]discussionListParent) (*ChannelDiscussionListResult, error) {
 	q = q.Order("d.id ASC").Limit(channelDiscussionListLimit)
+	followed := parents == nil
+	if followed {
+		parents = make(map[string]discussionListParent)
+	}
 	var readable []*model.ChannelDiscussionModel
 	for offset := 0; ; offset += channelDiscussionListLimit {
 		var batch []*model.ChannelDiscussionModel
 		if err := q.Offset(offset).Find(&batch).Error; err != nil {
 			return nil, err
 		}
-		readable = append(readable, channelDiscussionFilterReadable(userID, batch, parent)...)
-		if len(readable) >= channelDiscussionListLimit {
-			return readable[:channelDiscussionListLimit], nil
+		page := parents
+		if followed && len(batch) > 0 {
+			ids := lo.Uniq(lo.Map(batch, func(d *model.ChannelDiscussionModel, _ int) string { return d.ParentChannelID }))
+			var err error
+			page, err = loadDiscussionListParents(userID, ids, true)
+			if err != nil {
+				return nil, err
+			}
 		}
-		if len(batch) < channelDiscussionListLimit {
-			return readable, nil
+		for _, item := range channelDiscussionFilterReadable(userID, batch, page) {
+			parents[item.ParentChannelID] = page[item.ParentChannelID]
+			readable = append(readable, item)
+			if len(readable) > channelDiscussionListLimit {
+				break
+			}
+		}
+		if len(readable) > channelDiscussionListLimit || len(batch) < channelDiscussionListLimit {
+			break
 		}
 	}
-}
-
-// ChannelDiscussionListByChannel 列出父频道下当前用户可访问的讨论区，按最近活动倒序。
-func ChannelDiscussionListByChannel(userID, parentChannelID string, archived bool) ([]*ChannelDiscussionView, error) {
-	parent, err := model.ChannelGet(strings.TrimSpace(parentChannelID))
+	truncated := len(readable) > channelDiscussionListLimit
+	if truncated {
+		readable = readable[:channelDiscussionListLimit]
+	}
+	previews, err := discussionTitlePreviews(userID, readable, parents)
 	if err != nil {
 		return nil, err
 	}
-	if parent == nil || parent.ID == "" || parent.DiscussionParentID != "" || IsChannelDeletedForAccess(parent) {
-		return nil, ErrChannelDiscussionNotFound
+	views, err := buildChannelDiscussionViews(userID, readable, parents, previews)
+	if err != nil {
+		return nil, err
 	}
-	if (parent.WorldID != "" && !IsWorldMember(parent.WorldID, userID) && !isSystemAdmin(userID)) ||
-		!pm.CanWithChannelRole(userID, parent.ID, pm.PermFuncChannelRead, pm.PermFuncChannelReadAll) {
-		return nil, ErrChannelDiscussionForbidden
+	if err := attachChannelDiscussionPermissions(userID, readable, views, parents); err != nil {
+		return nil, err
+	}
+	return &ChannelDiscussionListResult{Items: views, Truncated: truncated}, nil
+}
+
+// ChannelDiscussionListByChannel 列出父频道下当前用户可访问的讨论区：活跃按最近发言倒序，归档按归档时间倒序。
+func ChannelDiscussionListByChannel(userID, parentChannelID string, archived bool) (*ChannelDiscussionListResult, error) {
+	parentChannelID = strings.TrimSpace(parentChannelID)
+	parents, err := loadDiscussionListParents(userID, []string{parentChannelID}, false)
+	if err != nil {
+		return nil, err
 	}
 	q := model.GetDB().Table("channel_discussions AS d").Select("d.*").
 		Joins("JOIN channels c ON c.id = d.id").
-		Where("d.parent_channel_id = ? AND d.is_archived = ?", parent.ID, archived).
-		Order("c.recent_sent_at DESC").Order("d.created_at DESC")
-	items, err := listReadableDiscussions(q, userID, parent)
-	if err != nil {
-		return nil, err
+		Where("d.parent_channel_id = ? AND d.is_archived = ?", parentChannelID, archived)
+	if archived {
+		q = q.Order("d.archived_at DESC")
 	}
-	return buildChannelDiscussionViews(userID, items, map[string]string{parent.ID: parent.Name}), nil
+	q = q.Order("c.recent_sent_at DESC").Order("d.created_at DESC")
+	return listReadableDiscussions(q, userID, parents)
 }
 
 // ChannelDiscussionListFollowed 列出用户关注且仍可访问的讨论区（可限定世界），附带未读数。
-func ChannelDiscussionListFollowed(userID, worldID string) ([]*ChannelDiscussionView, error) {
+func ChannelDiscussionListFollowed(userID, worldID string) (*ChannelDiscussionListResult, error) {
 	q := model.GetDB().Table("channel_discussions AS d").Select("d.*").
 		Joins("JOIN channel_discussion_follows f ON f.discussion_id = d.id AND f.user_id = ?", userID).
 		Joins("JOIN channels c ON c.id = d.id")
 	if worldID = strings.TrimSpace(worldID); worldID != "" {
 		q = q.Where("d.world_id = ?", worldID)
 	}
-	items, err := listReadableDiscussions(q.Order("d.is_archived ASC").Order("c.recent_sent_at DESC"), userID, nil)
-	if err != nil {
-		return nil, err
-	}
-	parentNames := map[string]string{}
-	for _, item := range items {
-		if _, ok := parentNames[item.ParentChannelID]; !ok {
-			if parent, err := model.ChannelGet(item.ParentChannelID); err == nil && parent != nil {
-				parentNames[item.ParentChannelID] = parent.Name
-			}
-		}
-	}
-	return buildChannelDiscussionViews(userID, items, parentNames), nil
+	return listReadableDiscussions(q.Order("d.is_archived ASC").Order("c.recent_sent_at DESC"), userID, nil)
 }
 
 // ChannelDiscussionSetFollow 关注或取消关注；只有可访问者能关注，关注本身不授予访问权限。
 func ChannelDiscussionSetFollow(userID, discussionID string, follow bool) error {
-	if !ChannelDiscussionCanRead(userID, discussionID) {
-		return ErrChannelDiscussionForbidden
-	}
-	db := model.GetDB()
-	if !follow {
-		return db.Where("discussion_id = ? AND user_id = ?", discussionID, userID).Delete(&model.ChannelDiscussionFollowModel{}).Error
-	}
-	var count int64
-	if err := db.Model(&model.ChannelDiscussionFollowModel{}).Where("discussion_id = ? AND user_id = ?", discussionID, userID).Count(&count).Error; err != nil {
-		return err
-	}
-	if count > 0 {
-		return nil
-	}
-	now := time.Now()
-	err := db.Create(&model.ChannelDiscussionFollowModel{
-		StringPKBaseModel: model.StringPKBaseModel{ID: utils.NewID(), CreatedAt: now, UpdatedAt: now},
-		DiscussionID:      discussionID,
-		UserID:            userID,
-	}).Error
-	if err != nil && !isUniqueConstraintErr(err) {
-		return err
-	}
-	_ = model.ChannelReadInit(discussionID, userID)
-	return nil
+	return withDiscussionWrite(userID, discussionID, func(tx *gorm.DB, d *model.ChannelDiscussionModel, _ channelDiscussionActor) error {
+		if !follow {
+			return tx.Where("discussion_id = ? AND user_id = ?", d.ID, userID).Delete(&model.ChannelDiscussionFollowModel{}).Error
+		}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&model.ChannelDiscussionFollowModel{
+			DiscussionID: d.ID, UserID: userID,
+		}).Error; err != nil {
+			return err
+		}
+		return model.ChannelReadInitTx(tx, d.ID, userID)
+	})
 }
 
 func isUniqueConstraintErr(err error) bool {
@@ -805,74 +1033,6 @@ func ChannelDiscussionFollowerIDs(discussionID string) []string {
 	return lo.Filter(ids, func(id string, _ int) bool { return channelDiscussionUserCanRead(id, discussion, parent) })
 }
 
-type ChannelDiscussionPatch struct {
-	Title    *string `json:"title"`
-	Archived *bool   `json:"archived"`
-	Locked   *bool   `json:"locked"`
-}
-
-// ChannelDiscussionUpdate 修改标题、归档与锁定状态。
-// 创建者与父频道管理员可改标题、归档/取消归档；锁定只允许父频道管理员。
-func ChannelDiscussionUpdate(userID, discussionID string, patch ChannelDiscussionPatch) (*ChannelDiscussionView, error) {
-	discussion, parent, err := channelDiscussionLoad(discussionID)
-	if err != nil {
-		return nil, err
-	}
-	if !channelDiscussionUserCanRead(userID, discussion, parent) {
-		return nil, ErrChannelDiscussionForbidden
-	}
-	perms := channelDiscussionPermissions(userID, discussion, parent)
-	updates := map[string]any{}
-	now := time.Now()
-	if patch.Title != nil {
-		if !perms.CanManage {
-			return nil, ErrChannelDiscussionManageDenied
-		}
-		title := discussionTruncateRunes(*patch.Title, channelDiscussionTitleMaxRunes)
-		updates["custom_title"] = title
-	}
-	if patch.Archived != nil && *patch.Archived != discussion.IsArchived {
-		if !perms.CanManage {
-			return nil, ErrChannelDiscussionManageDenied
-		}
-		updates["is_archived"] = *patch.Archived
-		if *patch.Archived {
-			updates["archived_at"] = now
-			updates["archived_by"] = userID
-		} else {
-			updates["archived_at"] = nil
-			updates["archived_by"] = ""
-		}
-	}
-	if patch.Locked != nil && *patch.Locked != discussion.IsLocked {
-		if !perms.CanModerate {
-			return nil, ErrChannelDiscussionManageDenied
-		}
-		updates["is_locked"] = *patch.Locked
-		if *patch.Locked {
-			updates["locked_at"] = now
-			updates["locked_by"] = userID
-		} else {
-			updates["locked_at"] = nil
-			updates["locked_by"] = ""
-		}
-	}
-	if len(updates) > 0 {
-		updates["updated_at"] = now
-		if err := model.GetDB().Model(&model.ChannelDiscussionModel{}).Where("id = ?", discussion.ID).Updates(updates).Error; err != nil {
-			return nil, err
-		}
-		if title, ok := updates["custom_title"].(string); ok {
-			name := title
-			if name == "" {
-				name = "讨论区"
-			}
-			_ = model.GetDB().Model(&model.ChannelModel{}).Where("id = ?", discussion.ID).Update("name", name).Error
-		}
-	}
-	return ChannelDiscussionDetail(userID, discussion.ID)
-}
-
 // ChannelDiscussionConfigFieldPatch: Follow=true 表示恢复跟随父频道（删除覆盖）；否则写入自定义值。
 type ChannelDiscussionDefaultDicePatch struct {
 	Follow bool   `json:"follow"`
@@ -901,7 +1061,7 @@ func ChannelDiscussionUpdateConfig(userID, discussionID string, patch ChannelDis
 	if !channelDiscussionUserCanRead(userID, discussion, parent) {
 		return nil, ErrChannelDiscussionForbidden
 	}
-	if !channelDiscussionCanConfigure(userID, parent) {
+	if !newChannelDiscussionActor(userID, parent).permissions(discussion, true).CanConfigure {
 		return nil, ErrChannelDiscussionManageDenied
 	}
 	if patch.DefaultDiceExpr == nil && patch.DiceMode == nil {
@@ -960,8 +1120,16 @@ func ChannelDiscussionUpdateConfig(userID, discussionID string, patch ChannelDis
 		}
 		raw = string(data)
 	}
-	if err := model.GetDB().Model(&model.ChannelDiscussionModel{}).Where("id = ?", discussion.ID).
-		Updates(map[string]any{"config_overrides_json": raw, "updated_at": time.Now()}).Error; err != nil {
+	err = withDiscussionWrite(userID, discussion.ID, func(tx *gorm.DB, current *model.ChannelDiscussionModel, actor channelDiscussionActor) error {
+		if !actor.permissions(current, true).CanConfigure {
+			return ErrChannelDiscussionManageDenied
+		}
+		if current.ConfigOverridesJSON != discussion.ConfigOverridesJSON {
+			return ErrChannelDiscussionConflict
+		}
+		return tx.Model(current).Updates(map[string]any{"config_overrides_json": raw, "updated_at": time.Now()}).Error
+	})
+	if err != nil {
 		return nil, err
 	}
 	return ChannelDiscussionDetail(userID, discussion.ID)
@@ -984,12 +1152,14 @@ func ChannelDiscussionBySourceMessage(messageID string) *model.ChannelDiscussion
 // 仍是悄悄话时取原受众与新参与者的交集；普通消息改为悄悄话时收紧为新参与者；
 // 悄悄话改为公开时保持原受众，避免把在私密前提下进行的讨论暴露给全频道。
 func ChannelDiscussionSyncSourceAudience(messageID string) {
-	_ = ChannelDiscussionSyncSourceAudienceTx(model.GetDB(), messageID)
+	_ = model.GetDB().Transaction(func(tx *gorm.DB) error {
+		return ChannelDiscussionSyncSourceAudienceTx(tx, messageID)
+	})
 }
 
 // ChannelDiscussionSyncSourceAudienceTx 与来源消息收件人的修改一起提交，避免异步通知前仍可读取或接收讨论消息。
 func ChannelDiscussionSyncSourceAudienceTx(tx *gorm.DB, messageID string) error {
-	discussion, err := channelDiscussionGetBySource(tx, messageID)
+	discussion, err := channelDiscussionGetBySource(tx.Clauses(clause.Locking{Strength: "UPDATE"}), messageID)
 	if err != nil || discussion.ID == "" {
 		return err
 	}
@@ -1000,12 +1170,10 @@ func ChannelDiscussionSyncSourceAudienceTx(tx *gorm.DB, messageID string) error 
 	if msg.ID == "" || !msg.IsWhisper {
 		return nil
 	}
-	var recipients []string
-	if err := tx.Model(&model.MessageWhisperRecipientModel{}).Where("message_id = ?", messageID).Pluck("user_id", &recipients).Error; err != nil {
+	participants, err := channelDiscussionMessageParticipants(tx, &msg)
+	if err != nil {
 		return err
 	}
-	participants := lo.Uniq(append([]string{msg.UserID, msg.WhisperTo}, recipients...))
-	participants = lo.Filter(participants, func(id string, _ int) bool { return strings.TrimSpace(id) != "" })
 	next := participants
 	if discussion.AudienceMode == model.ChannelDiscussionAudienceWhisper {
 		next = lo.Intersect(discussion.AudienceUserIDs(), participants)
@@ -1041,6 +1209,11 @@ func ChannelDiscussionSummary(userID, discussionID string) *ChannelDiscussionVie
 	if err != nil || !channelDiscussionUserCanRead(userID, discussion, parent) {
 		return nil
 	}
-	views := buildChannelDiscussionViews(userID, []*model.ChannelDiscussionModel{discussion}, map[string]string{parent.ID: parent.Name})
+	source := buildChannelDiscussionSourceRef(userID, discussion)
+	parents := map[string]discussionListParent{parent.ID: {name: parent.Name}}
+	views, err := buildChannelDiscussionViews(userID, []*model.ChannelDiscussionModel{discussion}, parents, map[string]string{source.MessageID: source.Preview})
+	if err != nil {
+		return nil
+	}
 	return views[0]
 }

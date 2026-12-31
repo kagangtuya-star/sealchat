@@ -4,6 +4,7 @@ import dayjs from 'dayjs'
 import { useWindowSize } from '@vueuse/core'
 import type { AnnouncementItem } from '@/models/announcement'
 import { isTipTapJson, tiptapJsonToHtml } from '@/utils/tiptap-render'
+import { vTextEffects } from '@/features/text-effect-template'
 
 const props = defineProps<{
   visible: boolean
@@ -84,7 +85,7 @@ function escapeHtml(value: string) {
         <span v-if="publishedText">发布时间：{{ publishedText }}</span>
         <span v-if="item.requireAck">{{ item.ackCount || 0 }} 人已确认</span>
       </div>
-      <div class="announcement-popup__body announcement-rich-html" v-html="bodyHtml" />
+      <div class="announcement-popup__body announcement-rich-html" v-html="bodyHtml" v-text-effects="bodyHtml" />
     </div>
     <template v-if="item?.requireAck && item?.needsAck" #action>
       <n-space justify="end">

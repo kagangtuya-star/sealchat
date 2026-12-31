@@ -17,6 +17,7 @@ const summary = computed(() => discussion.summaryByMessage[props.messageId] || n
 const request = () => discussion.requestSummary(props.channelId, props.messageId)
 onMounted(request)
 watch(() => [props.channelId, props.messageId], request)
+watch(() => discussion.summaryRevision, () => discussion.requestSummary(props.channelId, props.messageId, true))
 
 const activity = computed(() => (summary.value ? formatDiscussionActivity(summary.value) : ''))
 

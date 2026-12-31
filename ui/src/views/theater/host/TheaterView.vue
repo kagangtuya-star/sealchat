@@ -8,6 +8,7 @@ import { useChatStore } from '@/stores/chat'
 import { useAudioStudioStore } from '@/stores/audioStudio'
 import { useUserStore } from '@/stores/user'
 import StageApp from '../stage/StageApp.vue'
+import WorldPresentationHost from '@/features/presentation/WorldPresentationHost.vue'
 import { createTheaterStageStore } from '../stage/StageStore'
 import {
   mergeTheaterBridgePermissions,
@@ -100,6 +101,12 @@ const worldId = ref(props.surfaceContext?.worldId || routeWorldId.value)
 const channelId = ref(props.surfaceContext?.channelId || routeChannelId.value)
 const stageStore = createTheaterStageStore()
 const sessionId = createTheaterBridgeId('session')
+const presentationHost = ref<InstanceType<typeof WorldPresentationHost> | null>(null)
+const stageSession = computed(() => !isSurface.value && window === window.top ? sessionId : undefined)
+const presentationRole = computed(() => chat.worldDetailMap[worldId.value]?.memberRole)
+const canManagePresentation = computed(() => presentationRole.value === 'admin' || presentationRole.value === 'owner')
+const presentationReady = computed(() => stageSession.value && !chat.observerMode && user.info.id &&
+  chat.currentWorldId === worldId.value && chat.curChannel?.worldId === worldId.value && chat.curChannel.id === channelId.value)
 const dialogueRuntime = new TheaterDialogueRuntime()
 const dialogueController = ref<DialogueController>(defaultDialogueController())
 const dialogueControllerTemplate = ref<DialogueControllerTemplate | null>(null)
@@ -1326,7 +1333,8 @@ const startTheaterBridge = () => {
         return true
       }
     },
-    playStageEffect: (effectId, triggerId) => stageAppRef.value?.playEffect(effectId, triggerId) === true,
+    playStageEffect: (effectId, triggerId, stop) => stageAppRef.value?.playEffect(effectId, triggerId, stop) === true,
+    playAutomaticText: (id, execution, stop) => stageAppRef.value?.playAutomaticText(id, execution, stop) === true,
   })
   theaterBridge = bridge
   void bridge.start().catch((error) => {
@@ -1415,8 +1423,11 @@ const startTheaterSync = async () => {
     onPointerTrace: (trace) => {
       if (isCurrent() && theaterSync === client) stageAppRef.value?.appendPointerTrace(trace)
     },
-    onEffectTriggered: (effectId, triggerId) => {
-      if (isCurrent() && theaterSync === client) return stageAppRef.value?.playEffect(effectId, triggerId) === true
+    onEffectTriggered: (effectId, triggerId, sceneId, stop) => {
+      if (isCurrent() && theaterSync === client) {
+        if (sceneId && sceneId !== stageStore.state.activeSceneId) return false
+        return stageAppRef.value?.playEffect(effectId, triggerId, stop) === true
+      }
       return false
     },
     onSceneAudioTriggered: (assetId, volume, triggerId) => {
@@ -1478,6 +1489,14 @@ watch(theaterPipActive, () => {
 })
 
 const handleTheaterContext = (event: MessageEvent) => {
+  if (event.origin === location.origin && event.data?.type === 'sealchat.theater.open-presentation') {
+    const data = event.data
+    if (!presentationReady.value || data.sessionId !== sessionId || data.worldId !== worldId.value || data.channelId !== channelId.value ||
+      (event.source !== iframeRef.value?.contentWindow && !theaterFloatingHostRef.value?.ownsChatSource(event.source))) return
+    if (data.panel === 'world-presentation' && canManagePresentation.value) presentationHost.value?.open()
+    if (data.panel === 'text-effect' && (canManagePresentation.value || presentationRole.value === 'member')) presentationHost.value?.openText()
+    return
+  }
   if (event.origin !== window.location.origin || event.source !== iframeRef.value?.contentWindow) return
   const data = event.data as Record<string, unknown> | null
   if (!data) return
@@ -1658,6 +1677,8 @@ function handleDice3DMessage(event: MessageEvent) {
     :data-rich-message-world-id="worldId || undefined"
     :data-rich-message-channel-id="channelId || undefined"
   >
+    <WorldPresentationHost v-if="presentationReady" ref="presentationHost" :key="`${user.info.id}:${worldId}:${channelId}`"
+      :world-id="worldId" :channel-id="channelId" :can-manage="canManagePresentation" />
     <TheaterSurfaceLinkModal v-if="!presentationOnly" v-model:show="surfaceLinkVisible" :world-id="worldId" :channel-id="channelId" />
     <n-modal
       v-model:show="theaterActivationVisible"
@@ -1756,6 +1777,7 @@ function handleDice3DMessage(event: MessageEvent) {
           :read-clue-access="readClueAccess"
           @action-triggered="theaterBridge?.triggerStageAction($event)"
           @sequence-triggered="theaterBridge?.triggerStageSequence($event)"
+          @live-text="(id, stop, requestId) => theaterSync?.triggerLiveText(id, stop, requestId).catch(error => message.warning(theaterActionErrorMessage(error, '文字特效操作失败')))"
           @pointer-trace="publishTheaterPointerTrace($event)"
           @preload-requested="requestTheaterPreload"
           @scene-switch-requested="requestSceneSwitch"
@@ -1783,7 +1805,7 @@ function handleDice3DMessage(event: MessageEvent) {
           :surface-element="stageSurfaceRef"
           :chat-surface-element="iframeRef"
         />
-			<TheaterFloatingHost v-if="!isSurface" ref="theaterFloatingHostRef" :chat-frame="iframeRef" :world-id="worldId" :channel-id="channelId" :dock-minimized-characters="isNarrow" @windows-change="floatingWindows = $event" />
+			<TheaterFloatingHost v-if="!isSurface" ref="theaterFloatingHostRef" :stage-session="stageSession" :chat-frame="iframeRef" :world-id="worldId" :channel-id="channelId" :dock-minimized-characters="isNarrow" @windows-change="floatingWindows = $event" />
         <div
           v-if="theaterPipActive"
           class="theater-mobile-pip-move"
@@ -1847,6 +1869,7 @@ function handleDice3DMessage(event: MessageEvent) {
         ><template #icon><n-icon><MessageOff /></n-icon></template></n-button>
         <iframe
           ref="iframeRef"
+          :data-stage-session="stageSession"
           class="theater-host-chat-frame"
           title="SealChat 小剧场聊天"
           :src="iframeSrc"

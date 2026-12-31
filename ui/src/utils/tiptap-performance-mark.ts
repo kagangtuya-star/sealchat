@@ -1,3 +1,5 @@
+import { normalizeTextEffectTemplateId } from './text-effect-template-id';
+
 type TiptapCoreModule = typeof import('@tiptap/core');
 
 export const PERFORMANCE_EFFECTS = [
@@ -38,6 +40,8 @@ export interface PerformanceMarkAttrs {
   enterSpeed?: number | null;
   toneIntensity?: number | null;
   scale?: PerformanceScale | null;
+  /** Reference to an inline text effect template; it stacks with the built-in effect. */
+  customEffectId?: string | null;
 }
 
 const pickAllowed = <T extends string>(allowed: readonly T[], value: unknown): T | null => {
@@ -137,6 +141,14 @@ export const createPerformanceExtension = ({
           return scale ? { 'data-performance-scale': scale } : {};
         },
       },
+      customEffectId: {
+        default: null,
+        parseHTML: (element: HTMLElement) => normalizeTextEffectTemplateId(element.getAttribute('data-performance-custom-effect')),
+        renderHTML: (attributes: PerformanceMarkAttrs) => {
+          const id = normalizeTextEffectTemplateId(attributes.customEffectId);
+          return id ? { 'data-performance-custom-effect': id } : {};
+        },
+      },
     };
   },
 
@@ -147,6 +159,7 @@ export const createPerformanceExtension = ({
       { tag: 'span[data-performance-enter-speed]' },
       { tag: 'span[data-performance-tone-intensity]' },
       { tag: 'span[data-performance-scale]' },
+      { tag: 'span[data-performance-custom-effect]' },
     ];
   },
 
@@ -191,6 +204,7 @@ export const createPerformanceExtension = ({
             enterSpeed: Number.isFinite(Number(attrs.enterSpeed)) ? Number(attrs.enterSpeed) : null,
             toneIntensity: Number.isFinite(Number(attrs.toneIntensity)) ? Number(attrs.toneIntensity) : null,
             scale: normalizePerformanceScale(attrs.scale),
+            customEffectId: normalizeTextEffectTemplateId(attrs.customEffectId),
           };
           return commands.setMark(this.name, nextAttrs);
         },
