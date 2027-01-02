@@ -294,6 +294,7 @@ import {
 } from '../effects/theater-image-folder-preset'
 import {
   THEATER_IMAGE_ASSET_DRAG_TYPE,
+  THEATER_IMAGE_ASSET_IDS_DRAG_TYPE,
   THEATER_IMAGE_ASSET_SCOPE_DRAG_TYPE,
   type TheaterImageAsset,
 } from '../effects/theater-image-assets'
@@ -310,7 +311,7 @@ import {
   type TheaterS3LibraryEntry,
   type TheaterS3LibrarySettings,
 } from './theater-s3-library'
-import { runTheaterS3StageImport } from './theater-s3-stage-import'
+import { prepareStageMediaBatch, stageMediaPositions } from './stage-media-import'
 
 const sceneOverlayImageFolderName = '场景叠加'
 
@@ -9274,19 +9275,17 @@ const saveEditedImage = async (result: MessageImageEditorResult) => {
   closeImageEditor()
 }
 
-const canvasDropPosition = (event: { clientX: number, clientY: number }, offsetIndex = 0) => {
+const canvasDropPosition = (event: { clientX: number, clientY: number }) => {
   const rect = viewportRef.value?.getBoundingClientRect()
   if (!rect) return null
   const { x: cameraX, y: cameraY, zoom } = props.store.state.camera
-  const step = 24 / zoom / WORLD_UNIT_PX
   return {
-    x: (event.clientX - rect.left - rect.width / 2 - cameraX) / zoom / WORLD_UNIT_PX + offsetIndex * step,
-    y: (event.clientY - rect.top - rect.height / 2 - cameraY) / zoom / WORLD_UNIT_PX + offsetIndex * step,
+    x: (event.clientX - rect.left - rect.width / 2 - cameraX) / zoom / WORLD_UNIT_PX,
+    y: (event.clientY - rect.top - rect.height / 2 - cameraY) / zoom / WORLD_UNIT_PX,
   }
 }
 
-const placeCanvasObject = (object: StageObject, position: ReturnType<typeof canvasDropPosition>) => {
-  if (!position) return false
+const placeCanvasObject = (object: StageObject, position: { x: number, y: number }) => {
   object.transform.x = position.x
   object.transform.y = position.y
   if (gridSnapEnabled.value) {
@@ -9298,26 +9297,83 @@ const placeCanvasObject = (object: StageObject, position: ReturnType<typeof canv
     object.transform.x = (center.x + snapped.x - topLeft.x) / WORLD_UNIT_PX
     object.transform.y = (center.y + snapped.y - topLeft.y) / WORLD_UNIT_PX
   }
-  return true
 }
 
-const addUploadedStageImage = (
-  uploaded: TheaterImageResourceUpload,
-  dimensions: { width: number, height: number } | undefined,
-  position: ReturnType<typeof canvasDropPosition>,
-  sizing: 'fit' | 'original',
-  name?: string,
+interface PreparedStageImage {
+  uploaded: TheaterImageResourceUpload
+  dimensions?: { width: number, height: number }
+  sizing: 'fit' | 'original'
+  name?: string
+  scope?: 'scene' | 'scene-fixed'
+  preset?: TheaterImageObjectPreset
+}
+
+const commitStageImages = (
+  images: PreparedStageImage[], origin: { x: number, y: number }, batch: boolean, errors: string[],
 ) => {
-  const object = props.store.addObject('image')
-  if (name) object.name = name
-  if (!props.store.setObjectImage(object.id, uploaded.url, uploaded.resourceId, uploaded.mimeType,
-    uploaded.resource?.animated === true, uploaded.resource?.loopCount || undefined,
-    dimensions && { ...dimensions, sizing })
-    || !placeCanvasObject(object, position)) {
-    props.store.removeObjects([object.id], false)
-    throw new Error('图片组件创建失败')
+  const store = props.store
+  const objects: StageObject[] = []
+  if (batch) {
+    store.commitObjectEdit()
+    store.beginObjectEdit('批量添加图片')
   }
-  return object.id
+  try {
+    for (const { uploaded, dimensions, sizing, name, scope, preset } of images) {
+      const object = store.addObject('image', scope)
+      if (name) object.name = name
+      if (!store.setObjectImage(object.id, uploaded.url, uploaded.resourceId, uploaded.mimeType,
+        uploaded.resource?.animated === true, uploaded.resource?.loopCount || undefined,
+        dimensions && { ...dimensions, sizing })) {
+        store.removeObjects([object.id], false)
+        errors.push('图片组件创建失败')
+        continue
+      }
+      if (preset) applyImageObjectPreset(object, preset)
+      objects.push(object)
+    }
+    const gap = 12 / WORLD_UNIT_PX / store.state.camera.zoom + (gridSnapEnabled.value ? stageGridStep() / WORLD_UNIT_PX : 0)
+    const positions = stageMediaPositions(objects.map(object => object.transform), origin, gap)
+    objects.forEach((object, index) => placeCanvasObject(object, positions[index]))
+    if (objects.length) store.setSelectedObjectIds(objects.map(object => object.id))
+    if (batch) store.commitObjectEdit()
+    return objects.length
+  } catch (error) {
+    if (batch) store.cancelObjectEdit()
+    throw error
+  }
+}
+
+const batchMessages = new Set<ReturnType<typeof stageMessage.loading>>()
+const clearBatchMessages = () => {
+  batchMessages.forEach(message => message.destroy())
+  batchMessages.clear()
+}
+
+const importStageImages = async <T,>(
+  entries: T[], origin: { x: number, y: number }, isCurrent: () => boolean,
+  prepare: (entry: T) => Promise<PreparedStageImage>,
+) => {
+  if (!entries.length || !isCurrent()) return
+  const batch = entries.length > 1
+  const progress = batch ? stageMessage.loading(`正在导入素材 0/${entries.length}`, { duration: 0 }) : null
+  if (progress) batchMessages.add(progress)
+  try {
+    const result = await prepareStageMediaBatch(entries, isCurrent, prepare, completed => {
+      if (progress) progress.content = `正在导入素材 ${completed}/${entries.length}`
+    })
+    if (!result || !isCurrent()) return
+    const { prepared, errors } = result
+    const count = prepared.length ? commitStageImages(prepared, origin, batch, errors) : 0
+    resourceError.value = errors.length
+      ? batch ? `${count} 个成功，${errors.length} 个失败：${errors[0]}` : errors[0]
+      : ''
+    if (errors.length) stageMessage.error(resourceError.value)
+    else if (batch) stageMessage.success(`已导入 ${count} 个素材`)
+  } catch (error) {
+    if (isCurrent()) stageMessage.error(error instanceof Error ? error.message : '素材导入失败')
+  } finally {
+    if (progress && batchMessages.delete(progress)) progress.destroy()
+  }
 }
 
 const captureStageBatchGuard = (scope: TheaterRequestScope) => {
@@ -9338,52 +9394,44 @@ const handleCanvasDrop = async (event: DragEvent) => {
   const batchCurrent = captureStageBatchGuard(requestScope)
   const isCurrent = () => batchCurrent() && canEditAllObjects.value
   if (!isCurrent()) return
+  const position = canvasDropPosition(event)
+  if (!position) return
   if (imageAssetId) {
     const scope = event.dataTransfer?.getData(THEATER_IMAGE_ASSET_SCOPE_DRAG_TYPE) === 'scene-fixed'
       ? 'scene-fixed'
       : 'scene'
-    const position = canvasDropPosition(event)
-    let asset = theaterImageAssets.value.find((item) => item.id === imageAssetId)
-    if (!asset) {
+    let ids = [imageAssetId]
+    const payload = event.dataTransfer?.getData(THEATER_IMAGE_ASSET_IDS_DRAG_TYPE)
+    if (payload) {
+      try {
+        const parsed: unknown = JSON.parse(payload)
+        if (Array.isArray(parsed) && parsed.includes(imageAssetId) && parsed.every(id => typeof id === 'string')) {
+          ids = [...new Set<string>(parsed)]
+        }
+      } catch { /* Invalid batch data falls back to the dragged asset. */ }
+    }
+    let assets = new Map(theaterImageAssets.value.map(asset => [asset.id, asset]))
+    if (ids.some(id => !assets.has(id))) {
       await fetchTheaterImageAssets()
       if (!isCurrent()) return
-      asset = theaterImageAssets.value.find((item) => item.id === imageAssetId)
+      assets = new Map(theaterImageAssets.value.map(asset => [asset.id, asset]))
     }
-    if (!asset || asset.resource.status !== 'ready') {
-      theaterImageError.value = '图片素材不存在或资源不可用'
-      return
-    }
-    const object = props.store.addObject('image', scope)
-    object.name = asset.name
-    const dimensions = Number.isFinite(asset.resource.width) && Number.isFinite(asset.resource.height)
-      && (asset.resource.width || 0) > 0 && (asset.resource.height || 0) > 0
-      ? { width: asset.resource.width!, height: asset.resource.height! }
-      : undefined
-    if (!props.store.setObjectImage(
-      object.id,
-      asset.url,
-      asset.resourceId,
-      asset.resource.playbackMimeType || asset.resource.mimeType,
-      asset.resource.animated === true,
-      asset.resource.loopCount || undefined,
-      dimensions && { ...dimensions, sizing: 'original' },
-    )) {
-      props.store.removeObjects([object.id], false)
-      theaterImageError.value = '图片组件创建失败'
-      return
-    }
-    const organizerItem = theaterPanelOrganizer.value.items.find((item) => item.domain === 'image' && item.targetId === asset.id)
-    const folderPreset = organizerItem?.folderId
-      ? theaterPanelOrganizer.value.folders.find((folder) => folder.domain === 'image' && folder.id === organizerItem.folderId)?.preset
-      : undefined
-    const resolvedPreset = resolveImageObjectPreset(folderPreset, asset.preset)
-    applyImageObjectPreset(object, resolvedPreset)
-    if (!placeCanvasObject(object, position)) {
-      props.store.removeObjects([object.id], false)
-      return
-    }
-    props.store.setSelectedObjectIds([object.id], object.id)
     theaterImageError.value = ''
+    await importStageImages(ids, position, isCurrent, async id => {
+      const asset = assets.get(id)
+      if (!asset || asset.resource.status !== 'ready') throw new Error('图片素材不存在或资源不可用')
+      const { resource, resourceId, url, name } = asset
+      const { width, height } = resource
+      const organizerItem = theaterPanelOrganizer.value.items.find(item => item.domain === 'image' && item.targetId === id)
+      const folderPreset = organizerItem?.folderId
+        ? theaterPanelOrganizer.value.folders.find(folder => folder.domain === 'image' && folder.id === organizerItem.folderId)?.preset
+        : undefined
+      return {
+        uploaded: { resource, resourceId, url, mimeType: resource.playbackMimeType || resource.mimeType },
+        dimensions: width && height ? { width, height } : undefined,
+        sizing: 'original', name, scope, preset: resolveImageObjectPreset(folderPreset, asset.preset),
+      }
+    })
     return
   }
   if (!canUploadResources.value) return
@@ -9391,42 +9439,23 @@ const handleCanvasDrop = async (event: DragEvent) => {
     .filter((item) => supportedTheaterMedia.has(normalizedFileType(item)))
   if (!files.length) return
 
-  const createdIds: string[] = []
-  const errors: string[] = []
-
-  const positions = files.map((_, index) => canvasDropPosition(event, index))
   const canContinue = () => isCurrent() && canUploadResources.value
-  for (const [i, file] of files.entries()) {
-    if (!positions[i]) continue
-    const key = `drop:${++imageUploadGeneration}`
-    activeImageUploads.set(key, imageUploadGeneration)
-    resourceUploading.value = true
-    try {
+  const key = `drop:${++imageUploadGeneration}`
+  activeImageUploads.set(key, imageUploadGeneration)
+  resourceUploading.value = true
+  try {
+    await importStageImages(files, position, canContinue, async file => {
       // JPEG/PNG 上传时可能被压缩缩放，舞台尺寸以拖入的原文件为准。
       const dimensions = await theaterMediaDimensions(file)
-      if (!canContinue()) return
-      const uploaded = await uploadTheaterImageResource(file, '', requestScope)
-      if (!canContinue()) return
+      if (!canContinue()) throw new Error('图片目标已失效')
+      // 不让已上传的压缩文件随整批结果一直驻留到最后一张完成。
+      const { prepared: _file, ...uploaded } = await uploadTheaterImageResource(file, '', requestScope)
       const sizing = normalizedFileType(file) === 'video/webm' ? 'fit' : 'original'
-      createdIds.push(addUploadedStageImage(uploaded, dimensions, positions[i], sizing))
-    } catch (error) {
-      if (!canContinue()) return
-      errors.push(error instanceof Error ? error.message : '图片上传失败')
-    } finally {
-      activeImageUploads.delete(key)
-      resourceUploading.value = activeImageUploads.size > 0
-    }
-  }
-
-  if (createdIds.length) {
-    props.store.setSelectedObjectIds(createdIds, createdIds[createdIds.length - 1])
-  }
-  if (errors.length) {
-    resourceError.value = files.length === 1
-      ? errors[0]
-      : `${createdIds.length} 个成功，${errors.length} 个失败：${errors[0]}${errors.length > 1 ? ` 等` : ''}`
-  } else {
-    resourceError.value = ''
+      return { uploaded, dimensions, sizing }
+    })
+  } finally {
+    activeImageUploads.delete(key)
+    resourceUploading.value = activeImageUploads.size > 0
   }
 }
 
@@ -9444,25 +9473,14 @@ const addTheaterS3EntriesToStage = async (entries: TheaterS3LibraryEntry[], poin
   const scope = captureTheaterRequestScope()
   const batchCurrent = captureS3BatchGuard(scope)
   const isCurrent = () => batchCurrent() && canEditAllObjects.value
-  const positions = entries.map((_, index) => canvasDropPosition(origin, index))
-  const result = await runTheaterS3StageImport(entries, isCurrent, async (entry) => {
+  const position = canvasDropPosition(origin)
+  if (!position) return
+  await importStageImages(entries, position, isCurrent, async (entry) => {
     const uploaded = await importTheaterS3ImageResource(entry, scope)
     const dimensions = isCurrent() ? await theaterResourceDimensions(uploaded) : undefined
-    return { entry, uploaded, dimensions }
-  }, ({ entry, uploaded, dimensions }, index) => {
     const sizing = point && entry.kind === 'image' ? 'original' : 'fit'
-    return addUploadedStageImage(uploaded, dimensions, positions[index], sizing, theaterS3DisplayName(entry.name))
+    return { uploaded, dimensions, sizing, name: theaterS3DisplayName(entry.name) }
   })
-  if (!result || !isCurrent()) return
-  const { createdIds, errors } = result
-  if (createdIds.length) props.store.setSelectedObjectIds(createdIds, createdIds[createdIds.length - 1])
-  if (errors.length) {
-    const message = entries.length === 1 ? errors[0] : `${createdIds.length} 个成功，${errors.length} 个失败：${errors[0]}${errors.length > 1 ? ' 等' : ''}`
-    resourceError.value = message
-    if (errors.some((item) => item !== '图片目标已失效')) stageMessage.error(message)
-  } else {
-    resourceError.value = ''
-  }
 }
 
 const theaterS3Scope = computed(() => ({ worldId: props.worldId, channelId: props.channelId, scopeType: props.scopeType }))
@@ -10088,6 +10106,7 @@ watch(() => ({
 }), syncSurfaceSlots, { deep: true })
 watch(() => [props.worldId, props.channelId, props.scopeType, props.store.state.activeSceneId, props.store.surfaceChanges.reset], () => {
   surfaceImageEpoch++
+  clearBatchMessages()
   pendingImageTarget.value = null
   if (imageEditorTarget.value?.kind === 'scene') closeImageEditor()
   cancelSurfaceTransitions()
@@ -10241,6 +10260,7 @@ watch([dialoguePerformanceHidden, portraitPerformanceHidden], ([dialogueHidden, 
 onBeforeUnmount(() => {
   groupVisualBands.clear()
   surfaceImageEpoch++
+  clearBatchMessages()
   cancelSurfaceTransitions()
   for (const slot of [backgroundSlot, foregroundSlot]) {
     if (!slot) continue

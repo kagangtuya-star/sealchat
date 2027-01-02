@@ -8,6 +8,7 @@ import type { TheaterImageFolderPreset, TheaterImageObjectPreset } from './theat
 import type { TheaterPanelFolder, TheaterPanelItem } from './theater-panel-organizer'
 import {
   THEATER_IMAGE_ASSET_DRAG_TYPE,
+  THEATER_IMAGE_ASSET_IDS_DRAG_TYPE,
   THEATER_IMAGE_ASSET_SCOPE_DRAG_TYPE,
   type TheaterImageAsset,
 } from './theater-image-assets'
@@ -210,6 +211,9 @@ const moveChecked = (folderId: string | number) => {
 const beginAssetDrag = (event: DragEvent, asset: TheaterImageAsset) => {
   draggingAssetIds.value = checkedIds.value.includes(asset.id) ? checkedIds.value : [asset.id]
   event.dataTransfer?.setData(THEATER_IMAGE_ASSET_DRAG_TYPE, asset.id)
+  if (draggingAssetIds.value.length > 1) {
+    event.dataTransfer?.setData(THEATER_IMAGE_ASSET_IDS_DRAG_TYPE, JSON.stringify(draggingAssetIds.value))
+  }
   event.dataTransfer?.setData(
     THEATER_IMAGE_ASSET_SCOPE_DRAG_TYPE,
     dragAsSceneFixed.value ? 'scene-fixed' : 'scene',
