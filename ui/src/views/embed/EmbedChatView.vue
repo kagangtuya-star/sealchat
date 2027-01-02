@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch, toRaw } from 'vue';
-import { useRoute } from 'vue-router';
+import { onBeforeRouteLeave, useRoute } from 'vue-router';
 import { throttle } from 'lodash-es';
 import Chat from '@/views/chat/chat.vue';
 import { chatEvent, useChatStore } from '@/stores/chat';
@@ -211,6 +211,19 @@ const postToParent = (payload: any) => {
     console.warn('[embed] postMessage failed', e);
   }
 };
+
+// 世界页面由宿主打开，避免聊天 iframe 变成可再次进入小剧场的普通聊天页。
+onBeforeRouteLeave((to) => {
+  if (!theaterMode.value || paneId.value !== 'theater-chat' || !theaterSessionId.value || window.parent === window) return;
+  if (to.name !== 'world-lobby' && to.name !== 'world-detail') return;
+
+  postToParent({
+    type: 'sealchat.theater.world-navigation',
+    sessionId: theaterSessionId.value,
+    target: to.name,
+  });
+  return false;
+});
 
 const isTheaterComposerFocusTarget = (target: EventTarget | null) => {
   const element = target instanceof Element ? target : null;

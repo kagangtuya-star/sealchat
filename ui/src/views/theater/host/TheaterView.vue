@@ -1500,6 +1500,15 @@ const handleTheaterContext = (event: MessageEvent) => {
   if (event.origin !== window.location.origin || event.source !== iframeRef.value?.contentWindow) return
   const data = event.data as Record<string, unknown> | null
   if (!data) return
+  if (data.type === 'sealchat.theater.world-navigation') {
+    if (isSurface.value || data.sessionId !== sessionId) return
+    if (data.target === 'world-lobby') {
+      void router.push({ name: 'world-lobby' })
+    } else if (data.target === 'world-detail') {
+      void router.push({ name: 'world-detail', params: { worldId: worldId.value } })
+    }
+    return
+  }
   if (data.type === 'sealchat.theater.composer-focus') {
     if (data.sessionId !== sessionId || typeof data.focused !== 'boolean') return
     if (data.focused) {
