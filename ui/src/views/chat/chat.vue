@@ -6933,6 +6933,16 @@ const submitIdentityForm = async (options: { closeDialog?: boolean; successMessa
       identityAvatarPreview.value = resolveAttachmentUrl(fileToken);
     }
     let savedIdentity: ChannelIdentity | null = null;
+    const saveCardBinding = async (identityId: string, sharedIdentityId?: string) => {
+      try {
+        const result = identityForm.characterCardId
+          ? await characterCardStore.bindIdentity(payload.channelId, identityId, identityForm.characterCardId, sharedIdentityId)
+          : await characterCardStore.unbindIdentity(payload.channelId, identityId, sharedIdentityId);
+        if (!result?.ok) message.warning(result?.warning || '人物卡绑定更新失败');
+      } catch {
+        message.warning('人物卡绑定更新失败，请检查绑定后重试');
+      }
+    };
     if (identityDialogMode.value === 'create') {
       const createdIdentity = await chat.channelIdentityCreate(payload);
       savedIdentity = createdIdentity;
@@ -6941,11 +6951,7 @@ const submitIdentityForm = async (options: { closeDialog?: boolean; successMessa
         if (characterCardStore.isBotCharacterDisabled(chat.curChannel.id)) {
           message.warning(characterCardStore.getCharacterApiDisabledReason(chat.curChannel.id));
         } else {
-          try {
-            await characterCardStore.bindIdentity(chat.curChannel.id, createdIdentity.id, identityForm.characterCardId);
-          } catch (e) {
-            console.warn('Failed to bind character card', e);
-          }
+          await saveCardBinding(createdIdentity.id);
         }
       }
       if (successMessage) {
@@ -6980,15 +6986,7 @@ const submitIdentityForm = async (options: { closeDialog?: boolean; successMessa
           if (characterCardStore.isBotCharacterDisabled(chat.curChannel.id)) {
             message.warning(characterCardStore.getCharacterApiDisabledReason(chat.curChannel.id));
           } else {
-            try {
-              if (identityForm.characterCardId) {
-                await characterCardStore.bindIdentity(chat.curChannel.id, replacedIdentity.id, identityForm.characterCardId);
-              } else {
-                await characterCardStore.unbindIdentity(chat.curChannel.id, replacedIdentity.id);
-              }
-            } catch (e) {
-              console.warn('Failed to bind character card for replaced identity', e);
-            }
+            await saveCardBinding(replacedIdentity.id);
           }
         }
         if (successMessage) {
@@ -7003,24 +7001,7 @@ const submitIdentityForm = async (options: { closeDialog?: boolean; successMessa
           if (characterCardStore.isBotCharacterDisabled(chat.curChannel.id)) {
             message.warning(characterCardStore.getCharacterApiDisabledReason(chat.curChannel.id));
           } else {
-            try {
-              if (identityForm.characterCardId) {
-                await characterCardStore.bindIdentity(
-                  chat.curChannel.id,
-                  savedIdentity?.id || editingIdentity.value.id,
-                  identityForm.characterCardId,
-                  savedIdentity?.sharedIdentityId,
-                );
-              } else {
-                await characterCardStore.unbindIdentity(
-                  chat.curChannel.id,
-                  savedIdentity?.id || editingIdentity.value.id,
-                  savedIdentity?.sharedIdentityId,
-                );
-              }
-            } catch (e) {
-              console.warn('Failed to update character card binding', e);
-            }
+            await saveCardBinding(savedIdentity?.id || editingIdentity.value.id, savedIdentity?.sharedIdentityId);
           }
         }
         if (successMessage) {

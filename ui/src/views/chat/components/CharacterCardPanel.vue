@@ -188,6 +188,23 @@ const characterCardSnapshotUploadEnabled = computed({
   },
 });
 
+const retryingSnapshot = ref(false);
+const retrySnapshot = async () => {
+  if (retryingSnapshot.value || !ensureCharacterApiEnabled()) return;
+  const channelId = resolvedChannelId.value;
+  retryingSnapshot.value = true;
+  try {
+    const warning = await cardStore.retryCharacterSnapshot(channelId);
+    if (channelId !== resolvedChannelId.value) return;
+    if (warning) message.warning(warning);
+    else message.success('人物卡快照已同步');
+  } catch {
+    if (channelId === resolvedChannelId.value) message.error('人物卡快照同步失败，请检查连接后重试');
+  } finally {
+    retryingSnapshot.value = false;
+  }
+};
+
 const onlineCharacterCards = computed(() => {
   const channelId = resolvedChannelId.value;
   if (!channelId) return [];
@@ -2026,8 +2043,9 @@ const handleBind = async () => {
   if (!ensureCharacterApiEnabled()) return;
   if (!bindingCard.value || !selectedIdentityId.value || !resolvedChannelId.value) return;
   try {
-    await cardStore.bindIdentity(resolvedChannelId.value, selectedIdentityId.value, bindingCard.value.id);
-    message.success('绑定成功');
+    const result = await cardStore.bindIdentity(resolvedChannelId.value, selectedIdentityId.value, bindingCard.value.id);
+    if (!result?.ok) message.warning(result?.warning || '绑定失败');
+    else message.success('绑定成功');
     bindModalVisible.value = false;
   } catch (e: any) {
     message.error(e?.response?.data?.error || '绑定失败');
@@ -2068,8 +2086,9 @@ const handleUnbind = async (identityId: string) => {
   if (!ensureCharacterApiEnabled()) return;
   if (!resolvedChannelId.value) return;
   try {
-    await cardStore.unbindIdentity(resolvedChannelId.value, identityId);
-    message.success('已解绑');
+    const result = await cardStore.unbindIdentity(resolvedChannelId.value, identityId);
+    if (!result?.ok) message.warning(result?.warning || '解绑失败');
+    else message.success('已解绑');
   } catch (e: any) {
     message.error(e?.response?.data?.error || '解绑失败');
   }
@@ -2442,6 +2461,13 @@ defineExpose({ openCardById });
                 <template #checked>已启用</template>
                 <template #unchecked>已关闭</template>
               </n-switch>
+            </div>
+            <div class="settings-row">
+              <p class="settings-title">当前角色人物卡快照</p>
+              <n-button size="small" :loading="retryingSnapshot" :disabled="characterApiDisabled" @click="retrySnapshot">
+                <template #icon><n-icon><Refresh /></n-icon></template>
+                重新同步
+              </n-button>
             </div>
             <div class="settings-row">
               <div>

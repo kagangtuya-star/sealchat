@@ -983,7 +983,7 @@ export const useCharacterCardStore = defineStore('characterCard', () => {
   };
 
   // Get active card for a channel
-  const getActiveCard = async (channelId: string, options?: { throwOnError?: boolean }) => {
+  const getActiveCard = async (channelId: string, options?: { throwOnError?: boolean; retryCardId?: string }) => {
     const throwOnError = options?.throwOnError === true;
     const userId = getUserId();
     if (!userId || !channelId) return null;
@@ -1015,6 +1015,11 @@ export const useCharacterCardStore = defineStore('characterCard', () => {
         if (identityId !== chatStore.getActiveIdentity?.(channelId)?.id) {
           activeCardLoadState.value[channelId] = 'idle';
           snapshotStore.scheduleLocalSync(channelId, 0);
+          return null;
+        }
+        // A manual retry must never turn an empty or unconfirmed read into a clear.
+        if (options?.retryCardId && (String(resp.data.id || '').trim() !== options.retryCardId || !resp.data.name?.trim())) {
+          activeCardLoadState.value[channelId] = 'error';
           return null;
         }
         const channelCards = getCardsByChannel(channelId);
@@ -1057,9 +1062,11 @@ export const useCharacterCardStore = defineStore('characterCard', () => {
         else delete activeCards.value[channelId];
         activeCardLoadState.value[channelId] = 'ready';
         activeCardIdentities.set(channelId, { identityId, confirmedCardId: String(resp.data.id || '').trim() });
-        void broadcastOnlineActiveCard(channelId).catch((error) => {
-          console.warn('[CharacterCard] Failed to update online active card', error);
-        });
+        if (!options?.retryCardId) {
+          void broadcastOnlineActiveCard(channelId).catch((error) => {
+            console.warn('[CharacterCard] Failed to update online active card', error);
+          });
+        }
         return hasCard ? cardData : null;
       }
       activeCardLoadState.value[channelId] = 'error';
@@ -1335,7 +1342,7 @@ export const useCharacterCardStore = defineStore('characterCard', () => {
   };
 
   // Bind/unbind card to channel (character.tag)
-  const tagCard = async (channelId: string, cardName?: string, cardId?: string) => {
+  const requestCardTag = async (channelId: string, cardName?: string, cardId?: string, isCurrent?: () => boolean) => {
     const userId = getUserId();
     if (!userId || !channelId) return null;
     if (shouldSkipCharacterApi(channelId, 'tagCard')) {
@@ -1343,6 +1350,7 @@ export const useCharacterCardStore = defineStore('characterCard', () => {
     }
 
     await chatStore.ensureConnectionReady();
+    if (isCurrent && !isCurrent()) return null;
 
     try {
       const payload: Record<string, string> = {
@@ -1355,13 +1363,18 @@ export const useCharacterCardStore = defineStore('characterCard', () => {
       const resp = await chatStore.sendAPI<{ data: { ok: boolean; action?: string; id?: string; name?: string; error?: string } }>('character.tag', payload);
       maybeDisableFromResponse(channelId, resp);
       if (resp?.data?.ok) {
-        await getActiveCard(channelId);
         return resp.data;
       }
     } catch (e) {
       console.warn('Failed to tag character card', e);
     }
     return null;
+  };
+
+  const tagCard = async (channelId: string, cardName?: string, cardId?: string) => {
+    const tagged = await requestCardTag(channelId, cardName, cardId);
+    if (tagged) await getActiveCard(channelId);
+    return tagged;
   };
 
   // Unbind card from all channels
@@ -1774,6 +1787,22 @@ export const useCharacterCardStore = defineStore('characterCard', () => {
     };
   };
 
+  const syncSavedBinding = async (channelId: string, identityId: string, cardId?: string) => {
+    if (chatStore.getActiveIdentityId(channelId) !== identityId) return { ok: true };
+    try {
+      const result = await syncCardForIdentity(channelId, identityId, { preserveWhenUnbound: false });
+      const active = activeCardIdentities.get(channelId);
+      const confirmed = activeCardLoadState.value[channelId] === 'ready'
+        && active?.identityId === identityId && active.confirmedCardId === cardId;
+      if (result.ok && (!cardId || confirmed)) return { ok: true };
+    } catch (error) {
+      console.warn('[CharacterCard] Failed to sync saved binding', error);
+    }
+    return { ok: false, warning: cardId
+      ? '已在本地保存绑定，但未确认骰娘切卡成功，请重新同步人物卡快照'
+      : '已在本地解绑，但骰娘解绑失败，请检查骰娘当前人物卡' };
+  };
+
   // Backwards compatibility: bindIdentity persists mapping locally then syncs SealDice
   const bindIdentity = async (channelId: string, identityId: string, cardId: string, sharedIdentityId?: string) => {
     if (!channelId || !identityId || !cardId) return null;
@@ -1784,10 +1813,7 @@ export const useCharacterCardStore = defineStore('characterCard', () => {
       delete identityBindings.value[identityId];
     }
     persistIdentityBindings();
-    if (chatStore.getActiveIdentityId(channelId) === identityId) {
-      await syncCardForIdentity(channelId, identityId, { preserveWhenUnbound: false });
-    }
-    return { ok: true };
+    return syncSavedBinding(channelId, identityId, cardId);
   };
 
   // Backwards compatibility: unbindIdentity persists mapping locally then syncs SealDice
@@ -1800,10 +1826,44 @@ export const useCharacterCardStore = defineStore('characterCard', () => {
       delete identityBindings.value[identityId];
     }
     persistIdentityBindings();
-    if (chatStore.getActiveIdentityId(channelId) === identityId) {
-      await syncCardForIdentity(channelId, identityId, { preserveWhenUnbound: false });
+    return syncSavedBinding(channelId, identityId);
+  };
+
+  const retryCharacterSnapshot = async (channelId: string): Promise<string | null> => {
+    const identity = chatStore.getActiveIdentity(channelId);
+    if (!identity?.id || chatStore.isObserver || chatStore.observerMode || chatStore.observerWorldId) return '请先选择自己的场内角色';
+    if (!displayStore.settings.onlineCharacterCardsEnabled || !displayStore.settings.characterCardSnapshotUploadEnabled) {
+      return '请先开启人物卡快照共享和上传';
     }
-    return { ok: true };
+    if (chatStore.getIdentityIcOocMode(channelId, identity.id) !== 'ic') return '请先切换到场内角色';
+    const cardId = getBoundCardId(identity.id, identity.sharedIdentityId);
+    if (!cardId) return '请先为当前角色绑定人物卡';
+    const session = cardSession;
+    const isCurrent = () => {
+      const current = chatStore.getActiveIdentity(channelId);
+      return session === cardSession && chatStore.curChannel?.id === channelId
+        && current?.id === identity.id && getBoundCardId(current.id, current.sharedIdentityId) === cardId
+        && chatStore.getIdentityIcOocMode(channelId, identity.id) === 'ic'
+        && !chatStore.isObserver && !chatStore.observerMode && !chatStore.observerWorldId
+        && displayStore.settings.onlineCharacterCardsEnabled && displayStore.settings.characterCardSnapshotUploadEnabled;
+    };
+    const changed = '频道、角色或共享设置已变化，请重新同步';
+    if (!isCurrent()) return changed;
+    // Retry only the tag, not the identity switch's nickname sync or automatic publication.
+    const tagged = await requestCardTag(channelId, undefined, cardId, isCurrent);
+    if (!isCurrent()) return changed;
+    if (!tagged) return '骰娘切卡失败，请检查人物卡绑定和骰娘连接';
+    const card = await getActiveCard(channelId, { retryCardId: cardId });
+    if (!isCurrent()) return changed;
+    if (!card) return '无法确认骰娘当前人物卡与绑定一致，请检查绑定后重试';
+    const item = await snapshotStore.syncLocalSnapshot(channelId, true);
+    if (!isCurrent()) return changed;
+    if (!item?.data.card?.name.trim() || item.channelId !== channelId || item.identityId !== identity.id
+      || item.userId !== getUserId() || item.sourceCardId !== cardId
+      || snapshotStore.getSnapshot(channelId, identity.id)?.serverRevision !== item.serverRevision) {
+      return '未确认人物卡快照上传成功，请重试';
+    }
+    return null;
   };
 
   const requestBadgeSnapshot = async (channelId: string) => {
@@ -2036,6 +2096,7 @@ export const useCharacterCardStore = defineStore('characterCard', () => {
     isNarratorIdentity,
     getBoundCardId,
     syncCardForIdentity,
+    retryCharacterSnapshot,
     syncBotNicknameForIdentity,
     syncBotNicknameForCard,
     bindIdentity,
