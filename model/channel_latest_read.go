@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -419,6 +420,9 @@ func ChannelReadSetInBatch(channelIds []string, userIds []string) error {
 }
 
 func ChannelReadInit(channelId, userId string) error {
+	if IsSQLite() {
+		return ChannelReadInitInBatches(channelId, []string{userId})
+	}
 	return createChannelUserState(channelId, func(tx *gorm.DB) error { return ChannelReadInitTx(tx, channelId, userId) })
 }
 
@@ -433,6 +437,33 @@ func ChannelReadInitTx(tx *gorm.DB, channelId, userId string) error {
 }
 
 func ChannelReadInitInBatches(channelId string, userIds []string) error {
+	if IsSQLite() {
+		// 发消息时会反复初始化同一批在线用户。在写事务外走联合唯一索引，
+		// 已存在时不抢写锁；缺失项仍在事务内检查讨论区状态并处理并发插入。
+		seen := make(map[string]bool, len(userIds))
+		for ids := range slices.Chunk(userIds, 500) {
+			var existing []string
+			if err := db.Model(&ChannelLatestReadModel{}).
+				Where("channel_id = ? AND user_id IN ?", channelId, ids).
+				Pluck("user_id", &existing).Error; err != nil {
+				return err
+			}
+			for _, id := range existing {
+				seen[id] = true
+			}
+		}
+		var missing []string
+		for _, id := range userIds {
+			if !seen[id] {
+				missing = append(missing, id)
+				seen[id] = true
+			}
+		}
+		if len(missing) == 0 {
+			return nil
+		}
+		userIds = missing
+	}
 	models := make([]ChannelLatestReadModel, len(userIds))
 	for i, userId := range userIds {
 		models[i] = ChannelLatestReadModel{
@@ -442,9 +473,21 @@ func ChannelReadInitInBatches(channelId string, userIds []string) error {
 		}
 	}
 
-	return createChannelUserState(channelId, func(tx *gorm.DB) error {
+	create := func(tx *gorm.DB) error {
 		return tx.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(models, 100).Error
-	})
+	}
+	start := time.Now()
+	err := createChannelUserState(channelId, create)
+	// WAL 下读快照升级为写事务可能立即返回 SQLITE_BUSY（含 BUSY_SNAPSHOT）。
+	// 只对快速失败重开一次完整事务，不能在旧快照内重试或重复等待 busy_timeout。
+	var sqliteErr interface{ Code() int }
+	const sqliteBusy, sqliteBusySnapshot = 5, 517
+	if err != nil && IsSQLite() && errors.As(err, &sqliteErr) &&
+		(sqliteErr.Code() == sqliteBusySnapshot || (sqliteErr.Code() == sqliteBusy && time.Since(start) < 50*time.Millisecond)) {
+		time.Sleep(10 * time.Millisecond)
+		return createChannelUserState(channelId, create)
+	}
+	return err
 }
 
 type FirstUnreadFilterOptions struct {

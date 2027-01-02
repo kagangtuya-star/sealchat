@@ -2,10 +2,14 @@ package model
 
 import (
 	"fmt"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
 
 	"sealchat/utils"
 )
@@ -63,6 +67,82 @@ func loadChannelLatestReadForTest(t *testing.T, channelID, userID string) Channe
 		t.Fatalf("load channel latest read: %v", err)
 	}
 	return record
+}
+
+func TestChannelReadInitSQLiteSkipsExisting(t *testing.T) {
+	initChannelLatestReadTestDB(t)
+	existing := createChannelLatestReadForTest(t, "ch", "user", 100, int64Ptr(200))
+	var attempted int
+	if err := GetDB().Callback().Create().Before("gorm:create").Register("test:read_init", func(tx *gorm.DB) {
+		switch rows := tx.Statement.Dest.(type) {
+		case *ChannelLatestReadModel:
+			attempted++
+		case []ChannelLatestReadModel:
+			attempted += len(rows)
+		case *[]ChannelLatestReadModel:
+			attempted += len(*rows)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ChannelReadInitInBatches("ch", []string{"user", "new", "new"}); err != nil {
+		t.Fatal(err)
+	}
+	if attempted != 1 {
+		t.Fatalf("attempted %d inserts, want only the missing user", attempted)
+	}
+	if err := ChannelReadInit("ch", "user"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ChannelReadInitInBatches("ch", []string{"user", "new"}); err != nil {
+		t.Fatal(err)
+	}
+	if attempted != 1 {
+		t.Fatalf("repeated init attempted %d more inserts", attempted-1)
+	}
+	got := loadChannelLatestReadForTest(t, "ch", "user")
+	if got.ID != existing.ID || got.MessageTime != 100 || got.LatestMentionTime == nil || *got.LatestMentionTime != 200 {
+		t.Fatalf("existing state changed: %+v", got)
+	}
+	if got := loadChannelLatestReadForTest(t, "ch", "new"); got.MessageTime != 0 || got.LatestMentionTime != nil {
+		t.Fatalf("unexpected initial state: %+v", got)
+	}
+}
+
+func TestChannelReadInitSQLiteBusySnapshot(t *testing.T) {
+	conn, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "reads.db")), &gorm.Config{SkipDefaultTransaction: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := conn.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	pool.SetMaxOpenConns(2)
+	if err := conn.Exec("PRAGMA journal_mode=WAL").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.AutoMigrate(&ChannelModel{}, &ChannelLatestReadModel{}); err != nil {
+		t.Fatal(err)
+	}
+	prevDB, prevDriver := db, dbDriver
+	db, dbDriver = conn, "sqlite"
+	defer func() { db, dbDriver = prevDB, prevDriver }()
+	attempts := 0
+	if err := conn.Callback().Create().Before("gorm:create").Register("test:race_read_init", func(tx *gorm.DB) {
+		attempts++
+		if attempts == 1 {
+			// 在事务读取频道状态后，用第二个连接提交写入，使首次读快照失效。
+			tx.AddError(conn.Exec("INSERT INTO channels(id) VALUES ('other')").Error)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ChannelReadInit("ch", "user"); err != nil || attempts != 2 {
+		t.Fatalf("expected one fresh transaction after BUSY_SNAPSHOT: attempts=%d err=%v", attempts, err)
+	}
+	loadChannelLatestReadForTest(t, "ch", "user")
 }
 
 func TestChannelLatestReadMentionWatermark(t *testing.T) {
