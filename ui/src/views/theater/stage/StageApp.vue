@@ -8062,7 +8062,9 @@ const createObjectNode = (object: StageObject) => {
     quickDeleteOutline?.visible(false)
     interactionLayer?.batchDraw()
   })
-  wrapper.on('dragstart', () => {
+  // Drag events bubble through parent groups; only the drag target owns the edit.
+  wrapper.on('dragstart', (event) => {
+    if ((event.target as Konva.Node) !== wrapper) return
     if (!canEditObject(getObject(object.id))) return
     if (isBatchSelection.value && selectedIdSet.value.has(object.id)) {
       if (batchMoveBlocked.value) {
@@ -8092,10 +8094,10 @@ const createObjectNode = (object: StageObject) => {
     props.store.beginObjectEdit('移动对象')
   })
   wrapper.on('dragmove', (event) => {
+    if ((event.target as Konva.Node) !== wrapper) return
     if (!multiDrag || multiDrag.driverId !== object.id) {
       snapNodeToGrid(wrapper)
-      // Drag events bubble; only the dragged node itself moved.
-      if ((event.target as Konva.Node) === wrapper) domVisualPreview.schedule([object.id])
+      domVisualPreview.schedule([object.id])
       return
     }
     const current = wrapper.absolutePosition()
@@ -8118,7 +8120,8 @@ const createObjectNode = (object: StageObject) => {
     domVisualPreview.schedule(multiDrag.nodes.keys())
     updateTransformer()
   })
-  wrapper.on('dragend', () => {
+  wrapper.on('dragend', (event) => {
+    if ((event.target as Konva.Node) !== wrapper) return
     if (multiDrag?.driverId === object.id) {
       const currentDrag = multiDrag
       multiDrag = null
