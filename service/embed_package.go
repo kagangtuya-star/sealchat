@@ -467,8 +467,9 @@ func ValidateEmbedPackageZip(zipPath string) (*ValidatedEmbedPackage, error) {
 	if (manifest.Backend != nil) != result.HasBackend {
 		return fail(embedPackageErr("manifest.backend 与 %s 必须同时存在", ChannelAppBackendEntry))
 	}
+	var registrations channelapp.Registrations
 	if manifest.Backend != nil {
-		registrations, err := validateChannelAppWorkerWithLimits(workerSource, limits)
+		registrations, err = validateChannelAppWorkerWithLimits(workerSource, limits)
 		if err != nil {
 			return fail(err)
 		}
@@ -488,6 +489,9 @@ func ValidateEmbedPackageZip(zipPath string) (*ValidatedEmbedPackage, error) {
 	manifestSum := sha256.Sum256(canonical)
 	result.Hash = embedTreeHash("sealchat-embed-package-v1\n"+hex.EncodeToString(manifestSum[:])+"\n", result.Files)
 	result.PublicHash = embedTreeHash("sealchat-embed-public-v1\n", result.FrontendFiles)
+	if requestsExternalEndpoints(manifest) {
+		cacheExternalEndpoints(result.Hash, registrations)
+	}
 	return result, nil
 }
 

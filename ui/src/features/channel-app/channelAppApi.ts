@@ -141,6 +141,8 @@ export interface WorldChannelApp {
   cdnReady: boolean;
   cdnReason?: string;
   instanceCount: number;
+  /** Managers only. Missing on lookup failure; empty arrays mean no handlers. */
+  externalEndpoints?: { rest: { method: string; path: string }[]; ws: string[] };
   /** World admins only: whether an external gateway token exists. */
   externalTokenConfigured?: boolean;
   tokenRevision?: number;
@@ -221,6 +223,10 @@ export interface WorldChannelAppPatch {
 const base = (worldId: string) => `api/v1/worlds/${encodeURIComponent(worldId)}/channel-apps`;
 
 export const channelAppApi = {
+  async get(worldId: string, worldAppId: string) {
+    const resp = await api.get<{ item: WorldChannelApp }>(`${base(worldId)}/${encodeURIComponent(worldAppId)}`);
+    return resp.data.item;
+  },
   async list(worldId: string) {
     const resp = await api.get<{ items: WorldChannelApp[] }>(base(worldId));
     return resp.data.items || [];
@@ -326,6 +332,21 @@ export const platformAppTemplateApi = {
 /** Base URL of an instance's external gateway; handler paths are appended. */
 export const channelAppExternalBaseURL = (worldAppId: string, instanceId: string) =>
   `${window.location.protocol}${urlBase}/api/v1/channel-apps/${encodeURIComponent(worldAppId)}/instances/${encodeURIComponent(instanceId)}/external`;
+
+export const channelAppExternalRoutes = (app: WorldChannelApp, instanceId: string) => {
+  const endpoints = app.externalEndpoints;
+  if (!endpoints) return [];
+  const baseURL = channelAppExternalBaseURL(app.id, instanceId);
+  const wsURL = baseURL.replace(/^http/, 'ws');
+  return [
+    ...endpoints.rest.map(({ method, path }) => ({
+      method, path, url: baseURL + path, approved: app.approvedCapabilities.includes('external.rest'),
+    })),
+    ...endpoints.ws.map((path) => ({
+      method: 'WS', path, url: wsURL + path, approved: app.approvedCapabilities.includes('external.ws'),
+    })),
+  ];
+};
 
 export const channelAppErrorMessage = (error: unknown, fallback: string) => {
   const data = (error as any)?.response?.data;

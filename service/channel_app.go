@@ -369,6 +369,7 @@ type WorldChannelAppDTO struct {
 	CDNReady                      bool                             `json:"cdnReady"`
 	CDNReason                     string                           `json:"cdnReason,omitempty"`
 	InstanceCount                 int64                            `json:"instanceCount"`
+	ExternalEndpoints             *ChannelAppExternalEndpoints     `json:"externalEndpoints,omitempty"`
 	ExternalTokenConfigured       bool                             `json:"externalTokenConfigured,omitempty"`
 	TokenRevision                 int64                            `json:"tokenRevision,omitempty"`
 	SourceType                    string                           `json:"sourceType,omitempty"`
@@ -507,6 +508,9 @@ func buildWorldChannelAppDTOWithStates(app *model.WorldChannelAppModel, canManag
 		return dto
 	}
 	dto.ExternalTokenConfigured, dto.TokenRevision = app.TokenHash != "", app.TokenRevision
+	if requestsExternalEndpoints(manifest) {
+		dto.ExternalEndpoints = packageExternalEndpoints(pkg, manifest)
+	}
 	dto.ConfigSchema = manifest.ConfigSchema
 	dto.Config, dto.SecretsConfigured, dto.ConfigMissing = effectiveConfig, secretsConfigured, configMissing
 	return dto

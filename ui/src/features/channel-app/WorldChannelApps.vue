@@ -199,7 +199,13 @@
                       ? '将从世界的所有频道移除此实例，并永久删除它的全部应用数据，无法恢复。'
                       : '将从该频道移除此实例，并永久删除它在该频道的应用数据，无法恢复。' }}
                   </n-popconfirm>
-                  <code v-if="usesExternal(app) && app.canManage" class="world-channel-apps__url" :title="externalURL(app, instance)">{{ externalURL(app, instance) }}/…</code>
+                  <ChannelAppExternalEndpoints
+                    v-if="usesExternal(app) && app.canManage"
+                    :app="app"
+                    :instance-id="instance.id"
+                    :busy="busy"
+                    @retry="retryEndpoints(app)"
+                  />
                 </div>
                 <span v-if="!(instances[app.id] || []).length" class="world-channel-apps__meta">尚未添加到任何频道。</span>
               </n-space>
@@ -276,6 +282,7 @@ import { useChatStore } from '@/stores/chat';
 import type { ChannelIFormTemplateCatalogItem } from '@/types/iform';
 import { copyTextWithFallback } from '@/utils/clipboard';
 import ChannelAppConsent from './ChannelAppConsent.vue';
+import ChannelAppExternalEndpoints from './ChannelAppExternalEndpoints.vue';
 import ChannelAppUpdates from './ChannelAppUpdates.vue';
 import { appSourceLabel, batchHint, managedRemoteApps, releaseLabel, worldSourceHint } from './appUpdates';
 import ChannelAppRemoteInstall from './ChannelAppRemoteInstall.vue';
@@ -286,7 +293,6 @@ import {
   channelAppCapabilityLabel,
   channelAppConflictId,
   channelAppErrorMessage,
-  channelAppExternalBaseURL,
   channelAppReadinessMeta,
   channelAppRequestedCapabilities,
   type ChannelAppInstance,
@@ -345,7 +351,6 @@ const findChannelName = (nodes: any[], id: string): string => {
 };
 const channelName = (id?: string) => (id ? findChannelName(chat.channelTree || [], id) || id : '');
 const usesExternal = (app: WorldChannelApp) => app.requestedBackendCapabilities.some((cap) => cap === 'external.rest' || cap === 'external.ws');
-const externalURL = (app: WorldChannelApp, instance: ChannelAppInstance) => channelAppExternalBaseURL(app.id, instance.id);
 const configText = (app: WorldChannelApp, key: string) => {
   const value = app.config?.[key];
   return value === undefined || value === null ? '' : String(value);
@@ -510,6 +515,18 @@ const resetToken = (app: WorldChannelApp) => run(async () => {
   replaceApp(result.item);
   message.success('token 已生成，只显示这一次');
 }, '生成 token 失败');
+
+const retryEndpoints = (app: WorldChannelApp) => run(async () => {
+  const generation = loadGeneration;
+  const item = await channelAppApi.get(props.worldId, app.id);
+  if (generation !== loadGeneration || !apps.value.includes(app)) return;
+  if (item.packageHash !== app.packageHash || !item.canManage) {
+    replaceApp(item);
+    return;
+  }
+  app.externalEndpoints = item.externalEndpoints;
+  if (!item.externalEndpoints) message.error('外部 API 读取失败');
+}, '外部 API 读取失败');
 
 const copyToken = async (app: WorldChannelApp) => {
   if (await copyTextWithFallback(issuedToken[app.id] || '')) message.success('已复制');
@@ -708,12 +725,6 @@ watch(() => props.worldId, load);
 .world-channel-apps__token :deep(.n-input) {
   flex: 1 1 220px;
   max-width: 420px;
-}
-.world-channel-apps__url {
-  flex-basis: 100%;
-  overflow-wrap: anywhere;
-  font-size: 11px;
-  opacity: 0.75;
 }
 .world-channel-apps__config :deep(.n-input) {
   flex: 1 1 180px;

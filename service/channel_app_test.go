@@ -53,6 +53,57 @@ func channelAppFixture(t *testing.T) {
 	pm.Init()
 }
 
+func TestChannelAppExternalEndpoints(t *testing.T) {
+	channelAppFixture(t)
+	source := func(worker string) ChannelAppImportSource {
+		entries := channelAppBackendEntries("routes", worker, func(m map[string]any) {
+			m["backend"] = map[string]any{"entry": ChannelAppBackendEntry, "capabilities": []string{"external.rest", "external.ws"}}
+		})
+		return ChannelAppImportSource{ZipPath: writeEmbedZip(t, entries)}
+	}
+	app, err := ImportWorldChannelApp(t.Context(), "O", "W", source(`
+		sealchat.external.rest('POST', '/roll/check', () => 'ok')
+		sealchat.external.ws('/live', {onMessage: () => {}})
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(item *WorldChannelAppDTO) {
+		t.Helper()
+		e := item.ExternalEndpoints
+		if e == nil || len(e.REST) != 1 || e.REST[0].Method != "POST" || e.REST[0].Path != "/roll/check" || len(e.WS) != 1 || e.WS[0] != "/live" {
+			t.Fatalf("unexpected endpoints: %+v", e)
+		}
+	}
+	check(app)
+	member, err := GetWorldChannelApp("M1", "W", app.ID)
+	if err != nil || member.ExternalEndpoints != nil {
+		t.Fatalf("member endpoints: %+v, %v", member, err)
+	}
+	externalEndpointCache.Lock()
+	externalEndpointCache.order = nil
+	externalEndpointCache.items = make(map[string]*ChannelAppExternalEndpoints)
+	externalEndpointCache.Unlock()
+	items, err := ListWorldChannelApps("O", "W")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("list: %v, %v", items, err)
+	}
+	check(items[0])
+	updated, err := UpdateWorldChannelAppSource(t.Context(), "O", "W", app.ID, source(`// no handlers`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(updated.ExternalEndpoints)
+	if string(raw) != `{"rest":[],"ws":[]}` {
+		t.Fatalf("expected empty route lists, got %s", raw)
+	}
+	restored, err := RollbackWorldChannelApp("O", "W", app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(restored)
+}
+
 func importTestApp(t *testing.T, actor, id string, mutate func(map[string]any)) (*WorldChannelAppDTO, error) {
 	t.Helper()
 	entries := basicAppEntries(id)

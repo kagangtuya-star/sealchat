@@ -155,6 +155,8 @@ JSON 也可以直接包含数值项而不套 `channelApp`。这些是开发/校�
 
 入口为 `/api/v1/channel-apps/<worldAppId>/instances/<instanceId>/external/<path>`。服务端客户端用 `Authorization: Bearer <token>`（REST 与 WebSocket 握手均可）；浏览器 WebSocket 连接后 5 秒内发送首帧 `{"type":"auth","token":"…"}`。token 不进 URL。外部执行没有用户：`ctx.executionUser` 为 `null`，`messages.send` 等用户动作一律返回 `USER_CONTEXT_REQUIRED`。完整示例、请求/响应格式、限额和关闭码见 CLI 的 `templates/channel-app/external-sync/README.md`。
 
+世界管理员可在每个实例下复制完整地址。世界应用管理响应的 `externalEndpoints` 仅向管理员返回，`rest` 为 `{method, path}` 数组，`ws` 为路径数组，来自当前应用包实际注册的处理器。空数组表示没有对应入口；已申请外部能力但读取失败时省略该字段，可重试。入口可见不代表已授权，复制内容不含 token。
+
 本地 Dev Host 不模拟外部网关，外部处理器用 `test:parity`（Node/Goja 同一用例）或真实 SealChat 验证。
 
 **平台共享后端反向连接**与上述世界 token 入站网关不同。Dev Host 支持真实的本地后端进程连入，前提是设置独立测试变量 `SEALCHAT_DEV_BACKEND_TOKEN`（至少 32 字节），并将场景应用标记为 `templateRef: "platform:dev"`。默认不开此入口。完整测试命令见 CLI 的 `templates/channel-app/reverse-backend/README.md`。开发工具不模拟平台管理员登录、持久化 token 或出站 HTTPS 签名；正式连接模式和轮换由 Go 网关测试覆盖。
