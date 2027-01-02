@@ -4,19 +4,37 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io/fs"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/gofiber/contrib/websocket"
 	"github.com/gofiber/fiber/v2"
 
 	"sealchat/model"
 	"sealchat/service"
 )
 
-func oneBotHTTPWorks(app *fiber.App) {
+func oneBotHTTPWorks(app *fiber.App, webURL string, uiStatic fs.FS) {
+	indexPaths := buildIndexPaths(webURL)
+	wsPath := joinWebPath(webURL, "ws/seal")
+	assetPrefix := joinWebPath(webURL, "assets") + "/"
 	app.Use(func(c *fiber.Ctx) error {
 		if !oneBotHTTPSupportsMethod(c.Method()) {
 			return c.Next()
+		}
+		// 平台入口不依赖机器人配置；不能按前缀跳过自定义 OneBot 路径。
+		if c.Method() == fiber.MethodGet {
+			p := c.Path()
+			if slices.Contains(indexPaths, p) || (p == wsPath && websocket.IsWebSocketUpgrade(c)) {
+				return c.Next()
+			}
+			if name, ok := strings.CutPrefix(p, assetPrefix); ok && uiStatic != nil && fs.ValidPath(name) {
+				if info, err := fs.Stat(uiStatic, "ui/dist/assets/"+name); err == nil && info.Mode().IsRegular() {
+					return c.Next()
+				}
+			}
 		}
 		if _, ok := matchOneBotHTTPActionForAnyBot(c); !ok {
 			return c.Next()

@@ -1261,7 +1261,7 @@ func Init(config *utils.AppConfig, uiStatic fs.FS) error {
 		return ctx.JSON(fiber.Map{"storageRestartRequired": restartRequired})
 	})
 
-	oneBotHTTPWorks(app)
+	oneBotHTTPWorks(app, config.WebUrl, uiStatic)
 
 	indexHTML, indexErr := fs.ReadFile(uiStatic, "ui/dist/index.html")
 	var renderIndex fiber.Handler

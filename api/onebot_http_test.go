@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	fastws "github.com/fasthttp/websocket"
@@ -24,8 +25,52 @@ import (
 
 func newOneBotHTTPTestApp() *fiber.App {
 	app := fiber.New()
-	oneBotHTTPWorks(app)
+	oneBotHTTPWorks(app, "/", nil)
 	return app
+}
+
+func TestOneBotHTTPPlatformRoutesWithoutDB(t *testing.T) {
+	initOneBotAPITestEnv(t)
+	pool, err := model.GetDB().DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := pool.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	ui := fstest.MapFS{"ui/dist/assets/chunk/app.js": {Data: []byte("app")}}
+	for _, root := range []string{"/", "/chat/"} {
+		app := fiber.New()
+		oneBotHTTPWorks(app, root, ui)
+		registerFrontendStaticRoutes(app, root, ui, func(c *fiber.Ctx) error { return c.SendString("index") })
+		app.Get(joinWebPath(root, "ws/seal"), func(c *fiber.Ctx) error {
+			if !wsfiber.IsWebSocketUpgrade(c) {
+				return fiber.ErrUpgradeRequired
+			}
+			return c.Status(http.StatusOK).SendString("upgrade")
+		})
+		for _, tc := range []struct{ path, want string }{
+			{root, "index"}, {joinWebPath(root, "index.html"), "index"},
+			{joinWebPath(root, "assets/chunk/app.js"), "app"}, {joinWebPath(root, "ws/seal"), "upgrade"},
+		} {
+			req := httptest.NewRequest(http.MethodGet, tc.path+"?v=1", nil)
+			if tc.want == "upgrade" {
+				req.Header.Set("Connection", "Upgrade")
+				req.Header.Set("Upgrade", "websocket")
+			}
+			resp, err := app.Test(req, 1000)
+			if err != nil {
+				t.Fatalf("%s: %v", tc.path, err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if err != nil || resp.StatusCode != 200 || string(body) != tc.want {
+				t.Fatalf("%s: status=%d body=%q err=%v", tc.path, resp.StatusCode, body, err)
+			}
+		}
+	}
 }
 
 func decodeOneBotHTTPResponse(t *testing.T, resp *http.Response) *oneBotActionResponse {
@@ -63,6 +108,28 @@ func oneBotHTTPMessageID(t *testing.T, resp *oneBotActionResponse) int64 {
 	default:
 		t.Fatalf("unexpected message_id: %#v", data["message_id"])
 		return 0
+	}
+}
+
+func TestOneBotHTTPAPICustomPathUnderAssets(t *testing.T) {
+	initOneBotAPITestEnv(t)
+	bot, token := createOneBotTestBot(t, "assets", model.BotKindManual)
+	_, err := model.BotOneBotConfigUpsert(&model.BotOneBotConfigModel{
+		BotUserID: bot.ID, Enabled: true, TransportType: model.OneBotTransportHTTP, HTTPPathSuffix: "/chat/assets/bot",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := fiber.New()
+	oneBotHTTPWorks(app, "/chat", fstest.MapFS{})
+	req := httptest.NewRequest(http.MethodGet, "/chat/assets/bot/get_status", nil)
+	req.Header.Set("Authorization", "Bearer "+token.Token)
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := decodeOneBotHTTPResponse(t, resp); result.Status != "ok" {
+		t.Fatalf("custom path not dispatched: %v", result.Status)
 	}
 }
 
@@ -439,7 +506,7 @@ func TestOneBotHTTPAPISendGroupMsgBroadcastsRealtimeEvent(t *testing.T) {
 	releaseConn := make(chan struct{})
 
 	app := fiber.New()
-	oneBotHTTPWorks(app)
+	oneBotHTTPWorks(app, "/", nil)
 	app.Get("/test-ws", wsfiber.New(func(c *wsfiber.Conn) {
 		conn := newWsSyncConn(c, defaultWSOutboundQueueSize)
 		defer conn.Close()
