@@ -2,6 +2,8 @@ package service
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -107,7 +109,14 @@ type adminWorldStatisticsCache struct {
 var adminWorldStatistics = adminWorldStatisticsCache{
 	now: time.Now,
 	build: func() (*adminWorldStatisticsSnapshot, error) {
-		return buildAdminWorldStatisticsSnapshot(model.GetDB())
+		db := model.GetDB()
+		if model.IsSQLite() {
+			// 前置查询、等待统计名额和消息汇总共用预算。
+			ctx, cancel := context.WithTimeout(db.Statement.Context, 15*time.Second)
+			defer cancel()
+			db = db.WithContext(ctx)
+		}
+		return buildAdminWorldStatisticsSnapshot(db)
 	},
 }
 
@@ -124,6 +133,9 @@ func (c *adminWorldStatisticsCache) get() (*adminWorldStatisticsSnapshot, error)
 			c.mu.Unlock()
 			return snapshot, nil
 		}
+	} else if now.Before(c.retryAfter) {
+		c.mu.Unlock()
+		return nil, model.ErrStatsBusy
 	}
 	if refresh := c.refresh; refresh != nil {
 		c.mu.Unlock()
@@ -141,10 +153,14 @@ func (c *adminWorldStatisticsCache) get() (*adminWorldStatisticsSnapshot, error)
 		snapshot.generatedAt = c.now()
 		c.snapshot = snapshot
 		c.retryAfter = time.Time{}
+	} else if errors.Is(err, model.ErrStatsBusy) || (model.IsSQLite() && errors.Is(err, context.DeadlineExceeded)) {
+		// 统计超时后至少跳过下一次每分钟轮询，冷启动也不例外。
+		c.retryAfter = c.now().Add(adminWorldStatisticsTTL)
 	} else if c.snapshot != nil {
-		snapshot = c.snapshot
-		err = nil
 		c.retryAfter = c.now().Add(adminWorldStatisticsFailureRetry)
+	}
+	if err != nil && c.snapshot != nil {
+		snapshot, err = c.snapshot, nil
 	}
 	refresh.snapshot, refresh.err = snapshot, err
 	c.refresh = nil
@@ -165,9 +181,16 @@ func buildAdminWorldStatisticsSnapshot(db *gorm.DB) (*adminWorldStatisticsSnapsh
 	var worlds []struct {
 		ID, Name, Description, Visibility, OwnerID, OwnerUsername, OwnerNickname string
 		CreatedAt                                                                time.Time
+		MemberCount                                                              int64
+	}
+	fields := "w.id, w.name, w.description, w.visibility, w.owner_id, w.created_at, u.username AS owner_username, u.nickname AS owner_nickname"
+	sqlite := db.Dialector.Name() == "sqlite"
+	if sqlite {
+		// idx_world_member(world_id, user_id) 覆盖成员计数，省去一次全世界 ID 列表查询。
+		fields += ", (SELECT COUNT(DISTINCT user_id) FROM world_members WHERE world_id = w.id) AS member_count"
 	}
 	if err := db.Table("worlds AS w").
-		Select("w.id, w.name, w.description, w.visibility, w.owner_id, w.created_at, u.username AS owner_username, u.nickname AS owner_nickname").
+		Select(fields).
 		Joins("LEFT JOIN users u ON u.id = w.owner_id").
 		Where("w.status NOT IN ?", []string{"deleted", "archived"}).
 		Scan(&worlds).Error; err != nil {
@@ -195,14 +218,24 @@ func buildAdminWorldStatisticsSnapshot(db *gorm.DB) (*adminWorldStatisticsSnapsh
 		WorldID string
 		Total   int64
 	}
-	var members, channels []countRow
-	if err := db.Model(&model.WorldMemberModel{}).
-		Select("world_id, COUNT(DISTINCT user_id) AS total").
-		Where("world_id IN ?", worldIDs).
-		Group("world_id").
-		Scan(&members).Error; err != nil {
-		return nil, fmt.Errorf("count world members: %w", err)
+	if !sqlite {
+		var members []countRow
+		if err := db.Model(&model.WorldMemberModel{}).
+			Select("world_id, COUNT(DISTINCT user_id) AS total").
+			Where("world_id IN ?", worldIDs).
+			Group("world_id").
+			Scan(&members).Error; err != nil {
+			return nil, fmt.Errorf("count world members: %w", err)
+		}
+		memberCounts := make(map[string]int64, len(members))
+		for _, row := range members {
+			memberCounts[row.WorldID] = row.Total
+		}
+		for i := range worlds {
+			worlds[i].MemberCount = memberCounts[worlds[i].ID]
+		}
 	}
+	var channels []countRow
 	if err := db.Model(&model.ChannelModel{}).
 		Select("world_id, COUNT(*) AS total").
 		Where("world_id IN ? AND is_private = ? AND status NOT IN ?", worldIDs, false, []string{model.ChannelStatusDeleted, model.ChannelStatusArchived}).
@@ -215,10 +248,6 @@ func buildAdminWorldStatisticsSnapshot(db *gorm.DB) (*adminWorldStatisticsSnapsh
 		return nil, fmt.Errorf("count world messages: %w", err)
 	}
 
-	memberCounts := make(map[string]int64, len(members))
-	for _, row := range members {
-		memberCounts[row.WorldID] = row.Total
-	}
 	channelCounts := make(map[string]int64, len(channels))
 	for _, row := range channels {
 		channelCounts[row.WorldID] = row.Total
@@ -237,7 +266,7 @@ func buildAdminWorldStatisticsSnapshot(db *gorm.DB) (*adminWorldStatisticsSnapsh
 		item := adminWorldStatisticsItem{
 			ID: world.ID, Name: world.Name, Description: world.Description, Visibility: world.Visibility,
 			OwnerID: world.OwnerID, OwnerNickname: ownerName, CreatedAt: world.CreatedAt,
-			MemberCount: memberCounts[world.ID], ChannelCount: channelCounts[world.ID],
+			MemberCount: world.MemberCount, ChannelCount: channelCounts[world.ID],
 			MessageCount: message.MessageCount, LastActiveAt: message.LastActiveAt,
 			MessageChars: message.Chars, MessageCharsIC: message.CharsIC, MessageCharsOOC: message.CharsOOC,
 		}

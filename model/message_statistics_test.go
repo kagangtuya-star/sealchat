@@ -116,6 +116,39 @@ func TestMessageStatisticsPoolBudget(t *testing.T) {
 	}
 }
 
+func TestMessageStatisticsAdminWorldPlan(t *testing.T) {
+	initChannelLatestReadTestDB(t)
+	plan := statsPlan(t, db, worldMessageStatisticsQuery(db, []string{"w", "w2"}))
+	if !strings.Contains(plan, "idx_messages_channel_created_at (channel_id=?)") || strings.Contains(plan, "TEMP B-TREE") {
+		t.Fatal(plan)
+	}
+}
+
+func TestMessageStatisticsAdminWorldInterrupt(t *testing.T) {
+	conn := statsTestDB(t)
+	if err := conn.Exec(`CREATE VIEW channels AS
+		WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10000000)
+		SELECT 'c' AS id, 'w' AS world_id, 0 AS is_private, 'active' AS status, max(i) AS last FROM n`).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := CountWorldMessages(conn.WithContext(ctx), []string{"w"}); err != context.DeadlineExceeded || time.Since(start) > 2*time.Second {
+		t.Fatalf("expected interrupted aggregate, elapsed=%s err=%v", time.Since(start), err)
+	}
+	if err := conn.Exec("DROP VIEW channels").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Exec(`CREATE VIEW channels AS SELECT 'c' AS id, 'w' AS world_id, 0 AS is_private, 'active' AS status`).Error; err != nil {
+		t.Fatal(err)
+	}
+	rows, err := CountWorldMessages(conn, []string{"w"})
+	if err != nil || len(rows) != 1 || rows[0].MessageCount != 4 || rows[0].MessageCountIC != 3 || rows[0].CharsIC != 3 || rows[0].CharsOOC != 5 {
+		t.Fatalf("reuse after cancellation: rows=%+v err=%v", rows, err)
+	}
+}
+
 func TestInputStatsPlansAndOverview(t *testing.T) {
 	initMessageWhisperRecipientTestDB(t)
 	if err := ensureInputStatsPeriodIndex(); err != nil {

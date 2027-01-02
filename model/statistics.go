@@ -215,7 +215,7 @@ func CountWorldMessages(conn *gorm.DB, worldIDs []string) ([]WorldMessageStatist
 	})
 }
 
-func countWorldMessages(conn *gorm.DB, worldIDs []string) ([]WorldMessageStatistics, error) {
+func worldMessageStatisticsQuery(conn *gorm.DB, worldIDs []string) *gorm.DB {
 	lenExpr := visibleCharCountExpr("m.visible_char_count")
 	modeExpr := "LOWER(COALESCE(NULLIF(m.ic_mode, ''), 'ic'))"
 	lastActiveExpr := "MAX(m.created_at) AS last_message_at"
@@ -224,11 +224,7 @@ func countWorldMessages(conn *gorm.DB, worldIDs []string) ([]WorldMessageStatist
 		lastActiveExpr = "COALESCE(CAST(ROUND((MAX(julianday(m.created_at)) - 2440587.5) * 86400000) AS BIGINT), 0) AS last_active_at"
 	}
 
-	var messageRows []struct {
-		WorldMessageStatistics
-		LastMessageAt *time.Time `gorm:"column:last_message_at"`
-	}
-	err := conn.Table("channels AS c").
+	return conn.Table("channels AS c").
 		Select(
 			"c.world_id AS world_id, "+
 				"COUNT(*) AS message_count, "+
@@ -242,9 +238,23 @@ func countWorldMessages(conn *gorm.DB, worldIDs []string) ([]WorldMessageStatist
 		Joins(worldStatsMessageJoin(conn)).
 		Where("c.world_id IN ? AND c.is_private = ? AND c.status IN ? AND m.is_deleted = ?",
 			worldIDs, false, []string{ChannelStatusActive, ChannelStatusArchived}, false).
-		Group("c.world_id").
-		Scan(&messageRows).Error
-	if err != nil {
+		Group("c.world_id")
+}
+
+func countWorldMessages(conn *gorm.DB, worldIDs []string) ([]WorldMessageStatistics, error) {
+	query := worldMessageStatisticsQuery(conn, worldIDs)
+	if _, inTx := conn.Statement.ConnPool.(gorm.TxCommitter); !inTx && conn.Dialector.Name() == "sqlite" {
+		var rows []WorldMessageStatistics
+		err := withSQLiteScanResult(conn, query, func(db *gorm.DB) error {
+			return db.Raw("SELECT * FROM temp.sealchat_scan_result").Scan(&rows).Error
+		})
+		return rows, err
+	}
+	var messageRows []struct {
+		WorldMessageStatistics
+		LastMessageAt *time.Time `gorm:"column:last_message_at"`
+	}
+	if err := query.Scan(&messageRows).Error; err != nil {
 		return nil, err
 	}
 	rows := make([]WorldMessageStatistics, 0, len(messageRows))
