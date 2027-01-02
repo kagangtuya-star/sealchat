@@ -22,6 +22,7 @@ import {
   normalizeStageObjectCoordinateSpace,
   normalizeStageViewportPosition,
   STAGE_VIEWPORT_POSITION_DEFAULT,
+  WORLD_UNIT_PX,
   type StageAction,
   type StageActionSchedule,
   type StageAudioRef,
@@ -535,6 +536,12 @@ export interface StageSceneCreateOptions {
   backgroundStyle?: StageSurfaceStyle
 }
 
+interface ImageDimensions {
+  width: number
+  height: number
+  sizing?: 'fit' | 'original'
+}
+
 export interface TheaterStageStore {
   state: StageWorkspaceState
   surfaceChanges: Record<StageSurfaceTarget | 'reset', number>
@@ -621,7 +628,7 @@ export interface TheaterStageStore {
     mimeType?: string,
     animated?: boolean,
     loopCount?: number,
-    dimensions?: { width: number, height: number },
+    dimensions?: ImageDimensions,
   ) => boolean
   addObjectAction: (objectId: string, action: StageAction) => boolean
   removeObjectAction: (objectId: string, actionId: string) => boolean
@@ -1729,7 +1736,7 @@ export const createTheaterStageStore = (_storageKey?: string): TheaterStageStore
     mimeType?: string,
     animated?: boolean,
     loopCount?: number,
-    dimensions?: { width: number, height: number },
+    dimensions?: ImageDimensions,
   ) => runObjectEdit('修改对象图片', () => {
     const object = getObject(objectId)
     if (!object || (object.type !== 'image' && object.type !== 'effect')) return false
@@ -1775,7 +1782,9 @@ export const createTheaterStageStore = (_storageKey?: string): TheaterStageStore
       if (initializeImageFrame && dimensions) {
         const frameWidth = Math.max(0.5, object.transform.width)
         const frameHeight = Math.max(0.5, object.transform.height)
-        const scale = Math.min(frameWidth / dimensions.width, frameHeight / dimensions.height)
+        const scale = dimensions.sizing === 'original'
+          ? 1 / WORLD_UNIT_PX
+          : Math.min(frameWidth / dimensions.width, frameHeight / dimensions.height)
         object.transform = {
           ...object.transform,
           width: Number(Math.max(0.5, dimensions.width * scale).toFixed(6)),
