@@ -128,6 +128,10 @@ type SQLiteFTSStatusSnapshot struct {
 }
 
 func SQLiteFTSStatus() SQLiteFTSStatusSnapshot {
+	return SQLiteFTSStatusWithDB(GetDB())
+}
+
+func SQLiteFTSStatusWithDB(conn *gorm.DB) SQLiteFTSStatusSnapshot {
 	snapshot := SQLiteFTSStatusSnapshot{
 		Ready:     sqliteFTSReady,
 		LastError: LastFTSError(),
@@ -136,7 +140,6 @@ func SQLiteFTSStatus() SQLiteFTSStatusSnapshot {
 	if action, ok := lastSQLiteFTSAction.Load().(string); ok {
 		snapshot.LastAction = action
 	}
-	conn := GetDB()
 	if conn == nil {
 		return snapshot
 	}

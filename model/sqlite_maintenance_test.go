@@ -51,6 +51,62 @@ func TestSQLiteMaintenancePoolTimeout(t *testing.T) {
 	}
 }
 
+func TestSQLiteMessageSearchInterruptsScan(t *testing.T) {
+	conn := statsTestDB(t)
+	for _, op := range []string{"count", "page"} {
+		t.Run(op, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancel()
+			q := conn.WithContext(ctx).Table("messages").Where(`id IN (
+				WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10000000)
+				SELECT max(i) FROM n)`)
+			start := time.Now()
+			var total int64
+			var err error
+			if op == "count" {
+				err = CountMessageSearchResults(q, &total)
+			} else {
+				var items []*MessageModel
+				err = FindMessageSearchPage(q.Limit(10), &items)
+			}
+			if err == nil || ctx.Err() != context.DeadlineExceeded || time.Since(start) > 2*time.Second {
+				t.Fatalf("expected interrupted scan, elapsed=%s err=%v ctx=%v", time.Since(start), err, ctx.Err())
+			}
+			if err := CountMessageSearchResults(conn.Table("messages"), &total); err != nil || total != 6 {
+				t.Fatalf("reuse connection after cancellation: total=%d err=%v", total, err)
+			}
+		})
+	}
+}
+
+func TestSQLiteMessageSearchDoesNotTakeWriter(t *testing.T) {
+	dsn := filepath.Join(t.TempDir(), "search.db") + "?_txlock=immediate&_pragma=busy_timeout(100)"
+	conn, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := conn.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	pool.SetMaxOpenConns(2)
+	for _, stmt := range []string{"PRAGMA journal_mode=WAL", "CREATE TABLE messages (id TEXT PRIMARY KEY)", "INSERT INTO messages VALUES ('a')"} {
+		if err := conn.Exec(stmt).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := withSQLiteSearchResult(conn.Table("messages").Select("id"), func(*gorm.DB) error {
+		return conn.Exec("INSERT INTO messages VALUES ('b')").Error
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var total int64
+	if err := CountMessageSearchResults(conn.Table("messages"), &total); err != nil || total != 2 {
+		t.Fatalf("concurrent write: total=%d err=%v", total, err)
+	}
+}
+
 func TestSQLiteMaintenanceWAL(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "checkpoint.db")
 	conn, err := gorm.Open(sqlite.Open(path), &gorm.Config{})

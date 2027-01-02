@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -332,6 +333,41 @@ func consumeObserverSearchQuotaLocked(key string, limit int, now time.Time) (boo
 	return true, 0
 }
 
+var sqliteSearchSlot = make(chan struct{}, 1)
+
+// 普通搜索和二次搜索（含旁观者）共享一个名额，等待期间不占用数据库连接。
+func beginMessageSearch(parent context.Context) (*gorm.DB, func()) {
+	db := model.GetDB()
+	if !model.IsSQLite() {
+		return db, func() {}
+	}
+	wait := time.NewTimer(500 * time.Millisecond)
+	defer wait.Stop()
+	select {
+	case sqliteSearchSlot <- struct{}{}:
+		ctx, cancel := context.WithTimeout(parent, 8*time.Second)
+		return db.WithContext(ctx), func() {
+			cancel()
+			<-sqliteSearchSlot
+		}
+	case <-wait.C:
+	case <-parent.Done():
+	}
+	return nil, nil
+}
+
+func messageSearchCanceled(db *gorm.DB, err error) bool {
+	return model.IsSQLite() && (db.Statement.Context.Err() != nil ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled))
+}
+
+func respondMessageSearchBusy(c *fiber.Ctx) error {
+	c.Set("Retry-After", "3")
+	return c.Status(http.StatusTooManyRequests).JSON(fiber.Map{
+		"code": "search_busy", "message": "搜索繁忙，请稍后重试",
+	})
+}
+
 func executeChannelMessageSearch(c *fiber.Ctx, channelID, viewerUserID string, channelRef *messageSearchChannelRef) error {
 	if channelRef == nil {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{
@@ -352,13 +388,18 @@ func executeChannelMessageSearch(c *fiber.Ctx, channelID, viewerUserID string, c
 
 	sortMode := strings.ToLower(strings.TrimSpace(c.Query("sort", "time_desc")))
 
-	db := model.GetDB()
+	readAll := canUserReadAllWhispersInChannel(viewerUserID, channelID)
+	db, release := beginMessageSearch(c.UserContext())
+	if db == nil {
+		return respondMessageSearchBusy(c)
+	}
+	defer release()
 	buildBaseQuery := func() *gorm.DB {
 		q := db.Model(&model.MessageModel{}).
 			Where("channel_id = ?", channelID).
 			Where("is_revoked = ?", false).
 			Where("is_deleted = ?", false)
-		q = applyWhisperVisibilityFilter(q, viewerUserID, channelID)
+		q = applyWhisperVisibilityFilterWithReadAll(q, viewerUserID, readAll)
 
 		switch archivedFilter {
 		case "only":
@@ -404,15 +445,19 @@ func executeChannelMessageSearch(c *fiber.Ctx, channelID, viewerUserID string, c
 		forceFallbackOption(forceLikeFallback),
 	)
 
-	countQuery := query.Session(&gorm.Session{})
 	var total int64
-	if err := countQuery.Count(&total).Error; err != nil {
+	if err := model.CountMessageSearchResults(query, &total); err != nil {
+		if messageSearchCanceled(db, err) {
+			return respondMessageSearchBusy(c)
+		}
 		if usedFTS {
 			reportFTSError(backendName, err)
 			log.Printf("消息搜索(%s)统计失败，降级重试: %v", backendName, err)
 			query, tokens, usedFTS, backendName = buildKeywordQuery(buildBaseQuery, keyword, matchMode, forceFallbackOption(true))
-			countQuery = query.Session(&gorm.Session{})
-			if retryErr := countQuery.Count(&total).Error; retryErr != nil {
+			if retryErr := model.CountMessageSearchResults(query, &total); retryErr != nil {
+				if messageSearchCanceled(db, retryErr) {
+					return respondMessageSearchBusy(c)
+				}
 				log.Printf("消息搜索降级后仍失败: %v", retryErr)
 				return c.Status(http.StatusInternalServerError).JSON(fiber.Map{
 					"message": "查询失败",
@@ -428,8 +473,10 @@ func executeChannelMessageSearch(c *fiber.Ctx, channelID, viewerUserID string, c
 	if total == 0 && usedFTS && forceLikeFallback {
 		log.Printf("消息搜索(%s)命中 0 条且包含 CJK 关键字，回退 LIKE 模糊匹配", backendName)
 		query, tokens, usedFTS, backendName = buildKeywordQuery(buildBaseQuery, keyword, matchMode, forceFallbackOption(true))
-		countQuery = query.Session(&gorm.Session{})
-		if err := countQuery.Count(&total).Error; err != nil {
+		if err := model.CountMessageSearchResults(query, &total); err != nil {
+			if messageSearchCanceled(db, err) {
+				return respondMessageSearchBusy(c)
+			}
 			log.Printf("消息搜索 CJK 回退统计失败: %v", err)
 			return c.Status(http.StatusInternalServerError).JSON(fiber.Map{
 				"message": "查询失败",
@@ -450,16 +497,10 @@ func executeChannelMessageSearch(c *fiber.Ctx, channelID, viewerUserID string, c
 	}
 
 	var messages []*model.MessageModel
-	if err := dataQuery.
-		Offset(offset).
-		Limit(pageSize).
-		Preload("User", func(tx *gorm.DB) *gorm.DB {
-			return tx.Select("id, username, nickname, avatar, is_bot")
-		}).
-		Preload("Member", func(tx *gorm.DB) *gorm.DB {
-			return tx.Select("id, nickname, channel_id, user_id")
-		}).
-		Find(&messages).Error; err != nil {
+	if err := model.FindMessageSearchPage(dataQuery.Offset(offset).Limit(pageSize), &messages); err != nil {
+		if messageSearchCanceled(db, err) {
+			return respondMessageSearchBusy(c)
+		}
 		if usedFTS {
 			reportFTSError(backendName, err)
 		}
@@ -472,7 +513,10 @@ func executeChannelMessageSearch(c *fiber.Ctx, channelID, viewerUserID string, c
 		return buildMessageSearchItem(msg)
 	})
 
-	sqliteFTSStatus := model.SQLiteFTSStatus()
+	sqliteFTSStatus := model.SQLiteFTSStatusWithDB(db)
+	if messageSearchCanceled(db, nil) {
+		return respondMessageSearchBusy(c)
+	}
 
 	resp := messageSearchResponse{
 		Page:     page,
@@ -546,13 +590,18 @@ func executeChannelMessageSearchRefine(c *fiber.Ctx, channelID, viewerUserID str
 	archivedFilter, icMode, includeOutside, timeStart, timeEnd, speakerIDs := parseMessageSearchFilters(c, "base_")
 	sortMode := strings.ToLower(strings.TrimSpace(c.Query("sort", "time_desc")))
 
-	db := model.GetDB()
+	readAll := canUserReadAllWhispersInChannel(viewerUserID, channelID)
+	db, release := beginMessageSearch(c.UserContext())
+	if db == nil {
+		return respondMessageSearchBusy(c)
+	}
+	defer release()
 	buildScopeQuery := func() *gorm.DB {
 		q := db.Model(&model.MessageModel{}).
 			Where("channel_id = ?", channelID).
 			Where("is_revoked = ?", false).
 			Where("is_deleted = ?", false)
-		q = applyWhisperVisibilityFilter(q, viewerUserID, channelID)
+		q = applyWhisperVisibilityFilterWithReadAll(q, viewerUserID, readAll)
 
 		switch archivedFilter {
 		case "only":
@@ -616,9 +665,11 @@ func executeChannelMessageSearchRefine(c *fiber.Ctx, channelID, viewerUserID str
 
 	query, stepTokens, backends, stepKeywords, usedFTS := buildRefinedQuery(false)
 
-	countQuery := query.Session(&gorm.Session{})
 	var total int64
-	if err := countQuery.Count(&total).Error; err != nil {
+	if err := model.CountMessageSearchResults(query, &total); err != nil {
+		if messageSearchCanceled(db, err) {
+			return respondMessageSearchBusy(c)
+		}
 		if usedFTS {
 			for idx, backend := range backends {
 				if idx < len(stepTokens) {
@@ -626,8 +677,10 @@ func executeChannelMessageSearchRefine(c *fiber.Ctx, channelID, viewerUserID str
 				}
 			}
 			query, stepTokens, backends, stepKeywords, _ = buildRefinedQuery(true)
-			countQuery = query.Session(&gorm.Session{})
-			if retryErr := countQuery.Count(&total).Error; retryErr != nil {
+			if retryErr := model.CountMessageSearchResults(query, &total); retryErr != nil {
+				if messageSearchCanceled(db, retryErr) {
+					return respondMessageSearchBusy(c)
+				}
 				return c.Status(http.StatusInternalServerError).JSON(fiber.Map{
 					"message": "查询失败",
 				})
@@ -652,16 +705,10 @@ func executeChannelMessageSearchRefine(c *fiber.Ctx, channelID, viewerUserID str
 	}
 
 	var messages []*model.MessageModel
-	if err := dataQuery.
-		Offset(offset).
-		Limit(pageSize).
-		Preload("User", func(tx *gorm.DB) *gorm.DB {
-			return tx.Select("id, username, nickname, avatar, is_bot")
-		}).
-		Preload("Member", func(tx *gorm.DB) *gorm.DB {
-			return tx.Select("id, nickname, channel_id, user_id")
-		}).
-		Find(&messages).Error; err != nil {
+	if err := model.FindMessageSearchPage(dataQuery.Offset(offset).Limit(pageSize), &messages); err != nil {
+		if messageSearchCanceled(db, err) {
+			return respondMessageSearchBusy(c)
+		}
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{
 			"message": "查询失败",
 		})
